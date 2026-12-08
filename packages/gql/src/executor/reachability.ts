@@ -27,7 +27,7 @@ import type {
 } from '../ast.js';
 import { matchesLabel } from '../graph-queries.js';
 import { outNeighbors, relTypeNames } from './adjacency.js';
-import { matchNode, relHasPredicate } from './bindings.js';
+import { relHasPredicate } from './bindings.js';
 import { onePatternMatchReturn } from './clause-shape.js';
 import { aggregateOverValues, compileExpr } from './core.js';
 import type { CClause, CNode, CReturnItem, CompiledExpr, EvalEnv, Params, Row } from './core.js';
@@ -37,6 +37,7 @@ import { freePredicateVars, hasSubquery } from './expr-analysis.js';
 import { seedVertices } from './matching.js';
 import { sortRowsByColumns } from './ordered-rows.js';
 import type { ColSort } from './ordered-rows.js';
+import { satisfies } from './predicates.js';
 import { resolveCount, valueInterner, valueKey } from './rows.js';
 import type { ReachFn } from './shortcuts.js';
 import { refsOnlyVar, sameGroupingExpr } from './shortcuts.js';
@@ -513,6 +514,36 @@ const trailReached = (
   return minZero ? withZeroLength(reached, seeds, answer, idx) : reached;
 };
 
+/**
+ * Item 3661: the seeds `matchNode` admits, through ONE reused binding. Per candidate it allocated an empty binding to
+ * pass in and `withBinding`'s copy of it, both thrown away: census N1 `MATCH (a:Q WHERE a.n < 600)-[:E]->{1,3}(b) RETURN
+ * count(DISTINCT b)` built 133k `Map`s whether 600 starts passed or 6. With an EMPTY incoming binding, `matchNode` is the
+ * label test, a `consistent` check that always passes, and `satisfies` over a binding holding only the start variable,
+ * which is what this writes into the reused map before the same `satisfies` call. Nothing retains the binding past it.
+ */
+const seedsPassing = (
+  graph: Graph,
+  cstart: CNode,
+  params: Params,
+  seedGate: (v: Vertex) => boolean,
+): Vertex[] => {
+  const binding = new Map<string, unknown>();
+  const { variable, label, pred } = cstart;
+  const seeds: Vertex[] = [];
+
+  for (const v of seedVertices(graph, cstart, new Map(), params)) {
+    if (variable !== undefined) {
+      binding.set(variable, v);
+    }
+
+    if (matchesLabel(v, label) && satisfies(v, pred, binding, params, graph) && seedGate(v)) {
+      seeds.push(v);
+    }
+  }
+
+  return seeds;
+};
+
 /** `->*` also admits the zero-length path — the seeds themselves, if not already reached. */
 const withZeroLength = (
   reached: Vertex[],
@@ -568,9 +599,7 @@ export const runReach = (spec: ReachSpec, graph: Graph, params: Params): Row[] =
   // from a `Plan::Scan` with the label and leaves the inline predicate as a `Filter`
   // above it, so the narrowing is a plan shape rather than a function.
   // (`reach_seed_vertices` xref:gone.)
-  const seeds = [...seedVertices(graph, cstart, new Map(), params)].filter(
-    (v) => matchNode(new Map(), cstart, v, params, graph) !== null && seedGate(v),
-  );
+  const seeds = seedsPassing(graph, cstart, params, seedGate);
   /*
    * **THE WHOLE WALK IS OVER CSR SLOTS WITH A `Uint8Array` MARKER, and item 2005 is the
    * measurement that motivated it.** This arm used to key a `Set<string>` on `v.id` and call

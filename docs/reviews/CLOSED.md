@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3661: SHIPPED (~1.4x, MEMORY 333k -> ~420 objects, TS GQL; census N1 / M15 / bU10, the var-length DISTINCT family) — the reach rung (`runReach`, `reachability.ts`) filters its seeds through ONE reused binding (`seedsPassing`). It called `matchNode(new Map(), cstart, v, …)` per candidate seed, allocating an empty binding to pass in, then `withBinding`'s copy of it, plus the env inside `satisfies`. That was ~133k `Map`s and ~133k objects at 66,667 `Q` candidates, whether 600 starts passed (N1) or 6. With an EMPTY incoming binding, `matchNode` is:
+
+- the label test;
+- a `consistent` check that always passes;
+- `satisfies` over a binding holding only the start variable.
+
+The helper writes the start variable into the reused map and makes the same calls in the same order, with the seed gate (the clause `WHERE`) after them as before. Nothing retains the binding past `satisfies`.
+
+| Row                                                                            | PRE                             | POST                |
+| ------------------------------------------------------------------------------ | ------------------------------- | ------------------- |
+| N1 `MATCH (a:Q WHERE a.n < 600)-[:E]->{1,3}(b) RETURN count(DISTINCT b)`       | 19.2 / 18.7 ms, 333,757 objects | 13.8 / 13.3, ~418   |
+| M15 `… WHERE a.n < 3000 …{1,2} …`                                              | 19.2 / 19.8, 333,753            | 13.8 / 13.5, ~416   |
+| bU10 `MATCH (a:Q)-[:E]->{2}(b) RETURN count(DISTINCT b)` (no inline predicate) | 46.1 / 43.9, 333,747            | 40.0 / 39.9, 67,077 |
+
+The same counts. bU10's remaining 67k are outside the seed filter, and left.
+
+### TEETH (`reach-seed-binding.test.ts`, 16 tests)
+
+Seven start spellings, each under `count(DISTINCT b)` (the reach rung, pinned on `reachShortcut`) and `count(*)` (`varLengthCount`'s, answer-checked):
+
+- an inline `WHERE`;
+- an ARITHMETIC inline `WHERE` (`a.n + a.k < 20`) that reads `a` through the binding;
+- inline properties;
+- a `$param`;
+- an unlabelled start with a `WHERE`;
+- a plain label;
+- an anonymous start.
+
+Each is checked against a `WITH b, abs(1) AS one` oracle. Also covered: an inline plus a clause `WHERE`, and non-vacuity (the filter narrows the reached set over the sparse F edges).
+
+| Mutant (full gql suite unless noted)            | Failures                                           |
+| ----------------------------------------------- | -------------------------------------------------- |
+| the inline predicate dropped                    | 9                                                  |
+| the seed gate (clause WHERE) dropped            | 3                                                  |
+| the start variable never written to the binding | 0 at first; 1 after the arithmetic case (new file) |
+| the label test dropped                          | 0: REDUNDANT                                       |
+
+The binding mutant was a test GAP, closed here: every simple inline compare (`a.n < 20`, `{k: 1}`) is element-direct (`eqProps` / `cmpProps` read the element), so none read the binding until an arithmetic one did. The label survivor is redundant: `seedVertices` already narrows by the start label, a redundancy `matchNode` had too.
+
+MEASURED: N1 / M15 / bU10, each row in its own process, two rounds alternated, load ~1.7-2.0. The arm was asserted with `grep -c` on `seedsPassing(graph, cstart, params, seedGate)` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11752 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3660: SHIPPED (~3.3-3.5x, MEMORY 1.47M / 1.31M -> 374 / 134k objects, TS GQL; census B7 and cB4, the `FOR` rows item 3551 left "to the general path") — `MATCH (a[:L]) FOR x IN [<literals, parameters, or reads of a>] RETURN agg(<expr of x and a>)` folds over ONE binding (`detectForNodeAggregate`, new `for-node-aggregate.ts`, sharing `forCount`'s slot through the module-scope `forCountOrAggregate`). It covers one ungrouped, non-DISTINCT `count` / `sum` / `avg` / `min` / `max` / `collect`. The general path built a binding, a generator step and the projection's scopes per (vertex, element) row, then mapped the argument over the group and called `aggregateOverValues` on its non-null values. The rung evaluates the SAME argument in the SAME row order: vertex-major in the label bucket's order, element-minor. It drops nulls the same way and finishes through the same `aggregateOverValues`.
 
 ITEM 3551'S OBJECTION DOES NOT APPLY. It declined B7 because folding `sum(x * a.n)` algebraically would RE-ASSOCIATE a float sum. Nothing is re-associated here: the values are added in the general path's own order, and the tests compare float sums with `toEqual` on a fixture of non-integers. A list item that reads the node (`[n.n, n.k]`) is evaluated per vertex, ALL items before any argument, as the general path builds the list per row and then unwinds it. Constant items are evaluated once.
