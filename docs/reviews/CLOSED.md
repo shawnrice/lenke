@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3610: REFUTED, NOT SHIPPED (TS GQL; census cF opened, row cF12) — a START-LABEL walk in `tallyEdges` for the edge-predicate hop count. Census cF12 `MATCH (a:Q)-[e:E]->(b) WHERE e.w = 2 RETURN count(*)` (`relOnlyHopCount`) scans every `E` edge (1.6M) and re-tests the start label per edge to keep Q's ~533k, and reads ~60-70 ms against the unlabelled `MATCH ()-[e:E]->() WHERE e.w = 2`'s ~50. The lever: when the start is a single non-vacuous label under half the vertices, walk the label's vertices' typed edges (`edgesOfVertices`) instead, which is exact for both consumers (both are counts and both re-test the label). In the cF family process, two rounds alternated, load 1.6-2.6:
+
+| Row                                                   | PRE                          | POST                                                         |
+| ----------------------------------------------------- | ---------------------------- | ------------------------------------------------------------ |
+| cF12                                                  | 59.3 / 61.2 ms (400 objects) | 86.2 / 83.7 (50,399: one `Set Iterator` per labelled vertex) |
+| cFx1, the inline `{w: 2}` spelling                    | 64.0 / 70.1                  | 112.1 / 105.2                                                |
+| cFx2 control (no start label: CANNOT take the branch) | 52.7 / 62.4                  | 93.6 / 77.5                                                  |
+
+TWO causes, both measured:
+
+1. `edgesOfVertices` is a GENERATOR that `yield*`s each vertex's set, so every edge pays a generator resume and every
+   vertex a `Set` iterator. That costs more than the per-edge label test it saves.
+2. The CONTROL, which cannot reach the new branch, moved +40-50%. `shortcuts.ts`'s own header records this: growing it
+   cost an unrelated shape 1.17x (audit item 119). The edit perturbs the file's hot closures.
+
+A version that could win would walk the label's vertices' `adjFrom` boxes with `forEach` inside `relOnlyHopCount`
+itself, not through `tallyEdges`. It would have to be priced in a SEPARATE file, for cause 2. Left OPEN on those terms.
+
+### CENSUS cF (18 rows + 3 spellings, `gql-census-3234.ts`)
+
+All fused except:
+
+- cF12 / cF14: the edge-property reads above, ~55-70 ms;
+- cF5 `upper(n.s) STARTS WITH`: 200k strings, the `upper` results themselves;
+- cF11 `UNION ALL` rows: 135k objects for 1,178 rows;
+- cF16 two-column DISTINCT: 67k objects.
+
+No alias shadows a pattern variable (cE4's mistake).
+
+GATES. No engine change: the tree was restored to PRE and rebuilt. Census rows only. `bun run fmt:check` 0.
+
 ## Item 3609: SHIPPED (~1.6x steady state, TS Gremlin; census BF1, BF13) — `startEdgeCount` (item 3265's edge-filter count, item 3333's `dedup`) reads every vertex's OUT edges of one type from the type's cached FLAT edge array when the start is unlabelled and ungated, behind item 2016's second-ask policy in the shared `'e'` namespace. That is item 3591's read, applied to the count. A count and a distinct-endpoint set are order-free, and an out-edge's start is its `from`. `inE` keeps the bucket walk, because its flat array measured slower (item 3591). Six consecutive runs in one process (200,000 vertices / 1.6M edges), `V().outE(E).has(w, 2).inV().dedup().count()`:
 
 ```text

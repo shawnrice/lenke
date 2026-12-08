@@ -40,6 +40,42 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const rows: [string, string][] = [
   // Item 3472: census batch X (OPTIONAL aggregates, ORDER BY / LIMIT pages, functions in keys and aggregates, joined MATCHes, WITH pipelines).
+  // Item 3610: census batch cF (labelled-middle paths, OPTIONAL two hops, count(DISTINCT prop), grouped WITH ... WHERE,
+  // string functions, CASE aggregates, two-key groups, IS NOT NULL hops, hop min/max, SKIP pages, UNION ALL, edge
+  // property filters, two-hop EXISTS). Aliases never shadow a pattern variable (census cE4's mistake).
+  ['cF1 labelled middle count', 'MATCH (a:Q)-[:E]->(m:Q)-[:E]->(c) RETURN count(*) AS c2'],
+  [
+    'cF2 OPTIONAL two hops count',
+    'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->()-[:E]->(c:Q) RETURN count(c) AS c2',
+  ],
+  ['cF3 count DISTINCT prop', 'MATCH (n:P) RETURN count(DISTINCT n.k) AS c'],
+  [
+    'cF4 grouped WITH WHERE count',
+    'MATCH (n:P) WITH n.k AS g, count(*) AS c WHERE c > 1500 RETURN count(*) AS c2',
+  ],
+  ['cF5 upper prefix count', "MATCH (n:P) WHERE upper(n.s) STARTS WITH 'S1' RETURN count(*) AS c"],
+  ['cF6 CASE sum', 'MATCH (n:P) RETURN sum(CASE WHEN n.k > 50 THEN 1 ELSE 0 END) AS c'],
+  ['cF7 two-key groups', 'MATCH (n:P) RETURN n.k % 3 AS a, n.n % 2 AS b, count(*) AS c'],
+  ['cF8 IS NOT NULL hop count', 'MATCH (a:Q)-[:E]->(b) WHERE b.k IS NOT NULL RETURN count(*) AS c'],
+  ['cF9 hop min max', 'MATCH (a:Q)-[:E]->(b) RETURN min(b.n) AS lo, max(b.n) AS hi'],
+  ['cF10 SKIP page rows', 'MATCH (n:Q) RETURN n.n AS x ORDER BY x SKIP 1000 LIMIT 10'],
+  [
+    'cF11 UNION ALL count rows',
+    'MATCH (n:Q) WHERE n.k = 1 RETURN n.n AS x UNION ALL MATCH (n:Q) WHERE n.k = 2 RETURN n.n AS x',
+  ],
+  ['cF12 edge prop count', 'MATCH (a:Q)-[e:E]->(b) WHERE e.w = 2 RETURN count(*) AS c'],
+  ['cFx1 edge prop inline count', 'MATCH (a:Q)-[e:E {w: 2}]->(b) RETURN count(*) AS c'],
+  ['cFx2 edge prop unlabelled count', 'MATCH ()-[e:E]->() WHERE e.w = 2 RETURN count(*) AS c'],
+  ['cFx3 labelled hop count (no prop)', 'MATCH (a:Q)-[e:E]->(b) RETURN count(*) AS c'],
+  [
+    'cF13 two-hop EXISTS count',
+    'MATCH (a:Q) WHERE EXISTS { (a)-[:E]->()-[:E]->(:Q) } RETURN count(*) AS c',
+  ],
+  ['cF14 edge prop grouped', 'MATCH (a:Q)-[e:E]->(b) RETURN e.w AS w, count(*) AS c'],
+  ['cF15 hop avg filtered', 'MATCH (a:Q)-[:E]->(b) WHERE b.k < 10 RETURN avg(b.n) AS m'],
+  ['cF16 node DISTINCT two cols', 'MATCH (n:Q) RETURN DISTINCT n.k AS k, n.k % 2 AS p'],
+  ['cF17 hop collect size', 'MATCH (a:Q)-[:E]->(b:Q) RETURN size(collect(DISTINCT b.k)) AS c'],
+  ['cF18 coalesce grouped count', 'MATCH (n:P) RETURN coalesce(n.k, -1) AS k, count(*) AS c'],
   // Item 3604: census batch cE (WITH-piped aggregates, computed ORDER BY, CASE / string projections, NOT IN, IS NULL
   // counts, two-hop grouping, OPTIONAL + coalesce, DISTINCT rows, hop pages, numeric functions).
   ['cE1 IS NULL count', 'MATCH (n:P) WHERE n.k IS NULL RETURN count(*) AS c'],
