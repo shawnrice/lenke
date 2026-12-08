@@ -131,6 +131,23 @@ const rows: [string, () => unknown][] = [
     'BH5 and(out(), in()).out().count()',
     () => t(V(), and(t(out('E')), t(in_('E'))), out('E'), count()),
   ],
+  [
+    'BHx1 where(out()).where(in()).out().count()',
+    () => t(V(), where(t(out('E'))), where(t(in_('E'))), out('E'), count()),
+  ],
+  [
+    'BHx2 and(out(), in()).values(n).sum()',
+    () => t(V(), and(t(out('E')), t(in_('E'))), values('n'), sum()),
+  ],
+  [
+    'BHc1 out().and(out(), has(k)).count()',
+    () => t(V(), out('E'), and(t(out('E')), t(has('k'))), count()),
+  ],
+  ['BHc2 and(out(), has(k,1)).count()', () => t(V(), and(t(out('E')), t(has('k', 1))), count())],
+  [
+    'BHc3 out().and(out(), in()).count()',
+    () => t(V(), out('E'), and(t(out('E')), t(in_('E'))), count()),
+  ],
   ['BH6 not(out()).not(in()).count()', () => t(V(), not(t(out('E'))), not(t(in_('E'))), count())],
   // Item 3597: hasNot sibling audit (each row paired with its has(k) twin).
   ['BG1a has(k).out().out().count()', () => t(V(), has('k'), out('E'), out('E'), count())],

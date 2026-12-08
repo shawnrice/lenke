@@ -1,3 +1,8 @@
+let andStartGateWalks = 0;
+
+/** How many gated walks ran with an `and(…)` start gate (item 3601): a test's evidence of the route. */
+export const andStartGateWalksForTest = (): number => andStartGateWalks;
+
 /**
  * Item 3292: `V()[.hasLabel(L)].<hop>[.<gates>]….<hop>[.<gates>].count()` with a vertex GATE BETWEEN two hops, as the
  * dense per-level walk weights with each gate zeroing the slots it fails (`denseWeights`' `gates`). A gate is item
@@ -104,7 +109,10 @@ export const gatedWalkCount = (
   // At least one hop: a zero-hop existence count is items 3016 / 3177's.
   const subGated =
     hops.length > 0 &&
-    (steps.slice(head.next, start.from).some((s) => s.kind === 'where' || s.kind === 'not') ||
+    // Item 3601: and an `and(…)` start gate (`vertexGateOf` reads one since that item).
+    (steps
+      .slice(head.next, start.from)
+      .some((s) => s.kind === 'where' || s.kind === 'not' || s.kind === 'and') ||
       // Item 3487: ANY start gate before THREE or more hops. The seeded chain count walks a per-source frontier there,
       // and its cost grows with the walk: census AX2 `hasLabel(Q).has(k, lt(10)).repeat(out()).times(3).count()` read
       // 86-90 ms against the ungated dense recurrence's 15-17.
@@ -127,6 +135,9 @@ export const gatedWalkCount = (
   }
 
   const dense = denseWeights(graph, head.label, hops, gates.map(andGates), start.startTest);
+
+  andStartGateWalks +=
+    dense !== undefined && steps.slice(head.next, start.from).some((s) => s.kind === 'and') ? 1 : 0;
 
   if (dense === undefined) {
     return undefined;

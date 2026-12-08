@@ -134151,6 +134151,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3601: SHIPPED (~2.7x, MEMORY 3.68M -> ~630 objects, TS Gremlin; census BH5, a SPELLING gap) — `and(p1, …, pn)` is now a vertex gate (`vertexGateOf`). On a vertex, `and` keeps it exactly when EVERY branch yields. Each branch here is either a gate chain, which yields when all its gates pass (item 3372), or a one-hop gate, which yields when some neighbour passes (item 3481), so the step is their conjunction. Any other branch declines the whole gate. `gatedWalkCount` admits an `and` start gate as it already did `where` / `not` (item 3481's `subGated`). In the BH family process:
+
+| Row                                                     | PRE                                | POST            |
+| ------------------------------------------------------- | ---------------------------------- | --------------- |
+| BH5 `V().and(out(E), in(E)).out(E).count()`             | 211.6-227.7 ms (3,682,054 objects) | 80.2-80.9 (633) |
+| BHx1, its twin `where(out()).where(in()).out().count()` | 77.7-80.0                          | 73.6-74.7       |
+
+Every `vertexGateOf` consumer gains the form. A route counter, `andStartGateWalksForTest`, pins the gated walk.
+
+### STILL OPEN (census BH rows)
+
+- BHc2 `and(out(), has(k,1)).count()` (zero hops): 130-144 ms, 5.8M objects, generic. `zeroHopWhereCount`
+  declines a lone `and` deliberately (`chain.length === 1 && chain[0].kind === 'and'`), and nothing else takes it.
+- BHx2 `and(out(), in()).values(n).sum()`: ~98 ms, 400-486k objects.
+
+### TEETH (`and-start-gate.test.ts`, 9 tests)
+
+Eight shapes are compared against an `identity()`-after-`V()` oracle, each with its route:
+
+- hop branches;
+- two hops after;
+- a gate-chain branch;
+- a hop-with-gate branch;
+- `not(out())` and `hasNot` branches;
+- one branch;
+- a two-gate chain branch;
+- a two-hop branch that DECLINES (route false, answer still checked).
+
+A not-vacuous test checks that the conjunction differs from its first branch alone.
+
+| Mutant (full gremlin suite)                        | Failures                                             |
+| -------------------------------------------------- | ---------------------------------------------------- |
+| `and` read as ANY branch                           | 22                                                   |
+| only the first branch                              | 21                                                   |
+| an undecodable branch skipped instead of declining | 1                                                    |
+| a gate-chain branch read as any-of                 | 1 (SURVIVED until the two-gate chain case was added) |
+| the `subGated` admission removed                   | 6                                                    |
+
+MEASURED in the BH family process, two rounds alternated, load ~3.6-5.7. The arm was asserted in Python on
+`andStartGateWalks +=`. The controls were flat:
+
+- BHc1 `out().and(out(), has(k))` 42.2 / 39.4 -> 44.3 / 42.2;
+- BHc3 `out().and(out(), in())` 79.5 / 80.0 -> 83.8 / 83.1.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11070 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3600: SHIPPED, MEMORY ONLY (600k -> 200k objects in the family process; speed flat; TS Gremlin) — the sweep item 3599 opened. Four more per-vertex callbacks in `degree-where-count.ts` captured the vertex. Each now goes through a loop helper; two are new in the leaf `all-pass.ts`.
 
 | Site                                                      | Before                                              | Now                            |
@@ -134176,7 +134223,7 @@ appear only in the mixed process, from a site this item did not find. OPEN.
 The other rows:
 
 - BH1 / BH2 / BH6: flat (the dense slot route of item 3599 serves them).
-- BH5 `and(out(), in()).out().count()`: 216-232 ms, 3.68M objects, on the general path in both arms. OPEN, as a
+- ~~BH5 `and(out(), in()).out().count()`: 216-232 ms, 3.68M objects, on the general path in both arms. OPEN, as a~~ TAKEN item 3601 (81 ms, 633 objects).
   route gap.
 
 ### TEETH

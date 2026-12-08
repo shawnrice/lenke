@@ -157,6 +157,28 @@ export const vertexGateOf = (step: Step | undefined): ((v: Vertex) => boolean) |
     return hopGateOf(step.plan);
   }
 
+  // Item 3601: `and(p1, …, pn)` keeps a vertex exactly when EVERY branch yields, and a branch here is either a gate
+  // chain (yields when all its gates pass, item 3372) or a hop gate (yields when some neighbour passes, item 3481), so
+  // the step is the conjunction of those tests. `and(out(), in()).out().count()` ran the generic pipeline (216-232 ms,
+  // 3.7M objects at 200,000 vertices / fanout 8) where `where(out()).where(in()).out().count()` read 80 on a gated walk.
+  if (step?.kind === 'and' && bare(step, ['plans']) && step.plans.length > 0) {
+    const branches: ((v: Vertex) => boolean)[] = [];
+
+    for (const plan of step.plans) {
+      const chain = gateChainOf(plan);
+      const branch =
+        chain === undefined ? hopGateOf(plan) : (v: Vertex): boolean => allPass(chain, v);
+
+      if (branch === undefined) {
+        return undefined;
+      }
+
+      branches.push(branch);
+    }
+
+    return branches.length === 1 ? branches[0] : (v) => allPass(branches, v);
+  }
+
   if (step?.kind === 'hasLabel' && bare(step, ['labels']) && step.labels.length > 0) {
     const { labels } = step;
 
