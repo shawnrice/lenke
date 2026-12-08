@@ -134151,6 +134151,49 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3618: SHIPPED (~1.3x, MEMORY -0.4M objects per 200,000 elements filtered; TS Gremlin; census BG5a / BG5b, from item 3616's sweep) — the GENERIC `hasKey` and `hasNot` steps (`dispatch.ts`) tested each element with `step.keys.some((k) => k in bag)` / `step.keys.every((k) => !(k in bag))`. The callback captures the bag, so every element filtered built a fresh closure. Both now call `hasSomeKey` (`all-pass.ts`), the loop form of the same rule. In the BG family process, two rounds:
+
+| Row                                  | PRE                              | POST                  |
+| ------------------------------------ | -------------------------------- | --------------------- |
+| BG5a `V().has(k).values(n).sum()`    | 13.7 / 13.7 ms, 893-895k objects | 10.2 / 10.7, 506-529k |
+| BG5b `V().hasNot(k).values(n).sum()` | 10.3 / 10.6, 629,567             | 8.1 / 8.4, 229,565    |
+
+The same sums. The generic step is the general path, so every unfused `has(k)` / `hasKey` / `hasNot` benefits.
+
+### WHAT IS LEFT, AND WHY IT IS NOT TAKEN: item 2916
+
+The remaining ~0.5M objects are the generic pipeline's own traversers. `has(k).values(n).sum()` has no fused route.
+Item 2916 HELD exactly that route ("`has(k)` then another key's projection … ~20x off") pending the owner's ruling on
+what a stored `undefined` is, because the held fix uses the `present` predicate (`value !== undefined`).
+
+A route through item 3603's gated scan would test `k in bag`, the generic step's own rule, so it would be exact and
+would not decide the question. It is still the shape the owner is deciding, so it is NOT taken here and is noted for
+that decision.
+
+### ALSO NOTED: census AW1 / AW2 (`repeat(out()).emit().times(k)` under a reducer)
+
+These raise the traversal budget in TS. That is recorded since item 3480 as a configured limit, and it is not a
+regression. `expandRepeats` (item 2946) does not expand an `emit()`. Item 2946 found native answering the `times(k)`
+form where TS raised; whether native answers the `emit()` form too is unchecked. If it does, this is the same
+error-against-answer class, a correctness item, OPEN.
+
+### TEETH
+
+The gremlin suite.
+
+| Mutant                              | Failures |
+| ----------------------------------- | -------- |
+| `hasKey` negated                    | 308      |
+| `hasNot` not negated                | 283      |
+| `hasKey` reading only its first key | 7        |
+
+MEASURED in the BG family process, two rounds alternated, load ~1.8-2.4. The arm was asserted in Python on
+`return hasSomeKey(bag, step.keys);`. The controls were flat: BG2a 11.6 / 12.8 -> 12.4 / 12.0; BG4b 3.5 / 3.6 -> 3.6 /
+4.2.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11119 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3617: SHIPPED (~1.5x, MEMORY 1.81M -> ~950 objects, TS Gremlin; census AW7, from item 3616's full-census sweep) — `optionalMultiHopReduce`'s weighted fold (item 3480) read far slots through `eachFar(t, slot, (far) => …)`. PER SLOT that built a callback capturing the slot's accumulator (a function and its scope) and a `[t.out, t.inn]` array iterated with `for…of`. Two closure-free helpers replace it: `sumFar` (Σ `walks[far]`) and `spreadFar` (`next[far] += c`). They read the same tables in the same order (out then in, `both`'s order). Walk counts are integers below 2^53, so summing the out and in sides separately re-associates nothing that can round. Census AW7 `hasLabel(Q).has(k, lt(20)).optional(out().out()).values(n).sum()`, in the AW family process: 38.3 / 38.4 ms -> 24.6 / 25.4 (1,813,052 objects, 800k of them scopes -> 947). The same sums
 
 It reproduced in isolation (1,813,051), so the source was on this route. Reading the per-slot code found it without

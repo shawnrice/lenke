@@ -28,7 +28,7 @@ import {
   sumLocal,
 } from './aggregation.js';
 import { connectedComponentStep, pageRankStep, peerPressureStep } from './algorithms.js';
-import { allPass } from './all-pass.js';
+import { allPass, hasSomeKey } from './all-pass.js';
 import {
   sampleStep,
   skipTraversers,
@@ -207,7 +207,9 @@ export const applyStep = (
           // getter over a Map, so re-reading it per key paid the lookup per key.
           const bag = v.properties;
 
-          return step.keys.some((k) => k in bag);
+          // Item 3618: `hasSomeKey`, the loop form of `step.keys.some((k) => k in bag)`, whose callback captured the bag
+          // and so was a fresh closure per ELEMENT (census BG5a `has(k).values(n).sum()`: ~900k objects a run).
+          return hasSomeKey(bag, step.keys);
         }
 
         // Property-object form: filter the stream produced by `properties()`,
@@ -467,7 +469,8 @@ export const applyStep = (
 
         const bag = v.properties;
 
-        return step.keys.every((k) => !(k in bag));
+        // Item 3618: as `hasKey` above: no key of `keys` in the bag, without a closure per element.
+        return !hasSomeKey(bag, step.keys);
       });
 
     case 'value':
