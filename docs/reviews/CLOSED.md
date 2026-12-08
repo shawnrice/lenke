@@ -134151,6 +134151,38 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3639: SHIPPED (~1.1x on census BD13; every `specializePredicate` caller; TS Gremlin) — `specializePredicate` (item 1492's monomorphic predicate closures) now specializes `within` / `without` over a list of PRIMITIVES (null, undefined, boolean, string, number, bigint). There, `valueEq` is exactly `===`: only two temporals compare otherwise, and no item is one. Up to eight items, the test is a loop of `===`, which is exact even for NaN (`NaN === NaN` is false, as `valueEq`'s is). Past eight, it is a `Set`, but only with no NaN in the list: `Set.has` is SameValueZero and would find NaN where `===` does not, while -0 and 0 are equal under both. A list holding an object (a temporal, a list) declines to `matches`. In the BD family process, two rounds:
+
+| Row                                                        | PRE            | POST        |
+| ---------------------------------------------------------- | -------------- | ----------- |
+| BD13 `hasLabel(Q).outE(E).has(w, within(1, 2)).inV().id()` | 93.8 / 96.3 ms | 85.3 / 85.0 |
+
+The same 213,328 ids. `anyValueEq` / `valueEq` left the profile. The rest of the row is the edge walk's own generator
+emitting 213k ids, which is output-bound.
+
+BG5b (`hasNot(k).values(n).sum()`, 230k) WAS LOOKED AT AND LEFT. Item 3618 recorded the gated `has(k)` / `hasNot(k)`
+projection as the shape the owner is deciding under item 2916, held even when a route would test `k in bag` exactly.
+
+### TEETH (`specialize-predicate.test.ts`, +18 tests)
+
+A DIFFERENTIAL: for `within` / `without` over eight lists, the specialized closure must return exactly what `matches`
+returns on every value a property read can produce. The lists cover numbers, -0, NaN, null / undefined / booleans,
+strings, a 13-item list (the `Set` arm) and a 10-item list with a NaN (which must decline). A temporal or a list
+operand declines. Item 1492's own decline test (`within([1, 2])`, ONE list-valued operand) still declines.
+
+| Mutant (full gremlin suite)            | Failures |
+| -------------------------------------- | -------- |
+| `without` not negated                  | 18       |
+| `Object.is` in the loop                | 11       |
+| objects admitted                       | 4        |
+| the NaN guard on the `Set` arm dropped | 2        |
+
+MEASURED in the BD family process, two rounds alternated, load ~1.7-2.9. The controls were flat-to-noise: BD12 65.9 /
+55.3 -> 63.2 / 59.7; BD14 81.1 / 76.3 -> 79.7 / 74.8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11826 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3638: SHIPPED (~3.4x, MEMORY 163k -> ~1.1k objects, TS Gremlin; census AT14) — `V()[.hasLabel(L)][<start gates>].<one-label vertex hop>.range(a, b)|limit(n).dedup().count()` is a new rung (`sliced-hop-dedup-count.ts`, chained after item 3637's in `index.ts`). It counts the DISTINCT far vertices of walks `[a, b)` in the pipeline's own walk order:
 
 - the starts in its start order (the label index for `hasLabel`);

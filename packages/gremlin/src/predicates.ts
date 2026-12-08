@@ -505,9 +505,61 @@ export const specializePredicate = (pred: Predicate): ((value: unknown) => boole
       return undefined;
     }
 
+    case 'within':
+    case 'without': {
+      const test = memberTest(pred.values);
+
+      if (test === undefined) {
+        return undefined;
+      }
+
+      return pred.op === 'within' ? test : (v) => !test(v);
+    }
+
     default:
       return undefined;
   }
+};
+
+/**
+ * Item 3639: `within` / `without` over a list of PRIMITIVES (null, undefined, boolean, string, number, bigint), where
+ * `valueEq` is exactly `===` (only two temporals compare otherwise, and no item is one). A short list is a loop of `===`
+ * (exact for NaN too: NaN `===` nothing); a longer one a `Set`, only when no item is NaN (`Set.has` is SameValueZero,
+ * which finds NaN where `===` does not; -0 and 0 are equal under both). Census BD13
+ * `hasLabel(Q).outE().has(w, within(1, 2)).inV().id()` spent most of its time in `anyValueEq` / `valueEq` per edge.
+ */
+const memberTest = (values: readonly unknown[]): ((v: unknown) => boolean) | undefined => {
+  for (const x of values) {
+    if (x !== null && typeof x === 'object') {
+      return undefined;
+    }
+
+    if (typeof x === 'function' || typeof x === 'symbol') {
+      return undefined;
+    }
+  }
+
+  if (values.length <= 8) {
+    const xs = [...values];
+
+    return (v) => {
+      for (const x of xs) {
+        if (v === x) {
+          return true;
+        }
+      }
+
+      return false;
+    };
+  }
+
+  if (values.some((x) => Number.isNaN(x))) {
+    return undefined;
+  }
+
+  const set = new Set(values);
+
+  return (v) => set.has(v);
 };
 
 export const matches = (pred: Predicate, value: unknown): boolean => {

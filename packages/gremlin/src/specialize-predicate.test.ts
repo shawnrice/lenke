@@ -203,3 +203,44 @@ describe('the cases the derivation turns on', () => {
     }
   });
 });
+
+describe('within / without over a primitive list (item 3639)', () => {
+  const LISTS: readonly (readonly unknown[])[] = [
+    [1, 2],
+    [0],
+    [-0, 'a'],
+    [Number.NaN, 1],
+    [null, undefined, true],
+    ['', 's5', 3600],
+    // Over eight items: the `Set` arm (no NaN).
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 'a', 'b', false, null],
+    // Over eight WITH a NaN: the `Set` would find NaN where `===` does not, so it must stay on `matches`' rule.
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, Number.NaN],
+  ];
+
+  for (const make of [within, without]) {
+    for (const list of LISTS) {
+      it(`${make.name}(${list.map(show).join(', ')}) agrees with matches on every value`, () => {
+        const pred = make(...list);
+        const fast = specializePredicate(pred);
+
+        if (list.length > 8 && list.some((x) => Number.isNaN(x))) {
+          expect(fast).toBeUndefined();
+
+          return;
+        }
+
+        expect(fast).toBeDefined();
+
+        for (const v of VALUES) {
+          expect(fast?.(v), `${make.name} on ${show(v)}`).toBe(matches(pred, v));
+        }
+      });
+    }
+
+    it(`${make.name} over a list holding a temporal or a list declines`, () => {
+      expect(specializePredicate(make(1, LocalDate.parse('2020-01-01')))).toBeUndefined();
+      expect(specializePredicate(make(1, [1, 2]))).toBeUndefined();
+    });
+  }
+});
