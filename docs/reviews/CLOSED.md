@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3638: SHIPPED (~3.4x, MEMORY 163k -> ~1.1k objects, TS Gremlin; census AT14) — `V()[.hasLabel(L)][<start gates>].<one-label vertex hop>.range(a, b)|limit(n).dedup().count()` is a new rung (`sliced-hop-dedup-count.ts`, chained after item 3637's in `index.ts`). It counts the DISTINCT far vertices of walks `[a, b)` in the pipeline's own walk order:
+
+- the starts in its start order (the label index for `hasLabel`);
+- each start's one-label bucket in order, out then in for `both`, as `adjacentEdges` yields for one label (item 3265).
+
+The visitors are `forEach` with module-level state, and nothing past `b` is read. A negative (open) `end` declines. In
+the AT family process, two rounds:
+
+| Row                                                       | PRE                             | POST              |
+| --------------------------------------------------------- | ------------------------------- | ----------------- |
+| AT14 `hasLabel(Q).out(E).range(0, 50000).dedup().count()` | 18.4 / 17.2 ms, 162,960 objects | 5.2 / 5.3, ~1,138 |
+
+The same count.
+
+### TEETH (`sliced-hop-dedup-count.test.ts`, 54 tests)
+
+The cases cover three starts (`V()`, `hasLabel(Q)` with a late label join, a `has(k, 1)` gate) × three hops (`out(E)`,
+`in(F)`, `both(E)`) × six slices (`range(0, 0)`, `range(0, 7)`, `range(5, 23)`, `range(40, 41)`, `range(3, 1000)`,
+`limit(12)`). Each is checked against an `identity()`-between oracle with the route counter asserted. The fixture
+repeats far vertices heavily (so which walks fall in the window changes the count) and has self-loops, parallel edges
+and two edge types.
+
+| Mutant (full gremlin suite)    | Failures      |
+| ------------------------------ | ------------- |
+| the in side reads the near end | 21            |
+| in before out for `both`       | 9             |
+| the lower bound ignored        | 8             |
+| id order for a label start     | 7             |
+| the early stop loosened        | 0: EQUIVALENT |
+
+The early-stop mutant is equivalent because the edge visitors already test `at < hi`; the start-level stop only saves
+work.
+
+MEASURED in the AT family process, two rounds alternated, load ~2.2-5.2. The arm was asserted in Python on
+`slicedHopDedupCount(plan, graph)` (0 / 1). The controls were flat: AT1 13.0 / 12.2 -> 13.0 / 12.9; AT16 21.4 / 21.3 ->
+20.8 / 20.8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11808 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3637: SHIPPED (~5x, MEMORY 268k -> ~950 objects, TS Gremlin; census AT5, whose item 3619 left ~4 objects per value) — `V()[.hasLabel(L)][<start gates>].values(k).math(expr).sum|mean|min|max()` is a new rung (`math-values-reduce.ts`, chained after item 3632's in `index.ts`). Each start owning `k` (`k in props`) gives one value. `evalMath` runs on it with `mathStep`'s resolver for that traverser: `_` is `Number(x)`, a named variable reads `x`'s Map entry, and otherwise it is unbound. A plan with an `as` step declines, so no tag can bind a name. A `math` with `by` modulators declines, so every `by` is the identity. Each result steps the terminal through `stepGroupReducer` in the pipeline's start order (the label index for a `hasLabel` start). In the AT family process, two rounds:
 
 | Row                                           | PRE                           | POST           |

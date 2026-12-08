@@ -170,6 +170,7 @@ import {
   orderSumSplit,
   pathCountSumSplit,
 } from './skip-count.js';
+import { slicedHopDedupCount } from './sliced-hop-dedup-count.js';
 import { applySource } from './sources.js';
 import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
@@ -4576,7 +4577,9 @@ const fusedHopChainGroupCount = (
     // Item 3632: a capped multi-key `order()` page over the vertex source, then `values(j)`.
     vertexOrderPage(plan, graph, ctx) ??
     // Item 3637: `values(k).math(expr).sum|mean|min|max()` over the starts, evaluated per value.
-    mathValuesReduce(plan, graph);
+    mathValuesReduce(plan, graph) ??
+    // Item 3638: `<one-label hop>.range(a, b)|limit(n).dedup().count()` over the starts, in walk order.
+    slicedHopDedupCount(plan, graph);
 
   if (degreeFiltered !== undefined) {
     return degreeFiltered;
