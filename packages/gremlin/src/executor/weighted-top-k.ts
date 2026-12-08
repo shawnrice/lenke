@@ -106,7 +106,10 @@ export const weightedProjectedTopK = (
    * walk through item 2914's heap (126 ms at 200,000 vertices / fanout 8) against the `limit` spelling's 11 here.
    */
   const tail = fusableProjectedOrderTail(rest, read);
-  const topK = fusableProjectedTopK(rest, read);
+  // Item 3682: a page with a trailing reducer is `fusedProjectedResidual`'s (`topKPage`); this weighted page emits the
+  // page itself, so it declines one rather than drop the reducer.
+  const paged = fusableProjectedTopK(rest, read);
+  const topK = paged?.tail === undefined ? paged : undefined;
   const page = topK ?? tail;
   const chain = gatedHopsOf(steps, head.next, at);
 

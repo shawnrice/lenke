@@ -1428,11 +1428,27 @@ export const fusableProjectedOrder = (
 export const fusableProjectedTopK = (
   rest: readonly Step[],
   consumedLast: Step | undefined,
-): { readonly desc: boolean; readonly cap: number; readonly skip?: number } | undefined => {
+):
+  | {
+      readonly desc: boolean;
+      readonly cap: number;
+      readonly skip?: number;
+      // Item 3682: one bare reducer after the page, folded by the generic step over the page alone.
+      readonly tail?: Step;
+    }
+  | undefined => {
   // `[order{cap}]` or, as the planner actually emits it, `[order{cap}, take{n}]`: the `limit` is kept as
   // a global `take` after the cap is folded in. Item 2970: or `[order{cap}, range(a, b)]`, the top `b` less the
   // first `a`. A local take or range, or anything else, declines.
-  const [next, after] = rest;
+  const [next, after, reducer] = rest;
+  // Item 3682: `….order().range(a, b)|limit(n).sum|mean|min|max|count()` (census BI12) pages first, then reduces. BARE
+  // means no key but `kind` holds a value: a normalized step carries `scope: undefined`, which `Object.keys` counts.
+  const tail =
+    rest.length === 3 &&
+    PAGE_REDUCERS.has(reducer.kind) &&
+    Object.entries(reducer).every(([k, v]) => k === 'kind' || v === undefined)
+      ? reducer
+      : undefined;
   const isRange =
     after?.kind === 'range' &&
     after.scope !== 'local' &&
@@ -1440,8 +1456,8 @@ export const fusableProjectedTopK = (
     after.end >= after.start;
 
   if (
-    rest.length > 2 ||
-    (rest.length === 2 && !isRange && (after.kind !== 'take' || after.scope === 'local'))
+    (rest.length > 2 && tail === undefined) ||
+    (rest.length >= 2 && !isRange && (after.kind !== 'take' || after.scope === 'local'))
   ) {
     return undefined;
   }
@@ -1467,13 +1483,20 @@ export const fusableProjectedTopK = (
 
   // The trailing `take` can only shorten the capped order's output, never lengthen it.
   if (after?.kind === 'range' && isRange) {
-    return { desc, cap: Math.min(next.cap, after.end), skip: after.start };
+    return {
+      desc,
+      cap: Math.min(next.cap, after.end),
+      skip: after.start,
+      ...(tail === undefined ? {} : { tail }),
+    };
   }
 
   const cap = after?.kind === 'take' ? Math.min(next.cap, after.n) : next.cap;
 
-  return { desc, cap };
+  return tail === undefined ? { desc, cap } : { desc, cap, tail };
 };
+
+const PAGE_REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max', 'count']);
 
 /**
  * `… values(k).order().tail(n)` over a projected walk (item 2914): an UNCAPPED identity `order` then a global

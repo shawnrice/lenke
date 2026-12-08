@@ -86,7 +86,7 @@ import { hopChainValuesShortcut } from './hop-chain-values.js';
 import { hopTail } from './hop-tail.js';
 import { hopValuesCsr } from './hop-values-csr.js';
 import { hopValuesDedupe } from './hop-values-dedupe.js';
-import type { HopValues } from './hop-values.js';
+import type { HopValues, HopWalk } from './hop-values.js';
 import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
 import { hasAnyLabel } from './label-any.js';
@@ -4714,6 +4714,42 @@ const taggedOrWeightedValues = (
   // Item 3073: the same page over the far VERTICES ordered by a key.
   weightedElementTopK(effective, graph, tracksPath, run);
 
+/**
+ * Item 2970's top-k page (the top `b` less its first `a`), and item 3682's one reducer over it: the reducer runs as the
+ * GENERIC step over the page's traversers, so its semantics (an empty page, a non-number's raise, the result type) are
+ * the generic fold's, over at most `b` values. A reducer needs the graph; a caller without one declines.
+ */
+const topKPage = (
+  values: HopWalk,
+  topK: NonNullable<ReturnType<typeof fusableProjectedTopK>>,
+  graph: Graph | undefined,
+  ctx: RunContext,
+): unknown[] | undefined => {
+  if (topK.tail !== undefined && graph === undefined) {
+    return undefined;
+  }
+
+  const top = topKProjectedWalk(values, topK);
+  const page = topK.skip === undefined ? top : top.slice(topK.skip);
+
+  if (topK.tail === undefined || graph === undefined) {
+    return page;
+  }
+
+  const reduced: unknown[] = [];
+
+  for (const t of applyStep(
+    topK.tail,
+    page.map((v) => startTraverser(v, false)),
+    graph,
+    ctx,
+  )) {
+    reduced.push(t.value);
+  }
+
+  return reduced;
+};
+
 const fusedProjectedResidual = (
   projected: HopValues,
   effective: Plan,
@@ -4905,11 +4941,10 @@ const fusedProjectedResidual = (
     return topKProjectedWalk(projected.values, { ...orderTail, lateTies: true }).toReversed();
   }
 
-  if (topK !== undefined) {
-    const top = topKProjectedWalk(projected.values, topK);
+  const paged = topK === undefined ? undefined : topKPage(projected.values, topK, graph, ctx);
 
-    // Item 2970: a `range(a, b)` page is the top `b` less its first `a`.
-    return topK.skip === undefined ? top : top.slice(topK.skip);
+  if (paged !== undefined) {
+    return paged;
   }
 
   // Item 3568: a capped `order().by(k)` over an ELEMENT stream (the step before the residual moves to or filters

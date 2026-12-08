@@ -134151,6 +134151,28 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3682: SHIPPED (~2.3x, MEMORY 134,541 -> ~700 objects, TS Gremlin; census BI12, OPEN since census BI) — item 2970's projected top-k page (`fusableProjectedTopK`: `values(k).order(){cap}[.range(a, b)|.limit(n)]`) declined any third step, so census BI12 `hasLabel(Q).values(n).order().range(10,20).sum()` ran the generic sort over every value to sum ten. The gate now admits ONE bare reducer (`sum|mean|min|max|count`) after the page, carried as `tail`. `topKPage` (`index.ts`, extracted for the complexity cap) pages as before, then runs the reducer as the GENERIC step (`applyStep`) over the page's traversers. So an empty page, a page past the end, a non-number's raise and the result type are the generic fold's own, over at most `b` values. BARE means no key but `kind` holds a value: a normalized step carries `scope: undefined`, which a first cut's `Object.keys(step).length === 1` rejected, so it measured NOTHING until a trace showed the gate returning `undefined`.
+
+A WRONG ANSWER, CAUGHT BEFORE COMMIT by the change's own probe. Item 3263's `weighted-top-k.ts` also reads `fusableProjectedTopK` (for `<hops>.values(k).order()…`), and it emits the PAGE. With the widened gate it returned `hasLabel(Q).out(E).values(n).order().range(10, 20).sum()` as the ten page values `[2,3,3,…]` instead of `[37]`. It now declines a tailed page, so those shapes keep the generic path (as before this item). Folding the reducer onto the weighted page is a separate lever.
+
+| Row (census fixture, one process per row, arm and round; dist rebuilt per arm; BI12 measured twice per arm) | PRE                                       | POST                           |
+| ----------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------ |
+| BI12                                                                                                        | 4.9 / 4.9 / 5.1 / 5.1 ms, 134,541 objects | 2.0 / 2.1 / 2.2 / 2.4, 697-703 |
+| BI4 (control)                                                                                               | 13.4 / 11.2, 956                          | 11.2 / 11.8, 956               |
+
+The same answer (`435`).
+
+TEETH (`top-k-page-reducer.test.ts`, 201 tests). Two hundred pages are compared against an `identity()`-before-`order` oracle, each run twice. They cover four prefixes (`V()`, `hasLabel(Q)`, `out(E)`, `hasLabel(Q).out(E)`: the last two are the regression's shape), five pages (`range` ascending and descending, `limit`, an EMPTY `range(5, 5)`, a page past the end), five reducers, and a graph where one value is a STRING (the generic `sum` raises; so must this). A non-vacuity test checks that the reducer is applied (one row, equal to the page's sum). `projected-topk.test.ts`'s gate test moves to the new contract: `[order{cap}, take, count]` is now admitted with `tail: count`, while `[order{cap}, take, dedupe]` and `[order{cap}, count]` (no page step) still decline.
+
+| Mutant (full gremlin suite)                                           | Failures |
+| --------------------------------------------------------------------- | -------- |
+| `weighted-top-k` takes a tailed page (re-introduces the wrong answer) | 102      |
+| `topKPage` drops the reducer                                          | 202      |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.3-2.6. The arm was asserted with `grep -cF` on `topKPage(` (0 / 2).
+
+GATES. `bun run typecheck` / `lint` 0; `fmt:check` 0 over this change (the outside `packages/gremlin/GAPS.md` indent edit re-appeared at 14:10 and is not part of it); gql `bun test` 11787 / 0; gremlin 12173 / 0 (the first run's one failure was `projected-topk.test.ts`'s gate test pinning the OLD contract, moved to the new one above, plus a `tail: undefined` key now omitted); `bun run fuzz` 57 / 0 twice (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3681: SHIPPED (~1.4x, MEMORY 134,865 -> ~1,170 objects, TS Gremlin; census AN13) — item 3632's `vertexOrderPage` required the `values(j)` read right after the page, so census AN13 `hasLabel(Q).order().by(n, desc).limit(5).out().values(n)` ran the generic capped `orderStep` at ~2 objects per start, only to hop from five vertices. The page now takes ONE optional bare vertex hop (`out|in|both([labels])`, `pageHopOf`) between the page and the read. It walks each kept vertex's adjacency with the generic hop's own `adjacentEdges` and reads the far end through `otherEndpoint`, the pair `traverseToVertex` uses (item 3061's argument). So the rows come in the generic order: kept vertices in page order, each one's edges in adjacency order. A missing read key drops the row, as before.
 
 | Row (census fixture, one process per row, arm and round; dist rebuilt per arm; AN13 measured twice per arm) | PRE                                                | POST                               |
@@ -136351,7 +136373,7 @@ OPEN:
 - BI17: 96 ms, ~~200k objects in the family process only, source unknown~~ (item 3615: 811 objects).
 - ~~BI9 `choose(out().has(k,1), constant(1), constant(0)).sum()`: 200k.~~ Item 3614: 767 objects.
 - ~~BI4 `order().by(out().count(), desc).limit(3)`: 134k.~~ TAKEN item 3680 (955 objects).
-- BI12 `values(n).order().range(10,20).sum()`: 134k, the sorted values.
+- ~~BI12 `values(n).order().range(10,20).sum()`: 134k, the sorted values.~~ TAKEN item 3682 (~700 objects).
 - BI6 `hasLabel(Q).inE().values(w).sum()`: 71 ms, the in-edge read floor (item 3591).
 
 The rest are fused.

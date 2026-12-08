@@ -115,7 +115,16 @@ describe('projected top-K (item 2902)', () => {
         vals,
       ),
     ).toStrictEqual({ desc: false, cap: 3 });
-    // Uncapped is `fusableProjectedOrder`'s; a local take, a third step, or a non-values source decline.
+    // Item 3682: a page then ONE bare reducer is admitted, the reducer carried as `tail` (see
+    // `top-k-page-reducer.test.ts` for its answers against the generic path).
+    expect(
+      fusableProjectedTopK(
+        [{ kind: 'order', cap: 5 }, { kind: 'take', n: 5 }, { kind: 'count' }] as never,
+        vals,
+      ),
+    ).toStrictEqual({ desc: false, cap: 5, tail: { kind: 'count' } });
+    // Uncapped is `fusableProjectedOrder`'s; a local take, a non-reducer third step, a reducer with no page step, or
+    // a non-values source decline.
     expect(fusableProjectedTopK([{ kind: 'order' }] as never, vals)).toBeUndefined();
     expect(
       fusableProjectedTopK(
@@ -128,7 +137,7 @@ describe('projected top-K (item 2902)', () => {
     ).toBeUndefined();
     expect(
       fusableProjectedTopK(
-        [{ kind: 'order', cap: 5 }, { kind: 'take', n: 5 }, { kind: 'count' }] as never,
+        [{ kind: 'order', cap: 5 }, { kind: 'take', n: 5 }, { kind: 'dedupe' }] as never,
         vals,
       ),
     ).toBeUndefined();
