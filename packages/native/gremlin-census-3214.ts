@@ -238,6 +238,14 @@ const rows: [string, () => unknown][] = [
     () => t(E(), has('w', within(1, 2)), inV(), count()),
   ],
   [
+    'BFv1 local(out().values(n).sum()).max()',
+    () => t(V(), local(t(out('E'), values('n'), sum())), max()),
+  ],
+  [
+    'BFv2 hasLabel(Q).local(out().count()).max()',
+    () => t(V(), hasLabel('Q'), local(t(out('E'), count())), max()),
+  ],
+  [
     'BF11 hasLabel(Q).local(out().values(n).sum()).max()',
     () => t(V(), hasLabel('Q'), local(t(out('E'), values('n'), sum())), max()),
   ],

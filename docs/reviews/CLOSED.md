@@ -134151,6 +134151,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3607: SHIPPED, MEMORY (~0.8M objects per 200,000 starts removed; speed NOT claimed; TS Gremlin; census BF11 / BFv1 and item 3217's M1-M2) — `localEdgeReduceOf`'s dense read (items 3076 / 3172) built, PER START VERTEX, an accumulator, a `take` callback closure and its scope. The per-vertex state now lives in the outer closure and is reset per vertex, and the two callbacks (`takeSum`, `takeShared`) are built ONCE. `dense` calls `take` synchronously and returns before the next vertex, so nothing outlives the call. The `{ value }` result stays fresh, because `localStep`'s memo map retains it. The min / max fallback still reads the SAME accumulator the dense call stepped, as before; the sum fallback gets a fresh one, as before.
+
+Objects per run, identical in both rounds:
+
+| Row                                                        | PRE       | POST      |
+| ---------------------------------------------------------- | --------- | --------- |
+| BFv1 `V().local(out(E).values(n).sum()).max()`             | 1,809,863 | 1,010,374 |
+| BF11 `V().hasLabel(Q).local(out(E).values(n).sum()).max()` | 538-543k  | 272-275k  |
+| M1 (census 3214, isolated run)                             | 1.69M     | 810k      |
+| M2 (census 3214, isolated run)                             | 1.60M     | 1.01M     |
+
+### SPEED, AND A REGRESSION THAT WAS NOT ONE
+
+This item began as a suspected regression. Census M1 read 183-227 ms and M2 177-269, against item 3217's 62 / 67. A
+steady-state probe of M1 in its own process then read 179-349 ms, with run-to-run spreads of 2-4x.
+
+The A/B was run at load average 16-31, so its times are not evidence. But its PRE arm read M1 at 62-85 ms in steady
+state, which is item 3217's figure. So the earlier high readings were load and GC noise, NOT a regression, and none is
+claimed. The POST arm read M1 at 54-93 and BF11 at 35-46, against PRE's 62-85 and 37-50: within that noise. Fewer
+objects per run should mean less GC variance, but that is unmeasured here.
+
+### TEETH
+
+The gremlin suite (items 3021 / 3061 / 3076 / 3172's tests).
+
+| Mutant                                      | Failures                |
+| ------------------------------------------- | ----------------------- |
+| the sum's `total` not reset                 | 4                       |
+| the sum's count not reset                   | 4                       |
+| the shared accumulator's `folded` not reset | 122                     |
+| `integral` not reset                        | 0: SURVIVES, equivalent |
+| `best` not reset                            | 0: SURVIVES, equivalent |
+
+The two survivors change no answer:
+
+- A stuck `integral = false` only sends later vertices to the exact iterator: the same answer, slower.
+- `folded = 0` already makes the next step overwrite `best`.
+
+MEASURED two rounds alternated: a steady-state probe (6 runs per process) plus the BF family process. The arm was
+asserted in Python on `const answered = dense?.(value, takeSum);`. Load AVERAGE 16-31 during the A/B, so its times are
+not evidence. The control BFv2 (`local(out().count()).max()`, the degree route) was flat: 15.2-15.9 -> 15.5-20.9.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11103 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3606: SHIPPED, MEMORY ONLY (-200k objects per aggregate at 200,000 bindings; speed within noise; TS GQL; the `entries()` sweep item 3605 opened) — `stepFolded`, the general aggregating projection's per-binding fold step, built an `[i, a]` pair (`foldedAggs.entries()`) AND a fresh `{ binding, params, graph }` env per AGGREGATE per binding. It now builds ONE env per binding (not one across bindings: a compiled function could hold on to it) and uses an index loop. In the cE family process (the general path forced by `WITH n, abs(1) AS one`):
 
 | Row                                    | PRE               | POST      |
@@ -134725,7 +134770,7 @@ OPEN, by objects:
 
 - ~~BF5 `coalesce(values(k), constant(-1)).groupCount()`: 35 ms, 2.7M objects.~~ Item 3595: 601k objects, ~16 ms.
 - ~~BF2 `hasNot(k).out().count()`: 61 ms, 1.4M.~~ Item 3596: 12 ms, 564 objects.
-- BF11 `hasLabel(Q).local(out().values(n).sum()).max()`: 40 ms, 605k.
+- ~~BF11 `hasLabel(Q).local(out().values(n).sum()).max()`: 40 ms, 605k.~~ Item 3607: ~273k objects; time at item 3217's floor.
 - ~~BF9 `not(out().hasLabel(Q)).count()`: 51 ms, 400k.~~ Item 3598: 853 objects, ~38 ms.
 - BF1 `outE().has(w,2).inV().dedup().count()`: 180 ms, 200k `Set Iterator`s.
 

@@ -508,12 +508,29 @@ export const localEdgeReduceOf = (
   let dense: ((v: Vertex, take: (x: number) => void) => boolean) | undefined;
   let seen = 0;
 
+  // Item 3607: the per-vertex STATE lives here, reset per vertex, and the two `take` callbacks are built ONCE: `dense`
+  // calls `take` synchronously and returns before the next vertex, so nothing outlives the call. Per vertex this read
+  // built an accumulator, a callback closure and its scope (`V().local(out(E).values(n).sum()).count()`: 1.69M objects
+  // at 200,000 vertices, ~8 per vertex). The `{ value }` result stays fresh: `localStep`'s memo map retains it.
+  const shared = newGroupReducerAcc();
+  const takeShared = (x: number): void => {
+    stepGroupReducer(reducer, shared, x);
+  };
+  let total = 0;
+  let magnitude = 0;
+  let n = 0;
+  let integral = true;
+  const takeSum = (x: number): void => {
+    integral &&= Number.isSafeInteger(x);
+    total += x;
+    magnitude += Math.abs(x);
+    n += 1;
+  };
+
   return (value) => {
     if (!isVertex(value)) {
       return undefined;
     }
-
-    const acc = newGroupReducerAcc();
 
     if (dense === undefined && (seen += 1) > DENSE_AFTER) {
       dense = factory(graph, kind, labels, key);
@@ -524,29 +541,31 @@ export const localEdgeReduceOf = (
      * within 2^53, where integer addition is exact and so ORDER-FREE (the tables read neighbours in bucket order, the
      * exact iterator in adjacency order). A probe found the two orders IDENTICAL for every hop tried, so the two gates
      * guard a reorder nothing reaches today; mutating them changes no answer, and they are kept as a guard on a future
-     * table order. Otherwise the vertex goes to the exact iterator (`acc` is untouched here: the walk feeds the locals).
+     * table order. Otherwise the vertex goes to the exact iterator with a fresh accumulator (the walk fed the locals).
      * No value reached is `null`, as `finishGroupReducer` answers.
      */
     if (denseSum) {
-      let total = 0;
-      let magnitude = 0;
-      let n = 0;
-      let integral = true;
-      const answered = dense?.(value, (x) => {
-        integral &&= Number.isSafeInteger(x);
-        total += x;
-        magnitude += Math.abs(x);
-        n += 1;
-      });
+      total = 0;
+      magnitude = 0;
+      n = 0;
+      integral = true;
+
+      const answered = dense?.(value, takeSum);
 
       return answered === true && integral && magnitude <= Number.MAX_SAFE_INTEGER
         ? { value: n === 0 ? null : total }
-        : exact(value, acc);
+        : exact(value, newGroupReducerAcc());
     }
 
-    return dense?.(value, (x) => stepGroupReducer(reducer, acc, x)) === true
-      ? { value: finishGroupReducer(reducer, acc) }
-      : exact(value, acc);
+    shared.emitted = 0;
+    shared.folded = 0;
+    shared.sum = 0;
+    shared.best = undefined;
+
+    // The fallback reads the SAME accumulator, as before: whatever `dense` stepped before declining stays stepped.
+    return dense?.(value, takeShared) === true
+      ? { value: finishGroupReducer(reducer, shared) }
+      : exact(value, shared);
   };
 };
 
