@@ -112,6 +112,32 @@ g.addVertex({ id: 'off-label', labels: ['X'], properties: {} });
 
 const t = traversal;
 const rows: [string, () => unknown][] = [
+  // Item 3597: hasNot sibling audit (each row paired with its has(k) twin).
+  ['BG1a has(k).out().out().count()', () => t(V(), has('k'), out('E'), out('E'), count())],
+  ['BG1b hasNot(k).out().out().count()', () => t(V(), hasNot('k'), out('E'), out('E'), count())],
+  ['BG2a has(k).out().values(n).sum()', () => t(V(), has('k'), out('E'), values('n'), sum())],
+  ['BG2b hasNot(k).out().values(n).sum()', () => t(V(), hasNot('k'), out('E'), values('n'), sum())],
+  ['BG3a has(k).outE().count()', () => t(V(), has('k'), outE('E'), count())],
+  ['BG3b hasNot(k).outE().count()', () => t(V(), hasNot('k'), outE('E'), count())],
+  ['BG4a out().has(k).count()', () => t(V(), out('E'), has('k'), count())],
+  ['BG4b out().hasNot(k).count()', () => t(V(), out('E'), hasNot('k'), count())],
+  ['BG5a has(k).values(n).sum()', () => t(V(), has('k'), values('n'), sum())],
+  ['BG5b hasNot(k).values(n).sum()', () => t(V(), hasNot('k'), values('n'), sum())],
+  [
+    'BG6a hasLabel(Q).has(k).out().count()',
+    () => t(V(), hasLabel('Q'), has('k'), out('E'), count()),
+  ],
+  [
+    'BG6b hasLabel(Q).hasNot(k).out().count()',
+    () => t(V(), hasLabel('Q'), hasNot('k'), out('E'), count()),
+  ],
+  ['BG7a has(k).out().groupCount().by(k)', () => t(V(), has('k'), out('E'), groupCount().by('k'))],
+  [
+    'BG7b hasNot(k).out().groupCount().by(k)',
+    () => t(V(), hasNot('k'), out('E'), groupCount().by('k')),
+  ],
+  ['BG8a has(k).out().dedup().count()', () => t(V(), has('k'), out('E'), dedupe(), count())],
+  ['BG8b hasNot(k).out().dedup().count()', () => t(V(), hasNot('k'), out('E'), dedupe(), count())],
   // Item 3594: census batch BF (edge-filtered hops, hasNot starts, where-gated counts, coalesce groups, project counts,
   // fold/unfold, in-hops from value filters, local reducers).
   [

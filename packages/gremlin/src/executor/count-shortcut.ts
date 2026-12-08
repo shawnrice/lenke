@@ -1952,7 +1952,38 @@ const filterChainCount = (mid: readonly Step[], graph: Graph): number | undefine
 const EMPTY_VERTICES: readonly Vertex[] = [];
 
 /** The two vertex-filter steps these tallies admit: a label test and a property predicate. */
-export type VertexFilter = Extract<Step, { kind: 'hasLabel' }> | Extract<Step, { kind: 'has' }>;
+export type VertexFilter =
+  | Extract<Step, { kind: 'hasLabel' }>
+  | Extract<Step, { kind: 'has' }>
+  // Item 3597: `hasNot(k…)`, kept as itself rather than converted to a value predicate. It keeps a vertex exactly when
+  // NONE of the keys is in the bag (`dispatch.ts`'s `k in bag`), and NOT `value === undefined`: a stored `undefined` is
+  // in the bag, and what that means is item 2916's open owner question, which this must not decide.
+  | Extract<Step, { kind: 'hasNot' }>;
+
+/**
+ * A step as a vertex filter: `hasLabel` and (item 3597) a `hasNot` with keys as themselves, `has` / single-key `hasKey`
+ * through `asHasFilter`. `undefined` for anything else.
+ */
+export const asVertexFilter = (step: Step): VertexFilter | undefined => {
+  if (step.kind === 'hasLabel' || (step.kind === 'hasNot' && step.keys.length > 0)) {
+    return step;
+  }
+
+  return asHasFilter(step);
+};
+
+/** One vertex filter's test, with the generic steps' own rules (item 3597 centralizes the sites that inlined it). */
+export const passesVertexFilter = (v: Vertex, f: VertexFilter): boolean => {
+  if (f.kind === 'hasLabel') {
+    return hasAnyLabel(v.labelSet, f.labels);
+  }
+
+  if (f.kind === 'hasNot') {
+    return !hasSomeKey(v.properties, f.keys);
+  }
+
+  return matches(f.pred, v.properties[f.key]);
+};
 
 /**
  * `V().hasLabel(L).out(T).count()` — a hop whose START is filtered, counted as the degree sum
@@ -2093,7 +2124,7 @@ export const reversedTrailChain = (mid: readonly Step[]): Step[] | undefined => 
   const filters: Step[] = [];
 
   for (const step of trail) {
-    const vf = step.kind === 'hasLabel' ? step : asHasFilter(step);
+    const vf = asVertexFilter(step);
 
     if (vf === undefined) {
       return undefined;
@@ -2162,7 +2193,7 @@ const hopChainShape = (
   const vfilters: VertexFilter[] = [];
 
   for (const step of filters) {
-    const vf = step.kind === 'hasLabel' ? step : asHasFilter(step);
+    const vf = asVertexFilter(step);
 
     if (vf === undefined) {
       return undefined;
@@ -2313,10 +2344,7 @@ const bothChainCount = (
 /** Item 3509: does `v` pass every filter after the seeded label (the walk's own start test)? */
 const passesRest = (v: Vertex, rest: readonly VertexFilter[]): boolean => {
   for (const step of rest) {
-    const ok =
-      step.kind === 'hasLabel'
-        ? hasAnyLabel(v.labelSet, step.labels)
-        : matches(step.pred, v.properties[step.key]);
+    const ok = passesVertexFilter(v, step);
 
     if (!ok) {
       return false;
@@ -2741,10 +2769,7 @@ const vertexFiltersHold = (filters: readonly VertexFilter[], v: Vertex): boolean
   // eslint-disable-next-line prefer-for-of -- per-element: an iterator allocation here costs 34%; see above
   for (let i = 0; i < filters.length; i += 1) {
     const f = filters[i];
-    const ok =
-      f.kind === 'hasLabel'
-        ? hasAnyLabel(v.labelSet, f.labels)
-        : matches(f.pred, v.properties[f.key]);
+    const ok = passesVertexFilter(v, f);
 
     if (!ok) {
       return false;
@@ -2768,7 +2793,7 @@ const asVertexFilters = (
   const filters: VertexFilter[] = [];
 
   for (const step of steps) {
-    const vf = step.kind === 'hasLabel' ? step : asHasFilter(step);
+    const vf = asVertexFilter(step);
 
     if (vf === undefined) {
       return undefined;
@@ -3017,10 +3042,7 @@ const hopChainCountUncached = (
       for (let i = 0; i < rest.length && ok; i += 1) {
         const step = rest[i];
 
-        ok =
-          step.kind === 'hasLabel'
-            ? hasAnyLabel(v.labelSet, step.labels)
-            : matches(step.pred, v.properties[step.key]);
+        ok = passesVertexFilter(v, step);
       }
 
       if (ok) {
@@ -3646,7 +3668,7 @@ const startFilteredHopCount = (mid: readonly Step[], graph: Graph): number | und
       continue;
     }
 
-    const vf = step.kind === 'hasLabel' ? step : asHasFilter(step);
+    const vf = asVertexFilter(step);
 
     if (vf === undefined) {
       return undefined;
@@ -3684,10 +3706,7 @@ const startFilteredHopCount = (mid: readonly Step[], graph: Graph): number | und
     for (let i = 0; i < rest.length && ok; i += 1) {
       const step = rest[i];
 
-      ok =
-        step.kind === 'hasLabel'
-          ? hasAnyLabel(v.labelSet, step.labels)
-          : matches(step.pred, v.properties[step.key]);
+      ok = passesVertexFilter(v, step);
     }
 
     for (let i = 0; i < absent.length && ok; i += 1) {
@@ -3768,7 +3787,7 @@ export const collectVertexFilters = (
   const out: VertexFilter[] = [];
 
   for (const step of steps) {
-    const vf = step.kind === 'hasLabel' ? step : asHasFilter(step);
+    const vf = asVertexFilter(step);
 
     if (vf === undefined) {
       return undefined;
@@ -4053,10 +4072,7 @@ const bothFilteredHopCount = (mid: readonly Step[], graph: Graph): number | unde
     for (let i = 0; i < rest.length && ok; i += 1) {
       const step = rest[i];
 
-      ok =
-        step.kind === 'hasLabel'
-          ? hasAnyLabel(v.labelSet, step.labels)
-          : matches(step.pred, v.properties[step.key]);
+      ok = passesVertexFilter(v, step);
     }
 
     if (!ok) {

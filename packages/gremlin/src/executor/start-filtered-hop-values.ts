@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { hasSomeKey } from './all-pass.js';
 import { type VertexFilter, collectVertexFilters } from './count-shortcut.js';
 import { bothSeedNeighbours, farMaskDrain } from './far-mask-drain.js';
 import type { HopValues } from './hop-values.js';
@@ -535,6 +536,13 @@ export const compileGates = (filters: readonly VertexFilter[]): Gate[] =>
       const { labels } = step;
 
       return (v) => hasAnyLabel(v.labelSet, labels);
+    }
+
+    // Item 3597: `hasNot(k…)`, by presence in the bag (`passesVertexFilter`'s rule).
+    if (step.kind === 'hasNot') {
+      const { keys } = step;
+
+      return (v) => !hasSomeKey(v.properties, keys);
     }
 
     const { key, pred } = step;

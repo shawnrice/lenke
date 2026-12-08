@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3597: SHIPPED (~54x on the target, MEMORY 5.05M -> 621 objects, TS Gremlin; the `hasNot` SIBLING AUDIT after item 3596) — `VertexFilter` now includes `hasNot(k…)` as itself, and one `asVertexFilter` replaces the four inline `hasLabel ? step : asHasFilter(step)` conversions. `collectVertexFilters`, `hopChainShape` and the other start-filter collectors use it. One `passesVertexFilter` replaces the five inline filter tests, and `compileGates` gains the branch. A vertex passes `hasNot` when NONE of the keys is in its bag (`!hasSomeKey`), the generic step's own rule.
+
+The audit paired eight `has(k)` / `hasNot(k)` spellings (census BG1-BG8). Seven were already within noise of each other. BG1 was the cliff. In the BG family process:
+
+| Row                                    | PRE                                | POST           |
+| -------------------------------------- | ---------------------------------- | -------------- |
+| BG1b `hasNot(k).out(E).out(E).count()` | 531.9-540.6 ms (5,051,677 objects) | 9.9-10.0 (621) |
+| BG1a, its `has(k)` twin                | 19.8-20.4                          | 19.2-20.7      |
+
+### WHY `hasNot` IS NOT CONVERTED TO A VALUE PREDICATE
+
+`asHasFilter` turns `hasKey(k)` into `has(k, present)`, and `present` is `value !== undefined`. Item 2916 recorded that
+a stored `undefined` (which `addVertex` and `setProperty` keep, `k in bag`) splits those two readings, and HELD the
+question for the owner. `has(k, not(present))` would have been the one-line route, and it would have extended that
+divergence to `hasNot`. So `hasNot` keeps the exact `k in bag` test, agrees with the pipeline, and decides nothing.
+
+The test fixture carries a stored `undefined` for exactly this reason: the mutant that reads `hasNot` by value fails 6.
+A `hasKey(k)` control row in the first draft of the test FAILED on that fixture. That is item 2916's divergence itself,
+and the row was removed rather than pinned either way.
+
+### TEETH (`has-not-vertex-filter.test.ts`, 14 tests)
+
+Answers are checked against an `identity()`-after-the-filters oracle, the rows as a multiset:
+
+- two- and three-hop counts;
+- `in` / `out` with a second type;
+- `both`;
+- `hasLabel` with `hasNot`;
+- a two-key `hasNot`;
+- `has(n, gt)` alongside;
+- chain sums;
+- three row shapes reaching `compileGates`.
+
+A not-vacuous test checks that the stored null and the stored `undefined` are dropped. A unit test of `asVertexFilter`
+pins the route.
+
+| Mutant                              | Failures                                                                          |
+| ----------------------------------- | --------------------------------------------------------------------------------- |
+| `hasNot` by value (`=== undefined`) | 6                                                                                 |
+| `hasNot` inverted                   | 6                                                                                 |
+| only the first key                  | 1                                                                                 |
+| `compileGates`' `hasNot` inverted   | 3 (SURVIVED until the row shapes were added: the reducer shapes take other rungs) |
+| `asVertexFilter` drops `hasNot`     | 1                                                                                 |
+| an empty `hasNot()` admitted        | 1                                                                                 |
+
+MEASURED in the BG family process, two rounds alternated, load ~2.9-3.7. The arm was asserted in Python. The controls
+were flat: BG6a 12.7 / 13.3 -> 11.7 / 11.7; BG7a 31.8 / 34.2 -> 31.4 / 31.9.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11049 / 0; native `bun test` 3060 / 0. `bun run fuzz` 57 / 0, but the differential fuzzer logged GQL seed 3181152543 on attempt 1 of 3: an `AND` inside an
+`OPTIONAL MATCH` node `WHERE`, where TS answers rows and native raises `E_INVALID_VALUE`. That is the open
+evaluation-order class already with the owner (the `AND`-order seeds), and this item touched no GQL code. It is recorded
+there as the newest seed.
+
 ## Item 3596: SHIPPED (~5x, MEMORY 1.41M -> 564 objects, TS Gremlin; census BF2, a SPELLING gap) — `startFilteredHopCount` (the degree-sum rung for `V()[filters].out|in|both(T).count()`) admitted `hasLabel`, `has(k, p)` and `has(k)` / `hasKey(k)` (as `present`), but not `hasNot`. So `hasNot(k).out().count()` ran the pipeline while `has(k).out().count()` took the rung. `hasNot(k…)` now joins the per-vertex tests as an absent-key list. A vertex passes when NONE of the keys is in its bag: `!hasSomeKey(props, keys)`, the pipeline step's own `k in bag` rule, so a stored null is PRESENT and dropped. With only `hasNot`s there is no label filter to seed from, and every vertex is the source. Census BF2 `V().hasNot(k).out(E).count()`, in the BF family process: 60.2-66.3 ms -> 11.8-13.1 (1,406,172-1,427,129 -> 564 objects). Same count
 
 ### TEETH (`has-not-hop-count.test.ts`, 9 tests)
