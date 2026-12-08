@@ -14,9 +14,11 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { Plan, Step } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
 import { allPass, hasSomeKey } from './all-pass.js';
+import { edgeFlatFor } from './edge-flat.js';
 import { hopsOf, startGatesOf, walkWeights } from './element-group-count.js';
 import { hasAnyLabel } from './label-any.js';
 import { adjacentEdges } from './movement.js';
+import { seenBefore } from './second-ask.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
 type DenseWeights = (
@@ -89,6 +91,11 @@ const edgeTailOf = (
   return tests.every((x) => x !== undefined) ? { tests, move, dedup } : undefined;
 };
 
+let flatEdgeCounts = 0;
+
+/** How many edge-filter counts read the flat edge array (item 3609): a test's evidence of the route. */
+export const flatEdgeCountsForTest = (): number => flatEdgeCounts;
+
 /**
  * Item 3333: `V()[.hasLabel(L)].outE|inE|bothE(T).has(…)….[inV|outV|otherV][.dedup()].count()` with NO vertex hop
  * before the edge step, over the start vertices' own adjacency (`adjacentEdges`, the edge step's iterator: an edge with
@@ -130,6 +137,32 @@ const startEdgeCount = (
       seen.add(endpointOf(distinctBy, e, from!));
     }
   };
+
+  // Item 3609: every vertex's OUT edges of one type, ungated, read from the type's cached FLAT edge array (item 3591's
+  // read, behind item 2016's second-ask policy in the shared `'e'` namespace, so a one-shot query never builds it). A
+  // count and a distinct-endpoint set are order-free, and an out-edge's start is its `from`. Not `inE`: its flat array
+  // measured SLOWER than the bucket walk (item 3591).
+  if (
+    direct &&
+    edge.kind === 'outE' &&
+    label === undefined &&
+    startTest === undefined &&
+    seenBefore(graph, true, only, 'e')
+  ) {
+    const flat = edgeFlatFor(graph, true, only);
+
+    flatEdgeCounts += 1;
+
+    // eslint-disable-next-line prefer-for-of -- a calling body: `for…of` would materialize `{ value, done }` per edge
+    for (let i = 0; i < flat.length; i += 1) {
+      const e = flat[i];
+
+      ({ from } = e);
+      visit(e);
+    }
+
+    return [seen === undefined ? total : seen.size];
+  }
 
   for (const v of starts) {
     if (startTest !== undefined && !startTest(v)) {

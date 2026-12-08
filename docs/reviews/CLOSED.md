@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3609: SHIPPED (~1.6x steady state, TS Gremlin; census BF1, BF13) — `startEdgeCount` (item 3265's edge-filter count, item 3333's `dedup`) reads every vertex's OUT edges of one type from the type's cached FLAT edge array when the start is unlabelled and ungated, behind item 2016's second-ask policy in the shared `'e'` namespace. That is item 3591's read, applied to the count. A count and a distinct-endpoint set are order-free, and an out-edge's start is its `from`. `inE` keeps the bucket walk, because its flat array measured slower (item 3591). Six consecutive runs in one process (200,000 vertices / 1.6M edges), `V().outE(E).has(w, 2).inV().dedup().count()`:
+
+```text
+        run 1   run 2   run 3   run 4   run 5   run 6
+  PRE   185.7   160.1   155.7   154.9   161.8   151.4
+  POST  176.0   152.3   109.1   114.7    95.6    96.2
+  PRE   174.7   158.3   158.4   160.4   154.7   149.1
+  POST  181.6   149.8   109.5   109.0    93.3    94.0
+```
+
+Runs 1-2 are unchanged by design: run 1 is the first ask, and run 2 builds the array. In the BF family process, BF1
+reads 153.1-158.3 -> 108.5-108.7. BF13 `outE().has(w, gt(2)).count()` reaches the same route and reads 47.8-53.1 ->
+32.2-34.8. Same counts.
+
+### TEETH (`edge-filter-flat-count.test.ts`, 6 tests)
+
+Five shapes are compared against an `identity()`-after-`outE` oracle, each run four times (the bucket ask, the build,
+two cached reads):
+
+- `inV` / `otherV` / `outV` with `dedup`;
+- `gt`;
+- a second type.
+
+The fixture has a self-loop, a missing key and a stored null. A route test checks that `outE` takes the array from the
+second ask, and that a NON-VACUOUS labelled start and `inE` never do. The first draft used `hasLabel(P)` on a fixture
+where every vertex carries `P`, so item 540 dropped the vacuous label and that start rightly took the array.
+
+| Mutant (full gremlin suite)                  | Failures |
+| -------------------------------------------- | -------- |
+| the flat loop skips the last edge            | 6        |
+| the start vertex not set (`otherV` reads it) | 1        |
+| a labelled start admitted                    | 16       |
+| `inE` admitted                               | 4        |
+| a start gate admitted                        | 10       |
+
+MEASURED two rounds alternated: a six-run steady-state probe plus the BF family process, load ~2.8-3.4. The arm was
+asserted in Python on `flatEdgeCounts += 1;`.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11109 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3608: SHIPPED, MEMORY (200k -> ~1k objects; speed flat; TS Gremlin; census BF1) — `startEdgeCount` (item 3265's edge-filter count, with item 3333's `dedup` over the endpoint) walked each start vertex's typed bucket with `for (const e of bucket)`, one `Set` iterator per start. The direct one-label case now walks it with `forEach` and ONE visitor, which reads the current start from a variable set per vertex (only `otherV` reads it). The multi-label / `bothE` case keeps the step's own iterator. Census BF1 `V().outE(E).has(w, 2).inV().dedup().count()`, in the BF family process: 200,987 objects -> 989; 162.8-165.6 ms -> 156.8-161.2; the same count
 
 ### WHAT IS LEFT
