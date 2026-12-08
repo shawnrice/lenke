@@ -400,13 +400,14 @@ type WalkSpec = {
  * over an iterable and the per-start test runs once per vertex, never per edge.
  */
 const startsOf = (graph: Graph, spec: WalkSpec): Iterable<Vertex> => {
+  // Item 3683 (item 3673's finding): the id map's own iterator, not the `graph.vertices` view.
   if (spec.starts.length === 0) {
-    return graph.vertices;
+    return graph.verticesById.values();
   }
 
   const kept: Vertex[] = [];
 
-  for (const v of graph.vertices) {
+  for (const v of graph.verticesById.values()) {
     if (survives(v, spec.starts)) {
       kept.push(v);
     }
@@ -630,27 +631,57 @@ const startFilteredFlatCursor = (graph: Graph, spec: WalkSpec): ((buf: unknown[]
 /** The flat loops in `drain` and `count` serve only an UNFILTERED start (item 3564); a filtered one walks buckets. */
 const flatWalk = (spec: WalkSpec): boolean => spec.flat && spec.starts.length === 0;
 
+/*
+ * Item 3683: the bucket drain's per-edge step, ONE function for the module, reading state set per drain. `forEach`
+ * visits a Set in its iteration order, the order the `for…of` read, so the rows are the same; the `for…of` kept a
+ * `Set Iterator` per start (census BD13 `hasLabel(Q).outE().has(w, within(1,2)).inV().id()`: 67k a run). `forEach`
+ * calls synchronously and returns before the next start, so nothing outlives the drain.
+ */
+let drainOut: unknown[] = [];
+let drainTest: (edge: Edge) => boolean = () => false;
+let drainPick: (edge: Edge) => unknown = () => undefined;
+let drainDrops = false;
+
+const drainEdge = (edge: Edge): void => {
+  if (!drainTest(edge)) {
+    return;
+  }
+
+  const value = drainPick(edge);
+
+  if (!drainDrops || value !== undefined) {
+    drainOut.push(value);
+  }
+};
+
 const walk = (graph: Graph, spec: WalkSpec): HopWalk => ({
   *[Symbol.iterator]() {
     const { type, outward, edgeTest, pick, drops } = spec;
-
-    for (const v of startsOf(graph, spec)) {
-      const bucket = outward ? v.adjFrom?.get(type) : v.adjTo?.get(type);
-
-      if (bucket === undefined) {
-        continue;
+    /*
+     * Item 3683: each start's bucket is read with `forEach` into ONE buffer reused across starts, then yielded from it,
+     * in the Set's iteration order. The nested `for…of` kept a `Set Iterator` per start (census BD13: 67k a run). The
+     * visitor belongs to THIS iteration, not the module, so two walks consumed in alternation cannot share it. Laziness
+     * is per start rather than per edge, which nothing observes: `edgeTest` and `pick` are reads.
+     */
+    const buf: unknown[] = [];
+    const take = (edge: Edge): void => {
+      if (!edgeTest(edge)) {
+        return;
       }
 
-      for (const edge of bucket) {
-        if (!edgeTest(edge)) {
-          continue;
-        }
+      const value = pick(edge);
 
-        const value = pick(edge);
+      if (!drops || value !== undefined) {
+        buf.push(value);
+      }
+    };
 
-        if (!drops || value !== undefined) {
-          yield value;
-        }
+    for (const v of startsOf(graph, spec)) {
+      buf.length = 0;
+      (outward ? v.adjFrom?.get(type) : v.adjTo?.get(type))?.forEach(take);
+
+      for (const value of buf) {
+        yield value;
       }
     }
   },
@@ -687,28 +718,19 @@ const walk = (graph: Graph, spec: WalkSpec): HopWalk => ({
       return flatDrain(graph, spec);
     }
 
-    const { type, outward, edgeTest, pick, drops } = spec;
+    const { type, outward } = spec;
     const out: unknown[] = [];
 
+    drainOut = out;
+    drainTest = spec.edgeTest;
+    drainPick = spec.pick;
+    drainDrops = spec.drops;
+
     for (const v of startsOf(graph, spec)) {
-      const bucket = outward ? v.adjFrom?.get(type) : v.adjTo?.get(type);
-
-      if (bucket === undefined) {
-        continue;
-      }
-
-      for (const edge of bucket) {
-        if (!edgeTest(edge)) {
-          continue;
-        }
-
-        const value = pick(edge);
-
-        if (!drops || value !== undefined) {
-          out.push(value);
-        }
-      }
+      (outward ? v.adjFrom?.get(type) : v.adjTo?.get(type))?.forEach(drainEdge);
     }
+
+    drainOut = [];
 
     return out;
   },

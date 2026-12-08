@@ -134151,6 +134151,35 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3683: SHIPPED, MEMORY ONLY (67,705 -> 1,033 objects; speed not claimed; TS Gremlin; census BD13, OPEN since item 3639) — `edgeFilteredHopValues` (`edge-filtered-hop-values.ts`, item 2963's `<starts>.outE|inE(T).has(…).inV|outV()…` walk) read each start's typed bucket with a nested `for…of`. That kept a `Set Iterator` per start: 66,667 of census BD13's 67,705 objects (`hasLabel(Q).outE().has(w, within(1,2)).inV().id()`, whose `.id()` tail consumes the walk LAZILY). Three changes, one module:
+
+- The LAZY arm reads each start's bucket with `forEach` into ONE buffer reused across starts, then yields from it, in the Set's iteration order. The visitor belongs to the iteration, not the module, so two walks consumed in alternation cannot share it. Laziness is per start rather than per edge, which nothing observes: `edgeTest` and `pick` are reads.
+- The EAGER `drain`'s bucket arm uses one module-level visitor whose state is set per drain. `forEach` returns before the next start, so nothing outlives it.
+- `startsOf` walks `graph.verticesById.values()`, not the `graph.vertices` view (item 3673's finding).
+
+A trace found the census row's arm. The first cut fixed only the drain and measured nothing, because BD13 takes the lazy iterator.
+
+| Row (census fixture, one process per row, arm and round; dist rebuilt per arm; BD13 measured twice per arm) | PRE                                          | POST                          |
+| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ----------------------------- |
+| BD13                                                                                                        | 99.8 / 91.2 / 89.8 / 93.5 ms, 67,705 objects | 84.0 / 80.6 / 80.2 / -, 1,033 |
+| BC20 `outE().has(w, 4).inV().values(k).groupCount()` (control: the flat cursor)                             | 100.4 / 92.8, 1,138                          | 92.4 / 84.9, 1,138            |
+
+The same answer (213,328 rows). BD13 read ~10% faster, but the CONTROL moved by about the same amount (load 3-6 during the run), so no speed is claimed: only the objects, which the control does not share.
+
+TEETH: the existing gremlin suite (items 2963 / 3553 / 3564's tests).
+
+| Mutant (full gremlin suite)                                                   | Failures |
+| ----------------------------------------------------------------------------- | -------- |
+| the lazy arm's buffer not cleared per start                                   | 21       |
+| the drain's edge test not set per drain (a stale one from the previous drain) | 45       |
+| the start filter ignored                                                      | 4        |
+
+MEASURED: the A/B above, two rounds alternated, load ~3-6. The arm was asserted with `grep -cF` on `buf.length = 0;` (0 / 1).
+
+A HARNESS SLIP, FIXED BEFORE COMMIT. A trace step's EXIT trap restored the source with a RELATIVE path after the shell had moved to `packages/native`. It wrote a stray copy there and left the traced source in place. It was caught by `tsc` and lint errors, not by anything subtler. The stray untracked copy was removed, the trace lines stripped, and the source diffed against `HEAD` before the real change was applied. Every path in this item's scripts is now absolute.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 12173 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3682: SHIPPED (~2.3x, MEMORY 134,541 -> ~700 objects, TS Gremlin; census BI12, OPEN since census BI) — item 2970's projected top-k page (`fusableProjectedTopK`: `values(k).order(){cap}[.range(a, b)|.limit(n)]`) declined any third step, so census BI12 `hasLabel(Q).values(n).order().range(10,20).sum()` ran the generic sort over every value to sum ten. The gate now admits ONE bare reducer (`sum|mean|min|max|count`) after the page, carried as `tail`. `topKPage` (`index.ts`, extracted for the complexity cap) pages as before, then runs the reducer as the GENERIC step (`applyStep`) over the page's traversers. So an empty page, a page past the end, a non-number's raise and the result type are the generic fold's own, over at most `b` values. BARE means no key but `kind` holds a value: a normalized step carries `scope: undefined`, which a first cut's `Object.keys(step).length === 1` rejected, so it measured NOTHING until a trace showed the gate returning `undefined`.
 
 A WRONG ANSWER, CAUGHT BEFORE COMMIT by the change's own probe. Item 3263's `weighted-top-k.ts` also reads `fusableProjectedTopK` (for `<hops>.values(k).order()…`), and it emits the PAGE. With the widened gate it returned `hasLabel(Q).out(E).values(n).order().range(10, 20).sum()` as the ten page values `[2,3,3,…]` instead of `[37]`. It now declines a tailed page, so those shapes keep the generic path (as before this item). Folding the reducer onto the weighted page is a separate lever.
@@ -138309,7 +138338,7 @@ by the `allPass(` count (0 against 6).
 Census BD (18 rows, `gremlin-census-3214.ts`, 200,000 vertices / 1.6M edges). OPEN rows:
 
 - ~~BD7 `inE().order().by(w).limit(5).id()`: 413 ms, 3.68M objects, an edge-element page.~~ TAKEN item 3568 (162 ms, 7k).
-- BD13 `hasLabel(Q).outE().has(w, within(1,2)).inV().id()`: 98 ms; its 67k objects are `Set` iterators, one per start.
+- ~~BD13 `hasLabel(Q).outE().has(w, within(1,2)).inV().id()`: 98 ms; its 67k objects are `Set` iterators, one per start.~~ The objects TAKEN by item 3683 (1,033); the time is the edge-read floor.
 - ~~BD15 `E().values(w).groupCount()`: 72 ms, 1.6M objects, one per edge.~~ TAKEN item 3569 (50 ms, 503).
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11052 / 0; gremlin 10946 / 0; `bun run fuzz` 57 / 0
