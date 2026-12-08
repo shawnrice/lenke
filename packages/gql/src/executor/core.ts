@@ -25,6 +25,7 @@ import type {
   TypeTest,
 } from '../ast.js';
 import { labelsMatch, matchesLabel } from '../graph-queries.js';
+import { soleLabelIndex } from './labels-index.js';
 
 /**
  * The executor turns a parsed `Query` into result rows by *pattern matching*:
@@ -493,6 +494,12 @@ export const compileExpr = (expr: Expr): CompiledExpr => {
       // index / non-integer list index → null. `numOf` mirrors native `num_of`.
       const baseF = compileExpr(expr.base);
       const idxF = compileExpr(expr.index);
+      // Item 3646: `labels(x)[i]` over a single-label element (`labels-index.ts`).
+      const sole = soleLabelIndex(expr, baseF, compileExpr);
+
+      if (sole !== undefined) {
+        return sole;
+      }
 
       return (env) => {
         const base = baseF(env);

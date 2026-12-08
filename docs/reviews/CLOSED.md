@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3646: SHIPPED (~1.7x, MEMORY 3.2M -> ~390 objects, TS GQL; census cB12, the cost item 3548 recorded: "its key `labels(e)[0]` builds a list per edge") — the compiled subscript `labels(x)[i]` (a literal integer `i >= 0`, `labels-index.ts`) reads a SINGLE-label element's cached `soleLabel` (`Vertex` / `Edge`): the label at `i = 0`, null past it. Before, `labels`' `[...labelSet].sort()` ran per call. Anything else runs the general closure: several labels (the SORTED list's order), none, a non-element argument, the function's own per-row checks. `labels(x)` is still compiled first, so the name and arity are validated as before. The call site in `core.ts` is the only edit there (the file is at its 3,000-line gate).
+
+| Row                                                             | PRE                                 | POST               |
+| --------------------------------------------------------------- | ----------------------------------- | ------------------ |
+| cB12 `MATCH ()-[e]->() RETURN labels(e)[0] AS t, avg(e.w) AS a` | 189.3 / 190.3 ms, 3,200,394 objects | 113.6 / 113.2, 394 |
+
+The same groups.
+
+### TEETH (`labels-index.test.ts`, 7 tests)
+
+Each literal spelling is checked against the same subscript with a NON-literal index (`0 + 0`, which compiles to the
+general list and subscript). The shapes are an edge key under a grouped `avg`, vertex `[0]` / `[1]` / `[2]`, an OPTIONAL
+end that is null, and a `WHERE` on it. The fixture has single- and multi-label vertices, two relabelled after creation,
+two edge types and a multi-label edge. A non-vacuity row pins a multi-label vertex answering its first SORTED label.
+
+| Mutant (full gql suite)                             | Failures |
+| --------------------------------------------------- | -------- |
+| a wrong label                                       | 5        |
+| the general path's unsorted first label for several | 5        |
+| the index ignored (`[1]` answering the sole label)  | 2        |
+
+The `0 + 0` oracle is not folded back to a literal: the mutants fail through it.
+
+A FIRST CUT CORRUPTED `core.ts`: a removal slice ran past the helper and dropped `compileParam`. Typecheck caught it
+(`Cannot find name 'compileParam'`), the file was rebuilt from its pristine copy, and the final diff is exactly the
+import and the call site.
+
+MEASURED in the cB family process, two rounds alternated, load ~3.4-3.9. The arm was asserted in Python on
+`soleLabelIndex(expr, baseF, compileExpr)` (0 / 1). The controls were flat: cB11 41.4 / 41.4 -> 40.8 / 40.4; cB13 22.0 /
+24.6 -> 24.8 / 23.2.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11291 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3645: SHIPPED (~1.3x, MEMORY -0.5-0.75M objects per 200,000 bindings, TS GQL; census cEg1-3, the general path's per-binding cost item 3606 left as "a different lever") — `matchPattern`'s walk branch (the default WALK selector) ran, per SEED, `yield* walkSegments(…, { index: 0, labels: effectiveLabels(graph, path) })`: a generator, its cursor object and a fresh `effectiveLabels` array per vertex. For a NODE-ONLY pattern with no path variable, `walkSegments` only yields the seeded binding (`index >= segments.length`, no `pathAcc`). That binding is now yielded directly. For any other pattern, `effectiveLabels` is computed ONCE per call, since it depends only on the graph and the pattern. The decision lives in a module-scope `walkPlanOf`, for the generator's complexity gate (the inline form read 38 against 35). In the cEg family process, two rounds:
 
 | Row                                                                     | PRE                                | POST                    |
