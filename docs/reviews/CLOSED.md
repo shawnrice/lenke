@@ -134151,6 +134151,47 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3634: SHIPPED, MEMORY (200k -> ~570 objects; time NEUTRAL within ±6%; TS Gremlin; census BHy2 / BHy3, from the refreshed full sweep) — the existence-filtered scan (`nodeValuesWhereShortcut`, item 2025: `V().where(<one hop>).values(k)`) ran its `drain` and its `count` (item 2061) as `for (const v of graph.vertices)` with a CALLING body (`hasAdjacency`). That built an iterator result per vertex, in isolation as well as mixed. Both now go through `scanWhere`: `verticesById.forEach` with one module-level visitor (`visitWhere`, its state set per call). The predicate is unchanged: `hasAdjacency`, then `key in props`, as `values` drops. The lazy generator walk is untouched. In the BH family process, two rounds:
+
+| Row                                      | PRE                             | POST             |
+| ---------------------------------------- | ------------------------------- | ---------------- |
+| BHy2 `V().where(out(E)).values(n).sum()` | 21.9 / 22.4 ms, 200,583 objects | 23.3 / 23.2, 571 |
+| BHy3 `V().where(in(E)).values(n).sum()`  | 37.3 / 37.3, 200,577            | 35.0 / 35.2, 569 |
+
+The same sums. Isolated, BHy2 read 22.3 ms / 200,601 before and 16.0 / 588 after, but the in-family A/B is the
+instrument, and there the time moves within ±6% in both directions. So this is recorded as a MEMORY item.
+
+### THE REFRESHED SWEEP (all 608 rows in one process, `census-full-3634.log` in the scratchpad)
+
+After items 3622-3633, the rows above 200k objects are:
+
+- the held `simplePath` / `cyclicPath` rows (item 1466);
+- BJ2's bimodal `E()` page;
+- the BEo18 oracle;
+- AM10 (the row map item 3504 needs);
+- BG5a (item 2916, held);
+- AW4, AT5 and G2;
+- a band at ~200k, most of them cheap in ISOLATION (Q5, Z9: ~600 objects) and so mixed-process materialization, not
+  per-row routes.
+
+BHy2 / BHy3 were the exception: 200k isolated too.
+
+### TEETH
+
+The existing `where-haskey-count.test.ts` and node-values families.
+
+| Mutant (full gremlin suite)  | Failures |
+| ---------------------------- | -------- |
+| the existence test ignored   | 22       |
+| the key test dropped         | 14       |
+| the count not reset per call | 6        |
+
+MEASURED in the BH family process, two rounds alternated, load ~2.1-2.6. The arm was asserted in Python on
+`graph.verticesById.forEach(visitWhere)` (0 / 1). The control BH6 was flat: 1.0 / 1.0 -> 1.0 / 0.9.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11581 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3633: SHIPPED (MEMORY 341k -> ~1.1k objects, ~1.1x, TS Gremlin; census BE18, the half item 3590 left OPEN) — `weightedElementTopK`'s `pageVertices` built a key ARRAY (`keysOf`) and an `Entry` for every reached vertex, and kept them all in `all` for `tieMembers`. Now:
 
 1. The keys are filled into one SCRATCH tuple (`fillKeys`). An entry, with its own key copy, is allocated only when the vertex ENTERS the heap: while the heap is filling, or when it strictly beats the root, the same condition as before.

@@ -503,25 +503,56 @@ export const scanValuesResidual = (
  * answer no row-count test on the walk alone could see. `where-haskey-count.test.ts` asserts the two
  * agree.
  */
+/*
+ * Item 3634: the existence-filtered scan's COUNT and DRAIN visit the vertices with `forEach` and one module-level
+ * visitor. `for (const v of graph.vertices)` with a calling body (`hasAdjacency`) built an iterator result per vertex:
+ * census BHy2 `V().where(out(E)).values(n).sum()` allocated 200k objects a run, isolated as well as mixed. The visitor's
+ * state is set per call and read synchronously; nothing in it re-enters this scan.
+ */
+let whereHop: (ReturnType<typeof singleHopExistence> & object) | undefined;
+let whereKey = '';
+let whereCount = 0;
+let whereOut: unknown[] | undefined;
+
+const visitWhere = (v: Vertex): void => {
+  if (whereHop === undefined || !hasAdjacency(v, whereHop)) {
+    return;
+  }
+
+  const props = v.properties;
+
+  if (whereKey in props) {
+    whereCount += 1;
+    whereOut?.push(props[whereKey]);
+  }
+};
+
+const scanWhere = (
+  graph: Graph,
+  hop: ReturnType<typeof singleHopExistence> & object,
+  key: string,
+  out: unknown[] | undefined,
+): number => {
+  whereHop = hop;
+  whereKey = key;
+  whereCount = 0;
+  whereOut = out;
+
+  try {
+    graph.verticesById.forEach(visitWhere);
+  } finally {
+    whereHop = undefined;
+    whereOut = undefined;
+  }
+
+  return whereCount;
+};
+
 const nodeValuesWhereCount = (
   graph: Graph,
   hop: ReturnType<typeof singleHopExistence> & object,
   key: string,
-): number => {
-  let n = 0;
-
-  for (const v of graph.vertices) {
-    if (!hasAdjacency(v, hop)) {
-      continue;
-    }
-
-    if (key in v.properties) {
-      n += 1;
-    }
-  }
-
-  return n;
-};
+): number => scanWhere(graph, hop, key, undefined);
 
 const nodeValuesWhereWalk = function* (
   graph: Graph,
@@ -622,21 +653,11 @@ export const nodeValuesWhereShortcut = (plan: Plan, graph: Graph): NodeValues | 
          * for whether a conversion can win at all. `drain` already spread the whole walk, so nothing
          * becomes eager; the generator is untouched and `[Symbol.iterator]` stays lazy.
          */
+        // Item 3634: `scanWhere`'s visitor, not a `for…of` over the vertex view.
         drain: (): unknown[] => {
           const out: unknown[] = [];
-          const [key] = proj.keys;
 
-          for (const v of graph.vertices) {
-            if (!hasAdjacency(v, hop)) {
-              continue;
-            }
-
-            const props = v.properties;
-
-            if (key in props) {
-              out.push(props[key]);
-            }
-          }
+          scanWhere(graph, hop, proj.keys[0], out);
 
           return out;
         },
