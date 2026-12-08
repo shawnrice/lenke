@@ -134151,6 +134151,29 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3666: SHIPPED (MEMORY -200k objects per 200,000 projected bindings, ~1.1-1.3x on cEg1, TS GQL; census cEg1-3) — the general path's per-row projection (`projectBinding`) built an env literal per call. `projectorOf` (`projection.ts`) projects a whole run through ONE env re-pointed per binding. Each item is evaluated synchronously into the fresh output `Map`, so nothing retains the env. It is used at the three per-row sites:
+
+- the plain non-aggregating projection;
+- the fault-free paged projection;
+- the non-aggregating sorted path's keyed `map`.
+
+The top-k's survivor projection and the grouped arm keep `projectBinding`: per survivor and per group respectively, not per input.
+
+| Row                                                                | PRE (item 3665's state)                                            | POST                   |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------ | ---------------------- |
+| cEg1 `MATCH (n:P) WITH n, abs(1) AS one RETURN n.k AS k, sum(n.n)` | 97.0 / 80.0 ms, 1,403,504 objects (r1 read 1,528,763, one outlier) | 60.9 / 60.7, 1,203,506 |
+| cEg2 (`sum`, `min`, `max`)                                         | 71.2 / 70.1, 1,604,489                                             | 64.6 / 69.2, 1,404,485 |
+| cEg3 `… RETURN avg(n.n)`                                           | 55.5 / 53.2, 1,400,489                                             | 58.2 / 51.8, 1,200,491 |
+
+The same answers. cEg1's arc on the general path: 3.20M (item 3645's PRE) -> 1.20M across items 3645, 3663, 3664, 3665 and this one.
+
+TEETH: the existing suite. Leaving the projector's env un-re-pointed fails 901 tests: every projection reads the first row's binding.
+
+MEASURED: cEg1 / cEg2 / cEg3, each row in its own process, two rounds alternated, load ~1.8-2.9. The arm was asserted with `grep -c` on `const projectorOf = (` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3665: SHIPPED (MEMORY -200k to -400k objects per 200,000 bindings on the GENERAL path, ~1.05-1.1x, TS GQL; census cEg1-3, item 3645's per-binding probe) — item 3664's sweep, continued. Three more per-row env literals on the general path become one env each with its binding re-pointed:
 
 - `buildGroups`' group keys (`projection.ts`): every non-rung grouped query, `soleKey({ binding: b, … })` or one literal per key per row;

@@ -170,6 +170,40 @@ export const projectBinding = (
 
   return out;
 };
+/**
+ * Item 3666: `projectBinding` for a whole run, through ONE env re-pointed per binding instead of an env literal per
+ * call. Each item is evaluated synchronously into the fresh output `Map`, so nothing retains the env. Census cEg1's
+ * `WITH n, abs(1) AS one` projected 200,000 bindings, one env object each.
+ */
+const projectorOf = (
+  proj: CProjection,
+  params: Params,
+  graph: Graph,
+): ((b: Binding) => Binding) => {
+  if (proj.star) {
+    return (b) => new Map(b);
+  }
+
+  const env: { binding: Binding; params: Params; graph: Graph } = {
+    binding: new Map(),
+    params,
+    graph,
+  };
+  const { items } = proj;
+
+  return (b) => {
+    env.binding = b;
+
+    const out = new Map<string, unknown>();
+
+    for (const item of items) {
+      out.set(item.name, item.fn(env));
+    }
+
+    return out;
+  };
+};
+
 export const projectedRows = (
   proj: CProjection,
   bindings: Iterable<Binding>,
@@ -364,7 +398,7 @@ export const pagedFaultFreeRows = (
   const afterSkip = skip(skipBound, bindings);
 
   return map(
-    (b: Binding) => projectBinding(proj, b, params, graph),
+    projectorOf(proj, params, graph),
     limitBound === undefined ? afterSkip : take(limitBound, afterSkip),
   );
 };
@@ -968,7 +1002,7 @@ export const applyProjection = (
     skipBound === undefined &&
     limitBound === undefined
   ) {
-    return map((b: Binding) => projectBinding(proj, b, params, graph), bindings);
+    return map(projectorOf(proj, params, graph), bindings);
   }
 
   // See `pagedFaultFreeRows` — extracted because the complexity cap objected, exactly as it did
@@ -1014,8 +1048,10 @@ export const applyProjection = (
     }, groupList);
   } else {
     // Non-aggregating: a lazy map — rows are projected on demand.
+    const project = projectorOf(proj, params, graph);
+
     keyed = map((b: Binding) => {
-      const projected = projectBinding(proj, b, params, graph);
+      const projected = project(b);
       /*
        * **THE OVERLAY IS BUILT ONLY WHEN A SORT KEY READS AN OUTPUT COLUMN, AND `ORDER BY x`
        * OVER A PLAIN ALIAS DOES NOT** (item 2017). `compileProjection` rewrites a sort key through
