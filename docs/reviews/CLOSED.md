@@ -134151,6 +134151,27 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3689: REFUTED, reverted (TS GQL; census B11 `MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, min(b.s) AS m`, 200,990 objects) — and a METHOD WARNING for the census's object counts
+
+The 200k objects looked like `seedAggs`' per-call `{ store, i }` literal passed to `seedOrString` (`string-extrema.ts`, item 3271): one per seeded vertex per string aggregate. A version inlining the step (no literal) read 0 objects on a probe's LATER shapes, but still ~200k on the census row and on the probe's FIRST shape. Varying the warm-up settled it, with one shape alone per process:
+
+| Warm runs before the measured run | PRE (the literal) | POST (inlined) |
+| --------------------------------- | ----------------- | -------------- |
+| 4 (the census's own count)        | 200,385 objects   | 200,385        |
+| 20                                | 0                 | 0              |
+| 60                                | 0                 | 0              |
+
+The ORIGINAL code allocates nothing once warm. The literal is scalar-replaced by the optimizing JIT once `seedAggs` tiers up, and the census's 4-5-run `OBJS` reading catches it before that. So the change was inert at steady state and was reverted. No code ships.
+
+THE METHOD WARNING. `OBJS=1` in both censuses counts one run after ~4 warm runs of ONE shape. That can report allocations the optimizing tier later removes: short-lived literals and closures that never escape the optimized frame. Item 3685 met a sibling of this (a shape's first traversal). An object-only claim should therefore be re-measured at a deeper warm-up (>= 20 runs) before it is believed. Objects that are RETAINED (stored in a map, an array or a heap) cannot be scalar-replaced, so their reductions stand. The session's object-only items carry that risk unevenly:
+
+- 3677 (partials kept in a `Map`): RETAINED.
+- 3678 (`Object.keys` arrays), 3679 (yielded tuples), 3683 (`Set` iterators), 3684 (generator results spread into an array): possibly sinkable. They are re-measured at 20+ warm runs in the next item.
+
+PRICED HERE, NOT BUILT: census bT6 `MATCH (a:Q WHERE a.k = 1)-[r:E WHERE r.w > 2]->{1,2}(b) RETURN count(*)` (~355k objects, 22 ms) runs the generic variable-length walk because `degreeCountShape` refuses `rel.where`. Without the edge filter the same count takes the fused per-source count (8 ms, nothing allocated). Admitting an edge-local predicate means a filtered CSR or per-edge reads in the level recurrence and its trail correction: a design-sized lever.
+
+No GATES run: the tree was restored to `HEAD`'s code.
+
 ## Item 3688: SHIPPED (~1.95x, MEMORY 328k -> ~400 objects, TS GQL; census bX20, from a fresh quiet-machine GQL census) — `size(labels(x))` / `cardinality(labels(x))` built the label LIST only to read its length. `labels(x)` spreads the element's `labelSet` into a fresh array and SORTS it (`scalars.ts`), so census bX20 `MATCH (a:Q)-[:E]->(b) RETURN size(labels(b)) AS k, count(*) AS c` paid an array and a sort per row (~164k arrays a run). `compileFunc` now recognizes the nested call at compile time (`sizeOfLabelsCall`, new `size-of-labels.ts`). For a vertex or an edge it answers `x.labelSet.size`: the set and the sorted list have the same members. Any other value takes the compiled `labels(x)` call and `lengthOf` over it, which is the generic `size` / `cardinality` arithmetic (`labels` never returns a `Path`). So a null, a non-element and any raise are exactly the generic expression's.
 
 | Row (census fixture, one process per row, arm and round; gql dist rebuilt per arm; bX20 measured twice per arm) | PRE                                           | POST                               |
