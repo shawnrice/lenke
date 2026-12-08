@@ -1,6 +1,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
+import { chainCsrFor, chainCsrWarm } from './count-shortcut.js';
 import { bare, fold, headOf, type Reducer } from './walk-count-reduce.js';
 
 const REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max']);
@@ -18,6 +19,53 @@ const REDUCERS: ReadonlySet<string> = new Set(['sum', 'mean', 'min', 'max']);
  * - a `limit` other than 1, a local scope on the limit, hops before the `local`;
  * - anything `fold` declines (a non-safe-integer sum / mean, an object or `-0` extremum), which the generic path answers.
  */
+/** Each start's FIRST neighbour over the one-label hop, in start order (a start with none contributes nothing). */
+const firstNeighbours = (
+  graph: Graph,
+  forward: boolean,
+  labels: readonly string[],
+  type: string,
+  label: string | undefined,
+  starts: Iterable<Vertex>,
+): Vertex[] => {
+  const firsts: Vertex[] = [];
+
+  // Item 3675: once item 3134's warm test admits it, a start's FIRST neighbour is the head of its run in the typed CSR,
+  // an array read. The fallback breaks out of a `for…of` over the adjacency Set, which keeps a Set Iterator per start
+  // (200k a run unlabelled, 67k over `hasLabel(Q)`). `appendBucket` copies each Set in its iteration order, so the run's
+  // head IS the Set's first edge's far end; and slots number `verticesById` in order, so an unlabelled walk over slots
+  // visits the starts in the order the id map's iterator does.
+  if (chainCsrWarm(graph, forward, labels)) {
+    const { slotOf, vtx, memo } = chainCsrFor(graph, forward, labels);
+    const { flat, off, len } = memo;
+
+    if (label === undefined) {
+      for (let slot = 0; slot < vtx.length; slot += 1) {
+        if (len[slot] > 0) {
+          firsts.push(vtx[flat[off[slot]]]);
+        }
+      }
+    } else {
+      for (const v of starts) {
+        const slot = slotOf.get(v);
+
+        if (slot !== undefined && len[slot] > 0) {
+          firsts.push(vtx[flat[off[slot]]]);
+        }
+      }
+    }
+  } else {
+    for (const v of starts) {
+      for (const e of (forward ? v.adjFrom : v.adjTo)?.get(type) ?? []) {
+        firsts.push(forward ? e.to : e.from);
+        break;
+      }
+    }
+  }
+
+  return firsts;
+};
+
 export const localFirstReduce = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const { steps } = plan;
   const head = headOf(steps);
@@ -60,14 +108,7 @@ export const localFirstReduce = (plan: Plan, graph: Graph): unknown[] | undefine
     head.label === undefined
       ? graph.verticesById.values()
       : (graph.verticesByLabel.get(head.label) ?? []);
-  const firsts: Vertex[] = [];
-
-  for (const v of starts) {
-    for (const e of (forward ? v.adjFrom : v.adjTo)?.get(type) ?? []) {
-      firsts.push(forward ? e.to : e.from);
-      break;
-    }
-  }
+  const firsts = firstNeighbours(graph, forward, hop.labels, type, head.label, starts);
 
   return fold(
     firsts,

@@ -134151,6 +134151,30 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3675: SHIPPED (~2.4-5.5x, MEMORY 200k / 67k `Set Iterator`s -> 0, TS Gremlin; item 3362's `local(<hop>.limit(1))` reducer, the residual item 3674 named) — `localFirstReduce` (`V()[.hasLabel(L)].local(out|in(T).limit(1)).values(k).<sum|mean|min|max>()`) read each start's first neighbour by breaking out of a `for…of` over its adjacency Set, which keeps a `Set Iterator` per start. Once item 3134's `chainCsrWarm` admits the shape (already built, or asked for once before in this topology generation), the first neighbour is now the HEAD of the start's run in the typed CSR (`chainCsrFor`): an array read. `appendBucket` copies each Set in its iteration order, so a run's head IS the Set's first edge's far end. Slots number `verticesById` in order, so the unlabelled walk over slots visits the starts in the order the id map's iterator does. A labelled walk keeps its Set and maps each start through `slotOf`. A cold shape keeps the iterator walk, so a one-off query never pays O(E) to build the tables. The walk moved into `firstNeighbours` (the lint complexity cap).
+
+| Row (census fixture, one process per arm and round, dist rebuilt per arm; 3 reps) | PRE                                  | POST         |
+| --------------------------------------------------------------------------------- | ------------------------------------ | ------------ |
+| `V().local(out(E).limit(1)).values(n).sum()`                                      | 25.6-34.1 ms, 200,000 `Set Iterator` | 9.3-12.3, 0  |
+| `V().hasLabel(Q).local(out(E).limit(1)).values(n).sum()`                          | 21.3-23.8, 66,668                    | 8.7-9.8, 0   |
+| `V().local(in(E).limit(1)).values(n).max()`                                       | 49.6-77.5, 200,000                   | 8.7-9.5, 0   |
+| `V().hasLabel(Q).local(in(E).limit(1)).values(n).mean()`                          | 39.8-41.2, 66,668                    | 11.0-12.2, 0 |
+
+The same answers in every row (`19999900000`, `6666633332`, `199999`, `99999.8571407143`).
+
+TEETH. `local-first-reduce.test.ts` gains a test that warms the CSR, then removes and re-adds the first `E` edge of four multi-edge starts. That moves each edge to the back of its Set, a topology write. Every shape is then compared against the `identity()` oracle three times. The existing shapes already ran warm: each test asks twice, and the shapes share one CSR key per direction.
+
+| Mutant (`local-first-reduce.test.ts`, 35 tests) | Failures                                                                                                  |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| the run's LAST entry, not its head              | 13                                                                                                        |
+| an empty run read anyway                        | 5                                                                                                         |
+| the labelled starts walked in slot order        | 8                                                                                                         |
+| the CSR read even when cold                     | survives, EQUIVALENT: the warm gate decides only whether a one-off query pays the build, never the answer |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.5-3.6. The arm was asserted with `grep -c` on `chainCsrWarm(graph, forward, labels)` (0 / 1).
+
+GATES. `bun run lint` 0; `typecheck` 0; `fmt:check` 0 over this change (a `packages/gremlin/GAPS.md` one-line indent edit re-appeared at 13:02 from outside this loop: nothing in the build writes that file; it is not part of this commit); gql `bun test` 11787 / 0; gremlin 11850 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3674: SHIPPED, MEMORY (~200k objects per unlabelled run removed where it materialized; ~1.6x on `local-first-reduce`; TS Gremlin; item 3673's open list, priced) — the same `graph.vertices` VIEW as item 3673, in two more start loops: `local-first-reduce.ts` (item 3221's `V()[.hasLabel(L)].local(out|in(T).limit(1)).values(k).<reducer>()`) and `local-range-count.ts` (`V()[.hasLabel(L)].local(<one hop>.range(a, b)).count()`). Both now iterate `graph.verticesById.values()`, the iterator the view hands out, so the start order is unchanged.
 
 PRICED FIRST, each sibling unlabelled against its own `hasLabel(Q)` twin (warm, one process):
@@ -134175,7 +134199,7 @@ A/B (dist rebuilt per arm, one process per arm and round, two rounds alternated)
 
 The view's materialization is process-state dependent, as [[for-of-iterator-result-materializes]] records: `local-range-count`'s PRE showed it in round 1 and not in round 2. So the claim is the removal, not a fixed per-run saving.
 
-STILL OPEN: `local-first-reduce`'s `Set Iterator` per start, which also shows under `hasLabel(Q)` (67k). It comes from `for (const e of bucket) { …; break; }` over each start's adjacency `Set`, where breaking out of a `for…of` keeps the iterator. It is a separate lever.
+~~STILL OPEN~~ TAKEN item 3675: `local-first-reduce`'s `Set Iterator` per start, which also shows under `hasLabel(Q)` (67k). It comes from `for (const e of bucket) { …; break; }` over each start's adjacency `Set`, where breaking out of a `for…of` keeps the iterator. It is a separate lever.
 
 TEETH: the existing gremlin suite.
 

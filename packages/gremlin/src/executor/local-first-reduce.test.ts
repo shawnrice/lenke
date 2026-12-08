@@ -143,6 +143,38 @@ describe('local(<hop>.limit(1)) under a values reducer (item 3362)', () => {
     expect(first).not.toEqual(all);
   });
 
+  // Item 3675: the typed CSR answers from the second ask on. A write between asks must not leave a stale first
+  // neighbour: removing a start's first E edge and re-adding it moves it to the END of its Set.
+  test('a first edge moved to the back of its bucket between asks (the CSR is rebuilt)', () => {
+    const g = build(false);
+
+    for (const [, mk] of SHAPES) {
+      for (let rep = 0; rep < 3; rep += 1) {
+        expect(settle(mk, false, g)).toEqual(settle(mk, true, g));
+      }
+    }
+
+    for (const id of ['v1', 'v2', 'v8', 'v14']) {
+      const v = g.getVertexById(id)!;
+      const [first] = [...(v.adjFrom?.get('E') ?? [])];
+
+      g.removeEdge(first);
+      g.addEdge({
+        id: `${first.id}r`,
+        from: first.from,
+        to: first.to,
+        labels: ['E'],
+        properties: {},
+      });
+    }
+
+    for (const [, mk] of SHAPES) {
+      for (let rep = 0; rep < 3; rep += 1) {
+        expect(settle(mk, false, g)).toEqual(settle(mk, true, g));
+      }
+    }
+  });
+
   test('declined: limit(2), an unlabelled or two-label hop, both(), a hop before the local', () => {
     const g = build(false);
 
