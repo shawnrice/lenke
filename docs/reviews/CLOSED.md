@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3596: SHIPPED (~5x, MEMORY 1.41M -> 564 objects, TS Gremlin; census BF2, a SPELLING gap) — `startFilteredHopCount` (the degree-sum rung for `V()[filters].out|in|both(T).count()`) admitted `hasLabel`, `has(k, p)` and `has(k)` / `hasKey(k)` (as `present`), but not `hasNot`. So `hasNot(k).out().count()` ran the pipeline while `has(k).out().count()` took the rung. `hasNot(k…)` now joins the per-vertex tests as an absent-key list. A vertex passes when NONE of the keys is in its bag: `!hasSomeKey(props, keys)`, the pipeline step's own `k in bag` rule, so a stored null is PRESENT and dropped. With only `hasNot`s there is no label filter to seed from, and every vertex is the source. Census BF2 `V().hasNot(k).out(E).count()`, in the BF family process: 60.2-66.3 ms -> 11.8-13.1 (1,406,172-1,427,129 -> 564 objects). Same count
+
+### TEETH (`has-not-hop-count.test.ts`, 9 tests)
+
+Nine shapes are compared against an `identity()`-before-the-hop oracle the rung refuses, each with the route
+(`hasNotHopCountsForTest`, new) and a non-zero answer:
+
+- `out` / `in` / `both`;
+- a second type;
+- `hasLabel` before and after;
+- a two-key `hasNot`;
+- two `hasNot`s;
+- a `has(n, gt)` alongside.
+
+The fixture has a stored null, two types and a self-loop.
+
+| Mutant                                     | Failures |
+| ------------------------------------------ | -------- |
+| the absent test inverted                   | 9        |
+| the absent test skipped                    | 9        |
+| only the first key of a multi-key `hasNot` | 1        |
+| absence read by value (`== null`)          | 9        |
+| only the last `hasNot` kept                | 1        |
+
+MEASURED in the BF family process, two rounds alternated, load ~3.4-3.9. The arm was asserted in Python. The controls
+were flat: BFz1 `has(k).out().count()` 16.2 / 16.7 -> 16.1 / 16.0; BFz3 `has(k, lt(10)).out().count()` 8.8 / 8.1 ->
+9.4 / 8.7.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11035 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3595: SHIPPED (MEMORY 2.72M -> 601k objects, ~1.3-2.5x; TS Gremlin; census BF5, BFy1) — the general `coalesceStep` picks per traverser, without running a sub-plan, when every option is ONE step: a single-key `values(k)` or a `constant(c)` (`pickedCoalesce`, `iteration.ts`). Each is a one-to-one map: `projectValues` yields `extend(t, props[k])` exactly when the traverser is an element and `k in props` (a stored `undefined` included), and `constant` always yields. So the result is the first present key, or the first constant. The general loop paid, per traverser and per option tried, a generator chain, a one-element source array and an eager spread. In the BF family process:
 
 | Row                                                      | PRE                             | POST               |
@@ -134240,7 +134271,7 @@ missing key and a stored null. One test covers six declines, including the `V()`
 OPEN, by objects:
 
 - ~~BF5 `coalesce(values(k), constant(-1)).groupCount()`: 35 ms, 2.7M objects.~~ Item 3595: 601k objects, ~16 ms.
-- BF2 `hasNot(k).out().count()`: 61 ms, 1.4M.
+- ~~BF2 `hasNot(k).out().count()`: 61 ms, 1.4M.~~ Item 3596: 12 ms, 564 objects.
 - BF11 `hasLabel(Q).local(out().values(n).sum()).max()`: 40 ms, 605k.
 - BF9 `not(out().hasLabel(Q)).count()`: 51 ms, 400k.
 - BF1 `outE().has(w,2).inV().dedup().count()`: 180 ms, 200k `Set Iterator`s.

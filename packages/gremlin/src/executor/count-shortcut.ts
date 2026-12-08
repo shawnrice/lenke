@@ -3,6 +3,7 @@ import type { Edge, Graph, Vertex } from '@lenke/core';
 import type { ID, Plan, Predicate, Step } from '../ast.js';
 import { withSteps } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
+import { hasSomeKey } from './all-pass.js';
 import { seedForStep, seekWorthTaking } from './index-seed.js';
 import { hasAnyLabel } from './label-any.js';
 import { valueDedupeFilter } from './runtime.js';
@@ -3585,6 +3586,11 @@ const bucketsOf = (
   return out;
 };
 
+let startFilteredHopCounts = 0;
+
+/** How many start-filtered hop counts carried a `hasNot` (item 3596): a test's evidence of the route. */
+export const hasNotHopCountsForTest = (): number => startFilteredHopCounts;
+
 const startFilteredHopCount = (mid: readonly Step[], graph: Graph): number | undefined => {
   if (mid.length < 2) {
     return undefined;
@@ -3629,8 +3635,17 @@ const startFilteredHopCount = (mid: readonly Step[], graph: Graph): number | und
   }
 
   const filters: VertexFilter[] = [];
+  // Item 3596: `hasNot(k…)` keeps a vertex exactly when NONE of the keys is in its bag (`dispatch.ts`'s `k in bag`), so it
+  // is a per-vertex test like the others, read with `hasSomeKey`. `hasNot(k).out().count()` read 57 ms / 1.4M objects
+  // on the pipeline against `has(k).out().count()`'s 16 here.
+  const absent: (readonly string[])[] = [];
 
   for (const step of mid.slice(0, -1)) {
+    if (step.kind === 'hasNot' && step.keys.length > 0) {
+      absent.push(step.keys);
+      continue;
+    }
+
     const vf = step.kind === 'hasLabel' ? step : asHasFilter(step);
 
     if (vf === undefined) {
@@ -3651,11 +3666,12 @@ const startFilteredHopCount = (mid: readonly Step[], graph: Graph): number | und
 
   // The source: the FIRST filter's bucket when that filter is a single-label `hasLabel`, because
   // the bucket is exactly its survivors and nothing before it could have faulted.
-  const canSeed = first.kind === 'hasLabel' && first.labels.length === 1;
+  // Item 3596: there may be NO such filter (only `hasNot`s), and then every vertex is the source.
+  const canSeed = first?.kind === 'hasLabel' && first.labels.length === 1;
   // The condition is repeated rather than reusing `canSeed`, which narrows `first` inside the
   // branch and so needs no cast.
   const source: Iterable<Vertex> =
-    first.kind === 'hasLabel' && first.labels.length === 1
+    first?.kind === 'hasLabel' && first.labels.length === 1
       ? (graph.verticesByLabel.get(first.labels[0]) ?? EMPTY_VERTICES)
       : graph.verticesById.values();
   const rest = canSeed ? filters.slice(1) : filters;
@@ -3672,6 +3688,10 @@ const startFilteredHopCount = (mid: readonly Step[], graph: Graph): number | und
         step.kind === 'hasLabel'
           ? hasAnyLabel(v.labelSet, step.labels)
           : matches(step.pred, v.properties[step.key]);
+    }
+
+    for (let i = 0; i < absent.length && ok; i += 1) {
+      ok = !hasSomeKey(v.properties, absent[i]);
     }
 
     if (!ok) {
@@ -3695,6 +3715,8 @@ const startFilteredHopCount = (mid: readonly Step[], graph: Graph): number | und
       n += degreeOfTypes(byType, hop.labels);
     }
   }
+
+  startFilteredHopCounts += absent.length > 0 ? 1 : 0;
 
   return n;
 };
