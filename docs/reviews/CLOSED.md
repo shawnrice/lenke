@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3605: SHIPPED, MEMORY (267k -> 67k objects; speed within noise in the family process; TS GQL; census cE15) — `starGroups` (the `count(*)`-only grouped fold of `detectChainGroupedFoldLevels`) built each output row with `for (const [i, key] of isKey.entries())`, which allocates an `[i, key]` pair per column per GROUP. It is now an index loop. Census cE15 `MATCH (a)-[:E]->(b:Q) RETURN b.n AS n, count(a) AS d ORDER BY d DESC, n LIMIT 3` (66,667 groups):
+
+| Where                | PRE                                 | POST      |
+| -------------------- | ----------------------------------- | --------- |
+| Family process       | 267,063 objects (133k Arrays)       | 67,065    |
+| Family process, time | 34.6-45.7 ms (one row swings 11 ms) | 39.9-40.3 |
+| Isolated runs, time  | 47.8                                | 29.6      |
+
+The same rows. Speed is therefore NOT claimed.
+
+### WHAT IS LEFT
+
+The 67k objects are the group ROWS themselves, which `sortedRows` reads to take the top 3. A bounded top-k over the
+group sums, built before any row, would leave three. OPEN. So is a sibling sweep: 39 more `for (… of x.entries())` loops
+in the gql executor, each one pair per element if any runs per row.
+
+### TEETH
+
+The gql suite.
+
+| Mutant                  | Failures |
+| ----------------------- | -------- |
+| key and sum swapped     | 149      |
+| the last column skipped | 147      |
+
+MEASURED in the cE family process, two rounds alternated, load ~2.7-3.6. The arm was asserted in Python on the new
+loop header. The controls were flat: cE7 18.2 / 19.5 -> 18.7 / 18.6; cE12 16.5 / 17.4 -> 17.2 / 15.0.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11103 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3604: SHIPPED (~2.2-4x, MEMORY 500k -> ~400 objects, TS GQL; census cE opened, rows cE13 / cEz3 / cEz4) — `MATCH … WITH <global aggregates> [WHERE …] MATCH … WHERE <reads the columns> RETURN …`. A `WITH` whose every item is an aggregate, with no group key, yields EXACTLY ONE row, so its columns are constants for the rest of the query. `withSuffixOf` (`rewrites.ts`) compiles the suffix with each column read as an internal parameter (`withColumnParam`, NUL-led, `with-column-param.ts`), and `runLinearClauses` runs it on the fast paths with the prefix row (item 2977's `withPrefix`) merged into the params (`withSuffixRows`). Before, the suffix ran on the general clause loop, one binding at a time. The query's eager parameter validation skips the internal names (`compile.ts`); the engine supplies them. In the cE family process:
 
 | Row                                                                             | PRE                         | POST            |
@@ -134211,7 +134242,7 @@ scope only: a suffix ignoring the one row is exact anyway.
   143 ms measured a different question. Respelled `AS x` (cEy1-3), the pages read 19-32 ms on the fast route.
 - Whether a property read on a number should be a quiet null or an error is a conformance question, noted for a later
   check.
-- OPEN: cE15 in-degree top-k, 48 ms / 267k objects.
+- ~~OPEN: cE15 in-degree top-k, 48 ms / 267k objects.~~ Item 3605: 67k objects (the rows; a bounded top-k is open).
 - The rest are fused.
 
 MEASURED in the cE family process, two rounds alternated, load ~3.3-3.9. The arm was asserted in Python on

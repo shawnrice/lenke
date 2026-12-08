@@ -63,8 +63,10 @@ export const starGroups = (input: {
   for (let g = 0; g < keys.length; g += 1) {
     const row: Row = {};
 
-    for (const [i, key] of isKey.entries()) {
-      row[names[i]] = key ? keys[g] : sums[g];
+    // Item 3605: an index loop. `for (const [i, key] of isKey.entries())` built an `[i, key]` pair per column per GROUP
+    // (census cE15's in-degree top-k: 133k arrays at 66,667 groups).
+    for (let i = 0; i < isKey.length; i += 1) {
+      row[names[i]] = isKey[i] ? keys[g] : sums[g];
     }
 
     rows.push(row);
