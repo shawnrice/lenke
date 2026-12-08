@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3585: SHIPPED (~1.4x, MEMORY 200k -> ~690 objects IN A MIXED PROCESS, TS Gremlin; census BE14) — `reachableDedupCount`'s `setSize` summed the reached mask with `for (const bit of frontier)` over a `Uint8Array`, item 3561's typed-array mechanism. It is an index loop now. Census BE14 `V().hasLabel(Q).outE(E).inV().dedup().count()`, in the BE FAMILY process: 10.7-12.2 ms -> 8.1 (200,690 -> 684 objects); same count
+
+### THE MIXED-PROCESS SIGNATURE, AGAIN (item 3560's caveat)
+
+Run ALONE (`ONLY='BE14'`), the PRE arm read 710 objects and 11.0-11.9 ms against POST's 708 and 9.8-9.9: the JIT
+optimised the loop away. Only in the family process (`ONLY='BE'`, 18 shapes) did the per-element allocation appear,
+which is how the census found it.
+
+The A/B that decides it is therefore the FAMILY run, two rounds alternated. Its control BE2 was flat: 10.5-10.6 /
+10.2-10.7.
+
+### A TYPED-ARRAY `for…of` SWEEP (type-aware this time, items 3561 / 3562)
+
+Each file's variables built as, or typed as, a typed array were collected, and every `for…of` over one was listed:
+
+- New: two-hop-order-pairs.ts `countBelow` (`for (const y of ys)`, `Float64Array`, call-free body).
+- New: with-count-fold.ts (`for (const w of walks)`, a V-length `Float64Array` sum, exactly item 3561's shape).
+- Already cleared by item 3562: `count-shortcut.ts` (plain `number[]`), `chain-shape.ts`, and the `var-length-count.ts`
+  loops (measured clean; line 948 is a comment).
+- False positive: `scalars.ts` (`Array.isArray` lists).
+
+The two new ones are OPEN, each to be priced in a FAMILY process.
+
+### TEETH
+
+The existing 127 `reachable-dedup-count.test.ts` tests caught "first slot skipped" (26) but NOT "last slot skipped"
+(0): no fixture reached the last vertex in slot order. Added a 5-vertex graph where the LAST-inserted vertex is reached,
+asserting both the engine answer against its `identity()` oracle and the rung's own answer (`[2]`, asked twice so its
+tables are warm). The mutant now fails 1.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11110 / 0; gremlin 10979 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3584: SHIPPED (~1.7x, MEMORY 1.16M -> 834 objects, TS Gremlin; census BE13) — `coalesceHopReduce`'s `scatter` iterated `[[t.out, nOut], [t.inn, nIn]]`, three fresh arrays per call, called per start and arm. It is two calls of a new `scatterSide` now. Census BE13 `V().coalesce(out().has(k, 1), in()).count()` 20.3-21.5 ms -> 12.2-12.4 (1,158,427 -> 834 objects); the same counts
 
 The two sides are evaluated into locals BEFORE they are combined. Written `scatterSide(out) || scatterSide(in)`, the
@@ -134224,7 +134257,7 @@ OPEN rows:
 
 - ~~BE13 `coalesce(out().has(k,1), in()).count()`: 32 ms, 1.16M `Array`s.~~ TAKEN item 3584 (12 ms, 834).
 - BE9 `hasLabel(Q).group().by(k).by(values(n).max())`: 18 ms, 191k `Object`s.
-- BE14 `hasLabel(Q).outE().inV().dedup().count()`: 12 ms, 200k `Object`s.
+- ~~BE14 `hasLabel(Q).outE().inV().dedup().count()`: 12 ms, 200k `Object`s.~~ TAKEN item 3585 (684 in the family process).
 - BE18 `hasLabel(Q).out().order().by(n).limit(3).values(k)`: 511k `Array`s.
 - BE12 `hasLabel(Q).inE().values(w).groupCount()`: 91 ms.
 

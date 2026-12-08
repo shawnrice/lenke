@@ -406,3 +406,50 @@ describe('item 3505: `where(<edge step>)` is the existence of an adjacent edge o
     expect(holds(outE())).toEqual(['f', 'out1']);
   });
 });
+
+// Item 3585: `setSize` sums the reached mask by index; the LAST slot (the last vertex inserted) must count. No test above
+// reached it, so a loop stopping one short survived.
+describe('the reached set counts its last slot (item 3585)', () => {
+  test('the last-inserted vertex, reached, is counted', () => {
+    const g = new Graph();
+
+    for (let i = 0; i < 5; i += 1) {
+      g.addVertex({ id: `v${i}`, labels: ['P'], properties: {} });
+    }
+
+    g.addEdge({
+      id: 'e0',
+      from: g.getVertexById('v0')!,
+      to: g.getVertexById('v4')!,
+      labels: ['E'],
+      properties: {},
+    });
+    g.addEdge({
+      id: 'e1',
+      from: g.getVertexById('v1')!,
+      to: g.getVertexById('v4')!,
+      labels: ['E'],
+      properties: {},
+    });
+    g.addEdge({
+      id: 'e2',
+      from: g.getVertexById('v2')!,
+      to: g.getVertexById('v3')!,
+      labels: ['E'],
+      properties: {},
+    });
+
+    const fast = traversal(V(), out('E'), dedupe(), count());
+    const slow = traversal(V(), out('E'), identity(), dedupe(), count());
+
+    for (let rep = 0; rep < 3; rep += 1) {
+      expect(JSON.stringify(toArray(fast, g))).toBe(JSON.stringify(toArray(slow, g)));
+    }
+
+    expect(toArray(fast, g)).toEqual([2]);
+
+    // The rung itself, asked twice (its tables are built on a second ask): it must answer, and count v4.
+    void reachableDedupCount(fast, g);
+    expect(reachableDedupCount(fast, g)).toEqual([2]);
+  });
+});

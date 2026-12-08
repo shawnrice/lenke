@@ -224,8 +224,11 @@ const valuesKeyOf = (step: Step | undefined): string | undefined =>
 const setSize = (frontier: Uint8Array): number => {
   let reached = 0;
 
-  for (const bit of frontier) {
-    reached += bit;
+  // Item 3585: an index loop. `for…of` over a `Uint8Array` allocates per element (item 3561), one object per vertex
+  // here: census BE14 `hasLabel(Q).outE().inV().dedup().count()` made 200k per run.
+  // eslint-disable-next-line prefer-for-of -- per-slot: `for…of` over a typed array allocates per element (above)
+  for (let v = 0; v < frontier.length; v += 1) {
+    reached += frontier[v];
   }
 
   return reached;
