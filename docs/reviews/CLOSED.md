@@ -134151,6 +134151,27 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3684: SHIPPED, MEMORY (67,481 -> ~800 objects; ~1.25x read, ~1.1x of it shared by the control; TS Gremlin; census AY1, and `hasLabel(Q).out().out().count()` itself) — item 3488 rewrites census AY1 `hasLabel(Q).out().out().path().by(n).count(local).sum()` to `(hops + 1) · <the chain>.count()`. So its per-start object was the FILTERED chain count's (`hopChainCount`, `count-shortcut.ts`). Its starts were a generator, `survivors`, and both callers materialized it (`[...survivors()]`, `Array.from(survivors())`). Spreading a generator builds a `{ value, done }` result per element: one object per SURVIVING start (66,855 for the `Q` starts). `survivors` now fills an array with the same loop, in the same order. The unfiltered count (`V().out().out().count()`, 0.2 ms) never reached it.
+
+| Row (census fixture, one process per row, arm and round; dist rebuilt per arm; AY1 measured twice per arm) | PRE                                        | POST                           |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------ | ------------------------------ |
+| AY1                                                                                                        | 10.1 / 9.4 / 9.2 / 10.4 ms, 67,481 objects | 7.7 / 7.9 / 7.7 / 7.2, 797-800 |
+| AY7 `hasLabel(Q).coalesce(out().out(), out()).count()` (control)                                           | 13.4 / 12.9, 732                           | 12.0 / 10.8, 732               |
+
+The same answer (`12,800,064`; a warm probe also matched `hasLabel(Q).out().out().count()` = 4,266,688). AY1 read ~1.25x faster, but the control moved ~10% too (load 1.3-4.9 easing during the run), so the memory is the claim and the time is reported, not claimed.
+
+TEETH: the existing gremlin suite (items 2128-2130 / 3488's tests).
+
+| Mutant (full gremlin suite)                        | Failures |
+| -------------------------------------------------- | -------- |
+| the start filter ignored (every vertex a survivor) | 55       |
+
+MEASURED: the A/B above, two rounds alternated. The arm was asserted with `grep -cF` on `const survivors = (): Vertex[] => {` (0 / 1).
+
+BD11, PRICED AT CENSUS 3680 (`hasLabel(Q).outE().values(w).fold()`, 67k `Iterator`s), IS ALREADY GONE: 1,033 objects (73.5 / 77.3 ms) on two isolated census runs after item 3683. Its walk shares item 3683's start loop. Not this item's change; recorded here so the census list stays true.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 12173 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3683: SHIPPED, MEMORY ONLY (67,705 -> 1,033 objects; speed not claimed; TS Gremlin; census BD13, OPEN since item 3639) — `edgeFilteredHopValues` (`edge-filtered-hop-values.ts`, item 2963's `<starts>.outE|inE(T).has(…).inV|outV()…` walk) read each start's typed bucket with a nested `for…of`. That kept a `Set Iterator` per start: 66,667 of census BD13's 67,705 objects (`hasLabel(Q).outE().has(w, within(1,2)).inV().id()`, whose `.id()` tail consumes the walk LAZILY). Three changes, one module:
 
 - The LAZY arm reads each start's bucket with `forEach` into ONE buffer reused across starts, then yields from it, in the Set's iteration order. The visitor belongs to the iteration, not the module, so two walks consumed in alternation cannot share it. Laziness is per start rather than per edge, which nothing observes: `edgeTest` and `pick` are reads.
@@ -134264,7 +134285,7 @@ CENSUS 3680 (fresh, quiet machine, 611 rows; `census-full-3680.log` in the scrat
 - BG1a and BD13 matched their old figures.
 - AY1 (67,481) and BI4 (134,432) built IDENTICAL objects on the pre-session source (`d3c92e22` checked out, built, measured, restored). So the 3670 log's low readings were sweep artefacts, not regressions.
 
-The remaining isolated per-start rows: AN13 (134k), BI12 (134k), AY1 (67k), BD13 (67k `Set Iterator`) and BD11 (67k `Iterator`). The slowest rows (BD7, AW4, BEz2, V1, Z25) are CLOSED or held.
+The remaining isolated per-start rows: ~~AN13 (134k), BI12 (134k), AY1 (67k), BD13 (67k `Set Iterator`) and BD11 (67k `Iterator`)~~ (all taken: items 3681, 3682, 3684, 3683, and BD11 by 3683's change). The slowest rows (BD7, AW4, BEz2, V1, Z25) are CLOSED or held.
 
 ## Item 3679: SHIPPED, MEMORY ONLY (200,643 -> 644 objects; time FLAT-TO-~5%-WORSE, inside the noise floor, not claimed either way; TS Gremlin; census X13) — `taggedStartGroupCount` (`tagged-start-group-count.ts`, items 2943 / 2948 / 2949) yields `[key, weight]` pairs from three generators (`startPairs`, `startVertexPairs`, `middlePairs`) to its reducers. Each yield built a fresh two-element array per vertex: ~200k a run for census X13 `out().as(a).out().select(a).values(n).sum()` (found by a CPU profile, which put the query in `middlePairs` / `prefixWalks`). Every consumer destructures the pair in its `for…of` head and keeps neither the tuple nor a reference to it: `exactWeightedReduce`, `firstSeenExtreme`, `tallyWeightedGroupCount` and `groupOverWeighted` store the key or the element, never the pair. So each generator now yields ONE tuple, rewritten per vertex.
 

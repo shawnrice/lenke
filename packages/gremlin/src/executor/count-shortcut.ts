@@ -3030,12 +3030,18 @@ const hopChainCountUncached = (
     return total;
   }
 
-  // The surviving starts, as a lazy generator — each has multiplicity ONE, so the two-hop arm
+  // The surviving starts — each has multiplicity ONE, so the two-hop arm
   // below needs no map at all. Building one there was measured and is also DEAD WEIGHT: a
   // mutant dropping the `m *` factor from that arm SURVIVED, because `m` is provably 1 on the
   // initial frontier (`verticesByLabel` is a Set and `verticesById.values()` is unique). The
   // multiplicity map earns its place only from three hops on.
-  const survivors = function* (): Generator<Vertex> {
+  //
+  // Item 3684: AN ARRAY, filled by a plain loop. Both callers materialized the old generator (`[...survivors()]`,
+  // `Array.from(survivors())`), and spreading a generator builds a `{ value, done }` result per element: one object per
+  // SURVIVING start (census AY1 / `hasLabel(Q).out().out().count()`: ~67k a run). Same loop, same order.
+  const survivors = (): Vertex[] => {
+    const kept: Vertex[] = [];
+
     for (const v of source) {
       let ok = true;
 
@@ -3046,9 +3052,11 @@ const hopChainCountUncached = (
       }
 
       if (ok) {
-        yield v;
+        kept.push(v);
       }
     }
+
+    return kept;
   };
 
   // TWO hops need no frontier map: each first-hop target contributes its own degree, so the
@@ -3074,7 +3082,7 @@ const hopChainCountUncached = (
      * The seeds are materialized because `slotChainCount` reads `seeds.length` for its own floor and
      * iterates them once; the generator cannot answer the first without being consumed.
      */
-    const seeds = [...survivors()];
+    const seeds = survivors();
     const dense = denseChainCount(hops, seeds, graph);
 
     if (dense !== undefined) {
@@ -3115,7 +3123,7 @@ const hopChainCountUncached = (
   // narrow frontier — GQL's `Counts` records exactly that mistake, "an 8 MB zeroed array and a
   // 1M-entry scan, five times, for a frontier of a few hundred nodes", 30x SLOWER. So the seed has
   // to be wide, on the same `max(n/16, 1024)` cut that engine settled on.
-  const seeds = Array.from(survivors());
+  const seeds = survivors();
 
   return denseChainCount(hops, seeds, graph) ?? mapChainCount(hops, seeds);
 };
