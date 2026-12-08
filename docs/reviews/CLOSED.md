@@ -134151,6 +134151,25 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3663: SHIPPED (MEMORY 67k -> ~395 objects on G4 / bU10, and 2.45M -> 1.80M on the GENERAL path's cEg1, ~1.05-1.15x, TS GQL) — `seedVertices`' choice (the cheapest index seek if `seekIsWorthIt`, else the label bucket) is now `seedSource` (`matching.ts`), a plain function returning the COLLECTION: the seek's built set, or `candidateVertexSource`'s bucket. `seedsPassing` (items 3661/3662) loops over that directly. `seedVertices` stays a generator for its other callers, and simply `yield*`s from `seedSource`. The choice lives in one place, and the general path loses `candidateVertices`' extra generator frame.
+
+The 67k objects items 3661 and 3662 left on census G4 / bU10 were one `{ value, done }` per `Q` seed, from `seedVertices` and `candidateVertices`' nested `yield*` frames. They were not `satisfies`' env: skipping `satisfies` for an empty predicate (`hasPredicate`, which tests exactly the twelve fields `satisfies` reads) was tried first, measured NO change (67,069 -> 67,069), and was reverted.
+
+| Row                                                                                                    | PRE (item 3662's state)        | POST                   |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------ | ---------------------- |
+| G4 `MATCH (a:Q)-[:E]->{1,2}(b) RETURN sum(b.n)`                                                        | 33.9 / 35.1 ms, 67,069 objects | 29.1 / 33.3, 391       |
+| bU10 `MATCH (a:Q)-[:E]->{2}(b) RETURN count(DISTINCT b)`                                               | 42.6 / 41.8, 67,078            | 37.6 / 40.0, 400       |
+| cEg1 `MATCH (n:P) WITH n, abs(1) AS one RETURN n.k, sum(n.n)` (the general path, a CONTROL that moved) | 77.3 / 76.8, 2,453,763         | 66.2 / 74.8, 1,803,505 |
+
+The same answers. The control MOVED because the general matcher seeds through `seedVertices`: one generator layer fewer per scanned vertex took ~650k objects off item 3645's per-binding probe.
+
+TEETH: a refactor of the seed CHOICE, which item 409's comment already called answer-neutral ("the seed only has to be a SUPERSET"). The full gql suite (11765 / 0) exercises both the seek and the scan arms through every seeded rung and the general matcher, and items 3661-3662's 29 seed-filter tests pin the reach / level-sum / edge-exists seeds against general-path oracles. No new test: a mutant in the seek gate changes cost, never an answer (item 409).
+
+MEASURED: G4 / bU10 / cEg1, each row in its own process, two rounds alternated, load ~1.5-1.7. The arm was asserted with `grep -c` on `for (const v of seedSource(` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11765 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3662: SHIPPED (~1.25x, MEMORY 334k -> 67k objects on census G4; 334k -> 415 with a filtered start, TS GQL) — item 3661's `seedsPassing` moves to a shared module (`seed-filter.ts`, seed gate optional) and replaces the two other seed filters of the same `[...seedVertices(…)].filter((v) => matchNode(new Map(), cstart, v, …) !== null)` shape. A grep for `matchNode(new Map()` found exactly these two:
 
 - `trail-sum.ts`' `levelSum` (item 3190's `MATCH (a…)-[:T]->{lo,hi}(b[:L]) RETURN sum(b.k)`);

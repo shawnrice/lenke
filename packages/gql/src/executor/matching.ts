@@ -18,7 +18,7 @@ import type { Step } from '../graph-queries.js';
 import {
   bothBuckets,
   candidateCount,
-  candidateVertices,
+  candidateVertexSource,
   directedBucket,
   expand,
 } from '../graph-queries.js';
@@ -551,6 +551,22 @@ export const seedVertices = function* (
   binding: Binding,
   params: Params,
 ): Iterable<Vertex> {
+  // Item 3663: the choice lives in `seedSource` (below), so a full-scan consumer can take the collection directly.
+  yield* seedSource(graph, node, binding, params);
+};
+
+/**
+ * Item 3663: `seedVertices`' choice as a COLLECTION, not a generator: the seek's built set, or the label bucket
+ * (`candidateVertexSource`). A full-scan consumer then pays no `{ value, done }` per seed: census G4 / bU10's seed loop
+ * (`seedsPassing`) allocated ~67k of them a run, one per `Q` vertex, through `seedVertices` and `candidateVertices`'
+ * two `yield*` frames. The same candidates, the same seek gate, the same order.
+ */
+export const seedSource = (
+  graph: Graph,
+  node: CNode,
+  binding: Binding,
+  params: Params,
+): Iterable<Vertex> => {
   const env: EvalEnv = { binding, params, graph };
   let best: SeedCandidate | undefined;
 
@@ -575,13 +591,9 @@ export const seedVertices = function* (
   // Sound by construction: the seed only has to be a SUPERSET (`matchNode` and the residual
   // `WHERE` re-validate), and a label scan is a superset of any index seed for that node. So
   // this can change the plan's cost and never its answer.
-  if (best && seekIsWorthIt(graph, node.label, best.count)) {
-    yield* best.build();
-
-    return;
-  }
-
-  yield* candidateVertices(graph, node.label);
+  return best && seekIsWorthIt(graph, node.label, best.count)
+    ? best.build()
+    : candidateVertexSource(graph, node.label);
 };
 
 /**

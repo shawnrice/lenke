@@ -2,7 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import { matchesLabel } from '../graph-queries.js';
 import type { CNode, Params } from './core.js';
-import { seedVertices } from './matching.js';
+import { seedSource } from './matching.js';
 import { satisfies } from './predicates.js';
 
 /**
@@ -25,7 +25,8 @@ export const seedsPassing = (
   const { variable, label, pred } = cstart;
   const seeds: Vertex[] = [];
 
-  for (const v of seedVertices(graph, cstart, new Map(), params)) {
+  // Item 3663: the seed COLLECTION (`seedSource`), not the `seedVertices` generator.
+  for (const v of seedSource(graph, cstart, new Map(), params)) {
     if (variable !== undefined) {
       binding.set(variable, v);
     }
