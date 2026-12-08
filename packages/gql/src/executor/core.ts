@@ -1011,7 +1011,7 @@ const oneHopExists = (
   sub: CMatch,
   far: CNode,
 ): boolean => {
-  const { graph, params, binding } = env;
+  const { binding } = env;
   // The vertex's OWN adjacency box (`Vertex.adjFrom` / `adjTo`, items 162 and 321), not a hash of
   // its id into the graph's map. This closure runs once per OUTER ROW, and a string-keyed
   // `Map.get` on a 200,000-entry map is ~190 ns (item 194) — measured here as most of the
@@ -1090,19 +1090,8 @@ const oneHopExists = (
     return false;
   }
 
-  for (const e of edgesOfTypes(byType, shape.types)) {
-    const landed = shape.out ? e.to : e.from;
-    const bound = matchNode(binding, far, landed, params, graph);
-
-    if (
-      bound !== null &&
-      (sub.where === undefined || asTruth(sub.where({ binding: bound, params, graph })) === true)
-    ) {
-      return true;
-    }
-  }
-
-  return false;
+  // Item 3651: the sub-`WHERE` / inline-predicate arm, in its own module.
+  return whereHopExists(env, shape, byType, far, sub.where);
 };
 
 /** ISO count subquery: the number of matches of the correlated sub-pattern. */
@@ -6599,6 +6588,7 @@ import type { OneHopSide, ThreeHopSide, TwoHopSide } from './hop-sides.js';
 import { compareTruth, valueIsTypedTy } from './predicates.js';
 import { COUNT_FOLD, FOLDED, extremumFold, foldFor } from './projection.js';
 import { columnName, valueKey } from './rows.js';
+import { whereHopExists } from './scratch-hop-exists.js';
 import type { ReachFn } from './shortcuts.js';
 import { propOf } from './values.js';
 import { isEdge, isElement, isVertex } from './values.js';

@@ -134151,6 +134151,38 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3651: SHIPPED (MEMORY 443k -> 200k objects, time flat, TS GQL; census B8) — a one-hop `EXISTS` whose far node carries a sub-`WHERE` (`EXISTS { (a)-[:E]->(b) WHERE b.n > 100000 }`) reuses ONE scratch binding and ONE env per outer row (`whereHopExists` / `scratchHopExists`, new module `scratch-hop-exists.ts`; core.ts was at its line cap, so `oneHopExists`'s last arm moved there whole). `matchNode` had copied the row's binding into a fresh `Map`, and the arm had built an env object, BOTH per EDGE. The scratch arm takes only an UNBOUND far variable with NO inline predicate; otherwise the `matchNode` loop runs unchanged. The far variable is re-pointed per edge; the label test and the stop at the first TRUE are kept; nothing retains the scratch past the synchronous `asTruth` read.
+
+| Row                                                                                     | PRE                             | POST                 |
+| --------------------------------------------------------------------------------------- | ------------------------------- | -------------------- |
+| B8 `MATCH (a:Q) WHERE EXISTS { (a)-[:E]->(b) WHERE b.n > 100000 } RETURN a.k, count(*)` | 49.6 / 61.4 ms, 443,288 objects | 48.1 / 45.7, 200,584 |
+
+The same groups. TIME IS FLAT within noise: the cost is the per-edge `where` evaluation and the `edgesOfTypes` walk, not the copies. Shipped for memory.
+
+A FIRST ATTEMPT WAS NOT THE LEVER. `detectGroupedNodeCount` declined a subquery-bearing WHERE on a parse-only probe (`freePredicateVars` over-reports a subquery node `checkLinearScope` never saw). Inside `query()`, the compiled rung list showed `groupCountShortcut` ARMED, and B8's profile was this rung -> `satisfies` -> `oneHopExists` already. Reverted. A parse-only route probe misreads compile-time-marked shapes; list the armed rungs (`compileLinear(...)`'s non-null fields) instead.
+
+### A TEST GAP CLOSED: `COUNT { } > 0` AND `VALUE { } > 0` ARE NOT ORACLES FOR `EXISTS`
+
+Two guard mutants SURVIVED the whole gql suite (11351 / 0):
+
+- admitting a far variable BOUND OUTSIDE (`MATCH (a)-[:F]->(b) WHERE EXISTS { (a)-[:E]->(b) WHERE b.n > 5 }` then means "any E neighbour", truth 12, mutant 29);
+- admitting an inline far predicate (`(b {k: 1})`).
+
+Both are WRONG ANSWERS nothing pinned. The first test used `COUNT { … } > 0` as its oracle, and under the mutant that spelling ALSO answered 29, and so did `VALUE { MATCH … RETURN count(*) } > 0`. Both are rewritten onto the same `EXISTS` evaluation, so an oracle built from either moves with the code under test. `exists-hop-scratch.test.ts` (16 tests) now uses the JOIN (`MATCH … MATCH <sub> WITH DISTINCT a`, and `WITH DISTINCT f, a, b` for the bound case), with a hand-computed truth (12) checked once in a probe. Its fixture first had `from = (e * 5) % 30`, only 6 sources; it now spreads sources over `e % 30`, splits targets on the repeat index, and adds parallel `F` edges so the bound case has rows.
+
+| Mutant                                | Failures                  |
+| ------------------------------------- | ------------------------- |
+| far not re-pointed per edge           | 20 (full suite)           |
+| label test dropped                    | 19 (full suite)           |
+| scratch not a copy of the row binding | 10 (full suite)           |
+| bound-outside admitted                | 1 (new file; 0 before it) |
+| inline predicate admitted             | 2 (new file; 0 before it) |
+
+MEASURED: B8 / bT10 / cA18 / B11, each row in its own process, two rounds alternated, load ~1.1-1.7. The arm was asserted with `grep -c` on the `whereHopExists` call (0 / 1). Controls flat: bT10 31.2 / 31.2 -> 29.9 / 30.0; cA18 15.8 / 13.8 -> 12.9 / 13.3; B11 62.4 / 62.5 -> 63.1 / 62.4.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11351 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3650: SHIPPED (~11x / ~3.7x, MEMORY 200k / 51k -> ~400 objects, TS GQL; census I8, the "cross-end ARITHMETIC test" item 3307 priced, and bX19 as a bonus) — item 3138's CSR column compare (`detectHopCompareCount`) reads an ARITHMETIC cross compare: `abs(b.n - a.n) < 1000`, `a.n + 5 > b.n`, `-a.n <= b.n * 2`, … Each side may be built from ONE property per end, finite number literals, `$params`, `+` / `-` / `*`, unary minus and `abs`, compiled to a function of the two column values (`arithCompareOf` / `sideOf`). Over the run-time column contract (a null / absent value clears the vertex; any non-number or NaN DECLINES the query), `arithStep` is plain float arithmetic: null propagates to an UNKNOWN comparison, and no string or temporal can reach it. ORDERING ops only: whether `=` / `<>` agree against a NaN (from `Infinity - Infinity`) is a policy question this does not decide.
 
 | Row                                                                    | PRE                               | POST              |
