@@ -1358,6 +1358,26 @@ export const prefilterSkips = (seen: number, rejected: number): boolean =>
   rejected === 0 && seen > PREFILTER_GIVE_UP && (seen - PREFILTER_GIVE_UP) % PREFILTER_PROBE !== 0;
 
 /**
+ * Item 3645: once per `matchPattern` call, whether the pattern is NODE-ONLY with no path variable (its seeded binding is
+ * the whole match), and otherwise the walk's `effectiveLabels`. Module scope for `matchPattern`'s complexity gate.
+ */
+const walkPlanOf = (
+  graph: Graph,
+  path: CPath,
+): {
+  readonly nodeOnly: boolean;
+  readonly labels: readonly (LabelExpr | undefined)[] | undefined;
+} => {
+  if (path.pathVar !== undefined) {
+    return { nodeOnly: false, labels: undefined };
+  }
+
+  return path.segments.length === 0
+    ? { nodeOnly: true, labels: undefined }
+    : { nodeOnly: false, labels: effectiveLabels(graph, path) };
+};
+
+/**
  * The pattern's fault-swallowing seed filter as a per-walk predicate, or `undefined` when there
  * is nothing to apply.
  *
@@ -1484,6 +1504,12 @@ export const matchPattern = function* (
   // The same pre-filter as the seed-driver loop above; see the comment there.
   const pre = path.start.pred;
   const preFilter = pre.eqProps !== undefined || pre.cmpProps !== undefined;
+  // Item 3645: a NODE-ONLY pattern with no path variable yields the seeded binding itself, which is all `walkSegments`
+  // does at `index >= segments.length` without a `pathAcc`. The walk's per-seed frame (a generator, its cursor object
+  // and a fresh `effectiveLabels` array) is skipped, and for any other pattern the labels are computed ONCE here: they
+  // depend only on the graph and the pattern. Census cEg1 `MATCH (n:P) WITH n, abs(1) AS one RETURN …` paid all three
+  // per vertex on the general path.
+  const { nodeOnly, labels } = walkPlanOf(graph, path);
 
   for (const seed of seeds) {
     if (preFilter && rejectedByElementDirect(seed, pre, binding, params, graph)) {
@@ -1531,11 +1557,10 @@ export const matchPattern = function* (
           index: 0,
           pathAcc: { origin: seed, steps: [] },
         });
+      } else if (nodeOnly) {
+        yield seeded;
       } else {
-        yield* walkSegments(graph, path, seed, seeded, params, {
-          index: 0,
-          labels: effectiveLabels(graph, path),
-        });
+        yield* walkSegments(graph, path, seed, seeded, params, { index: 0, labels });
       }
     }
   }

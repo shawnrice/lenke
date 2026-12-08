@@ -134151,6 +134151,39 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3645: SHIPPED (~1.3x, MEMORY -0.5-0.75M objects per 200,000 bindings, TS GQL; census cEg1-3, the general path's per-binding cost item 3606 left as "a different lever") — `matchPattern`'s walk branch (the default WALK selector) ran, per SEED, `yield* walkSegments(…, { index: 0, labels: effectiveLabels(graph, path) })`: a generator, its cursor object and a fresh `effectiveLabels` array per vertex. For a NODE-ONLY pattern with no path variable, `walkSegments` only yields the seeded binding (`index >= segments.length`, no `pathAcc`). That binding is now yielded directly. For any other pattern, `effectiveLabels` is computed ONCE per call, since it depends only on the graph and the pattern. The decision lives in a module-scope `walkPlanOf`, for the generator's complexity gate (the inline form read 38 against 35). In the cEg family process, two rounds:
+
+| Row                                                                     | PRE                                | POST                    |
+| ----------------------------------------------------------------------- | ---------------------------------- | ----------------------- |
+| cEg1 `MATCH (n:P) WITH n, abs(1) AS one RETURN n.k AS k, sum(n.n) AS s` | 104.5 / 86.7 ms, 3,203,512 objects | 67.0 / 67.3, ~2,460,000 |
+| cEg2 (`sum`, `min`, `max`)                                              | 93.1 / 87.3, 3,004,486             | 69.0 / 69.7, ~2,480,000 |
+| cEg3 `… RETURN avg(n.n)`                                                | 72.4 / 72.5, 2,800,491             | 53.4 / 53.8, ~2,270,000 |
+
+The same answers. The control cEg4 (a clause `ORDER BY`, another route) was flat: 57.9 / 58.7 -> 59.0 / 57.7.
+
+NOT ITEM 737's REFUTED SKIP. Item 737 inlined `walkSegments`' TERMINAL frame for every pattern, and its rows could not
+resolve the ~10% it bought. This skips the WHOLE walk for a pattern that has no segments, plus the per-seed label array
+every pattern paid. The general path's node scan is the common carrier of WITH / aggregate queries.
+
+### TEETH
+
+The gql suite.
+
+| Mutant (full gql suite)                    | Failures      |
+| ------------------------------------------ | ------------- |
+| a ONE-segment pattern treated as node-only | 1,430         |
+| a path variable treated as node-only       | 0: EQUIVALENT |
+
+The path-variable mutant is equivalent: `matchPattern` takes its `path.pathVar !== undefined` branch BEFORE the
+node-only one, so a path variable never reaches it. A probe confirmed `MATCH p = (n:P) RETURN path_length(p)` and
+`count(p)` read the same under the mutant. The guard keeps `walkPlanOf` correct on its own.
+
+MEASURED in the cEg family process, two rounds alternated, load ~3.2-3.5. The arm was asserted in Python on
+`walkPlanOf(graph, path)` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11284 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3644: SHIPPED (~2.2x, MEMORY 5.8M -> 51k objects, TS GQL; census B12, from a full GQL census sweep `gql-census-full-3644.log`) — item 3286's edge-filtered grouped aggregate (`detectEdgeFilteredGroupedAggregate`) admitted only a `WHERE` reading the relationship. It now also admits ONE cross-end comparison of two END properties (`a.n < b.n`, either side order: item 3138's `compareOf` form), as an edge test (`pairFilterOf`) that binds both ends off the edge and evaluates the COMPILED `WHERE`, keeping the row only when TRUE. Nulls, NaN and cross-type pairs are decided by the general path's own expression, in this walk's start-driven visit order. In the B family process, two rounds:
 
 | Row                                                                        | PRE                                 | POST                  |
