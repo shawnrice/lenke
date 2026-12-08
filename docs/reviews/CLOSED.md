@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3673: SHIPPED (~1.4x, MEMORY 200,797 -> 785 objects, TS Gremlin; `V().group().by(k).by(out().count())`, a census row that cost 245x its own `hasLabel(Q)` twin in objects) — `eachMember` (`group-edge-values.ts`, items 3477 / 3489, the start walk behind `groupEdgeValues` and `groupChainCount`) iterated `label === undefined ? graph.vertices : graph.verticesByLabel.get(label)`. `graph.vertices` is a VIEW: a plain object whose `[Symbol.iterator]` returns the id map's iterator. JSC drives a `for…of` over it through the generic protocol, and with a calling body (`walk(v, 0)`) each step built an iterator result. That is one object per start, 200k a run, while the labelled twin iterates a `Set` directly and allocated 816. The loop now iterates `graph.verticesById.values()`, the SAME iterator the view hands out, so the start order is unchanged. Items 3614, 3615 and 3642 fixed this class site by site with `forEach`; this is the same finding with the iterator kept, because `walk`'s early exit (`return false`) needs `break`, not a visitor.
+
+| Row (census fixture, one process per row, arm and round; dist rebuilt per arm)      | PRE                             | POST                         |
+| ----------------------------------------------------------------------------------- | ------------------------------- | ---------------------------- |
+| `V().group().by(k).by(out().count())`                                               | 21.0 / 17.0 ms, 200,797 objects | 13.1 / 13.7, 785             |
+| BI16 `hasLabel(Q).group().by(k).by(out().count())` (control, a Set)                 | 8.8 / 8.7, 816                  | 8.5 / 9.1, 816               |
+| AW3 `hasLabel(Q).group().by(k).by(out().values(n).sum())` (control, `memoizedSums`) | 37.5 / 35.1, 172,335            | 40.6 / 35.7, 172,331-172,335 |
+
+The same answer.
+
+TEETH: the existing gremlin suite. The groups' bucket ORDER is first-seen start order, which the suite pins.
+
+| Mutant (full gremlin suite)  | Failures |
+| ---------------------------- | -------- |
+| the starts walked in reverse | 296      |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.9-3.3. The arm was asserted with `grep -c` on `graph.verticesById.values()` (0 / 1).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11849 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
+### OPEN, PRICED BY THIS ITEM: the `graph.vertices` / `graph.edges` view in other start loops
+
+A sweep found about 75 `for…of graph.vertices` / `graph.edges` loops across `gremlin/src/executor` and `gql/src/executor`. Each is the same mechanism only WHERE THE BODY CALLS SOMETHING, and per [[for-of-iterator-result-materializes]] often only in a mixed process. So each needs its own isolated row, not a blind sweep. The `label === undefined ? graph.vertices : …` ternary has the same shape as this item in:
+
+- `element-group-count.ts:70`;
+- `edge-label-group-count.ts:71`;
+- `local-first-reduce.ts:58`;
+- `choose-arm-count.ts:145`;
+- `tag-neq-count.ts:161`;
+- `local-range-count.ts:78`;
+- `degree-where-count.ts:227`;
+- `count-shortcut.ts:1559` (`seeded ?? graph.vertices`);
+- `start-filtered-hop-values.ts:286/319` (`starts ?? graph.vertices`);
+- GQL `edge-sum-distributed.ts:208`.
+
+AW3's 172k (114k `JSLexicalEnvironment`) is a DIFFERENT term: scopes in `memoizedSums`, not this view.
+
 ## Item 3672: SHIPPED, MEMORY (~205k -> ~3-7k objects per 200,000 starts; ~1.1x; TS Gremlin; census BFv1 / BF11, item 3607's residual) — item 3607 left `localEdgeReduceOf` returning a FRESH `{ value }` per vertex, because `localStep`'s memo map retains each result. Item 3626's `localValueExtremum` (`V()[.hasLabel(L)].local(<hop>.values(k).<reducer>()).max|min|sum|mean|count()`) reads `.value` at once in its visitor and keeps nothing, so that box was its last per-start object: BFv1 `V().local(out(E).values(n).sum()).max()` made ~205k objects a run, warm and in isolation. `localEdgeReduceOf` now takes `reuse = false`. With `true`, its three result sites (the exact iterator, the dense integer `sum`, the dense shared accumulator) write ONE box, rewritten per vertex. Only `localValueExtremum` passes `true`. `localStep` and item 3671's `projectOrderPage` keep the fresh result: the latter is synchronous too, but its cost there is one box per start beside a heap entry, and nothing was measured.
 
 | Row (census fixture, one process per arm and round, dist rebuilt per arm; 4 reps)          | PRE                                    | POST                          |

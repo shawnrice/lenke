@@ -221,7 +221,12 @@ const eachMember = (
     return true;
   };
 
-  for (const v of label === undefined ? graph.vertices : (graph.verticesByLabel.get(label) ?? [])) {
+  // Item 3673: the id map's OWN iterator, not the `graph.vertices` view. The view is a plain object whose iterator
+  // `for…of` drives through the generic protocol, so with a calling body each step built an iterator result: one object
+  // per start (`V().group().by(k).by(out().count())`, 200k a run, against 816 for its `hasLabel(Q)` twin over a Set).
+  for (const v of label === undefined
+    ? graph.verticesById.values()
+    : (graph.verticesByLabel.get(label) ?? [])) {
     if (!walk(v, 0)) {
       return false;
     }
