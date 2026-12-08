@@ -34,6 +34,9 @@ for (let i = 0; i < 40; i += 1) {
   });
 }
 
+// Item 3692: a vertex labelled LATE, so the `Q` bucket's order is not the id order.
+g.getVertexById('v1')!.labels = ['P', 'Q'];
+
 for (let e = 0; e < 110; e += 1) {
   const from = (e * 7) % 40;
 
@@ -64,49 +67,56 @@ const json = (rows: unknown): string =>
   );
 
 describe('a middle tag read back after one more hop (item 3687)', () => {
-  for (const [n1, h1] of HOPS) {
-    for (const [n2, h2] of HOPS) {
-      for (const [t1, t2] of [
-        ['E', 'E'],
-        ['E', 'F'],
-        ['F', 'E'],
-      ]) {
-        for (const read of [[], [values('n')]] as Step[][]) {
-          const name = `V().${n1}(${t1}).as(a).${n2}(${t2}).select(a)${read.length > 0 ? '.values(n)' : ''}`;
+  for (const [sn, start] of [
+    ['V()', []],
+    ['V().hasLabel(Q)', [hasLabel('Q')]],
+  ] as [string, Step[]][]) {
+    for (const [n1, h1] of HOPS) {
+      for (const [n2, h2] of HOPS) {
+        for (const [t1, t2] of [
+          ['E', 'E'],
+          ['E', 'F'],
+          ['F', 'E'],
+        ]) {
+          for (const read of [[], [values('n')]] as Step[][]) {
+            const name = `${sn}.${n1}(${t1}).as(a).${n2}(${t2}).select(a)${read.length > 0 ? '.values(n)' : ''}`;
 
-          test(name, () => {
-            const oracle = traversal(
-              V(),
-              h1(t1),
-              as_('a'),
-              identity(),
-              h2(t2),
-              select('a'),
-              ...read,
-            );
-            const oracleBefore = midTagSelectRunsForTest();
-            const expected = json(toArray(oracle, g));
+            test(name, () => {
+              const oracle = traversal(
+                V(),
+                ...start,
+                h1(t1),
+                as_('a'),
+                identity(),
+                h2(t2),
+                select('a'),
+                ...read,
+              );
+              const oracleBefore = midTagSelectRunsForTest();
+              const expected = json(toArray(oracle, g));
 
-            // NOT VACUOUS: the oracle must take the generic pipeline, not this rung.
-            expect(midTagSelectRunsForTest()).toBe(oracleBefore);
+              // NOT VACUOUS: the oracle must take the generic pipeline, not this rung.
+              expect(midTagSelectRunsForTest()).toBe(oracleBefore);
 
-            const before = midTagSelectRunsForTest();
-            const plan = () => traversal(V(), h1(t1), as_('a'), h2(t2), select('a'), ...read);
+              const before = midTagSelectRunsForTest();
+              const plan = () =>
+                traversal(V(), ...start, h1(t1), as_('a'), h2(t2), select('a'), ...read);
 
-            expect(json(toArray(plan(), g))).toBe(expected);
-            expect(json([...run(plan(), g)])).toBe(expected);
-            expect(midTagSelectRunsForTest() - before).toBe(2);
-          });
+              expect(json(toArray(plan(), g))).toBe(expected);
+              expect(json([...run(plan(), g)])).toBe(expected);
+              expect(midTagSelectRunsForTest() - before).toBe(2);
+            });
+          }
         }
       }
     }
   }
 
-  test('declines a gated start, a two-label hop, both(), a select with a by, and a second tag', () => {
+  // (`hasLabel(Q, P)` is NOT a decline case here: every vertex carries `P`, so the planner drops the gate as vacuous.)
+  test('declines a two-label hop, both(), a select with a by, and a second tag', () => {
     const before = midTagSelectRunsForTest();
 
     for (const plan of [
-      traversal(V(), hasLabel('Q'), out('E'), as_('a'), out('E'), select('a')),
       traversal(V(), out('E', 'F'), as_('a'), out('E'), select('a')),
       traversal(V(), both('E'), as_('a'), out('E'), select('a')),
       traversal(V(), out('E'), as_('a'), out('E'), select('a').by('n')),

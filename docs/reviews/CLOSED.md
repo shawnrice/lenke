@@ -134151,6 +134151,24 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3692: SHIPPED (~4.4x, TS Gremlin; item 3687's mid-tag select, from a `hasLabel(L)` start) — item 3687 admitted only a bare `V()`. A label-seeded start might walk the label BUCKET's order, which it had not checked. `midTagSelect` now takes one optional ONE-label `hasLabel(L)` after `V()` and walks that label's bucket (`graph.verticesByLabel.get(L)`) in its own order; a bare `V()` still walks the id map. The question was settled by a test, not argued. The fixture gives `v1` its `Q` label LATE (after the other vertices exist), so the `Q` bucket's order is not the id order. Every `hasLabel(Q)` shape then matched the generic pipeline in order, through both faces. A mutant walking the label's vertices in ID order fails 6 tests, so the late label really does discriminate.
+
+| Row (warm probe, one process per arm and round; dist rebuilt per arm; 5 reps)            | PRE                         | POST               |
+| ---------------------------------------------------------------------------------------- | --------------------------- | ------------------ |
+| `V().hasLabel(Q).out(E).as(a).out(E).select(a).values(n)` via `toArray` (4,266,688 rows) | 1,447-1,491; 1,485-1,507 ms | 325-408; 336-418   |
+| the bare `V()` form (control: item 3687's arm)                                           | 975-1,063; 969-1,041        | 975-1,001; 959-998 |
+
+TEETH (`mid-tag-select.test.ts`, 25 -> 49 tests). Every shape now runs from `V()` and from `V().hasLabel(Q)`, against the `identity()` oracle, through both faces, with the route count and the oracle's own decline asserted. One decline case was REMOVED, not weakened: `hasLabel('Q', 'P')` is taken correctly, because every vertex in the fixture carries `P`, so `dropVacuousLabels` removes the gate before any rung sees it. A two-label gate that is not vacuous still fails the `labels.length === 1` gate.
+
+| Mutant (full gremlin suite)                      | Failures |
+| ------------------------------------------------ | -------- |
+| the label ignored (every vertex a start)         | 24       |
+| the label's starts in ID order, not the bucket's | 6        |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.9. The arm was asserted with `grep -cF` on `startsOf(graph, label)` (0 / 2).
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; gql `bun test` 11798 / 0; gremlin 12222 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3691: PRICED, NOT BUILT (docs only; TS GQL; census L11, 492k objects after items 3648 / 3664)
 
 L11 `MATCH (a:Q)-[:E]->(b) WITH b, count(*) AS d WHERE d > 1 RETURN b.n AS n ORDER BY n DESC LIMIT 5` now allocates, per distinct `b`, one grouped ROW from the rung-answered prefix (`fastPath`), then one binding `Map` and its backing store (`withPrefixBindings`, `clauses.ts`). That is ~164k of each a run, and they are RETAINED (an array of bindings handed to the general `RETURN`), so they are steady-state, not JIT-sinkable (item 3689's check).

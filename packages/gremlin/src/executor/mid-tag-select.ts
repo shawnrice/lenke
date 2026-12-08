@@ -76,17 +76,34 @@ const drainStart = (v: Vertex): void => {
   bucketOf(v, drainFirst)?.forEach(drainEdge);
 };
 
+/** Item 3692: every vertex in id order, or the one label's bucket in its own order (`V().hasLabel(L)`'s starts). */
+const startsOf = (
+  graph: Graph,
+  label: string | undefined,
+): ReadonlySet<Vertex> | ReadonlyMap<string, Vertex> =>
+  label === undefined ? graph.verticesById : (graph.verticesByLabel.get(label) ?? EMPTY);
+
+const EMPTY: ReadonlySet<Vertex> = new Set();
+
 let midTagSelectRuns = 0;
 
 export const midTagSelectRunsForTest = (): number => midTagSelectRuns;
 
 export const midTagSelect = (plan: Plan, graph: Graph): HopWalk | undefined => {
-  const [source, h1, tag, h2, select, read, ...extra] = plan.steps;
+  // Item 3692: an optional ONE-label `hasLabel(L)` after `V()`, whose starts are the label bucket in its own order.
+  const gate = plan.steps[1]?.kind === 'hasLabel' ? plan.steps[1] : undefined;
+  const label =
+    gate !== undefined && bare(gate, ['labels']) && gate.labels.length === 1
+      ? gate.labels[0]
+      : undefined;
+  const [source, h1, tag, h2, select, read, ...extra] =
+    gate === undefined ? plan.steps : [plan.steps[0], ...plan.steps.slice(2)];
   const first = hopOf(h1);
   const second = hopOf(h2);
 
   if (
     source?.kind !== 'V' ||
+    (gate !== undefined && label === undefined) ||
     !bare(source) ||
     first === undefined ||
     tag?.kind !== 'as' ||
@@ -127,7 +144,7 @@ export const midTagSelect = (plan: Plan, graph: Graph): HopWalk | undefined => {
 
   return {
     *[Symbol.iterator]() {
-      for (const v of graph.verticesById.values()) {
+      for (const v of startsOf(graph, label).values()) {
         const edges = bucketOf(v, first);
 
         if (edges === undefined) {
@@ -152,7 +169,7 @@ export const midTagSelect = (plan: Plan, graph: Graph): HopWalk | undefined => {
       drainFirst = first;
       drainSecond = second;
       drainKey = key;
-      graph.verticesById.forEach(drainStart);
+      startsOf(graph, label).forEach(drainStart);
       drainOut = [];
 
       return out;
