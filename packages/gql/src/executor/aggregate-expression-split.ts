@@ -73,6 +73,15 @@ const replaceAggregates = (e: Expr, aggs: Agg[]): Expr | undefined => {
         ? undefined
         : { ...e, head, tail: e.tail.map(([op], i) => [op, tail[i]] as const) };
     }
+    case 'index': {
+      // Item 3657: a SUBSCRIPT over an aggregate (`collect(b.n)[0]`). Both the base and the index go through the same
+      // whitelist, so an index reading a variable still declines; the subscript is evaluated once per group after the
+      // split, over the same aggregate value, exactly as the general path evaluates the item once per group.
+      const base = replaceAggregates(e.base, aggs);
+      const index = replaceAggregates(e.index, aggs);
+
+      return base === undefined || index === undefined ? undefined : { ...e, base, index };
+    }
     case 'neg': {
       const expr = replaceAggregates(e.expr, aggs);
 

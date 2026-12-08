@@ -134151,6 +134151,31 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3657: SHIPPED (~2.5x, MEMORY 6.4M -> 500k objects, TS GQL; census cA17 AS WRITTEN, the OPEN item 3546 left) — a SUBSCRIPT over an aggregate (`collect(b.n)[0]`) is inside `splitAggregateExpressions`' whitelist (`replaceAggregates`, new `index` case). `MATCH (a:Q)-[:E]->(b) RETURN a.n AS n, collect(b.n)[0] AS f ORDER BY n DESC LIMIT 5` now splits into a grouped `WITH` of the bare `collect` and a `RETURN` of the subscript. Item 3546's start-keyed collect rung answers the `WITH` through item 2977's prefix, and the page runs on the output column (item 3250's rule). Item 3546 wrote "a post-aggregate projection over the rung's rows would take it". The split already WAS that projection, and only the subscript's AST kind was missing. Both the base and the index pass the same whitelist, so an index reading a variable (`collect(b.n)[a.k]`) still declines, and a list-literal base (`[0][0]`) declines.
+
+| Row                                                                  | PRE                                 | POST                   |
+| -------------------------------------------------------------------- | ----------------------------------- | ---------------------- |
+| cA17 `RETURN a.n AS n, collect(b.n)[0] AS f ORDER BY n DESC LIMIT 5` | 301.9 / 303.5 ms, 6,383,861 objects | 120.5 / 117.1, 500,443 |
+
+The same rows. The remaining 500k are the rung's per-start lists, which the bare `collect` (item 3546: 60 ms / 350k) also builds, plus the WITH's group bindings.
+
+`aggregate-expression-split.test.ts`' oracle (`+ [0][0]`) was checked and still declines (a list-literal base is outside the whitelist), so its tests keep comparing against the general path.
+
+### TEETH (`aggregate-index-split.test.ts`, 14 tests)
+
+Six RETURNs over two heads (`(a:Q)-[:E]->`, `(a:P)<-[:F]-`): `[0]` under a DESC page, `[-1]` under an ASC page, `[1]` beside `count(*)`, an unpaged grouped `[0]`, a `$param` index, and a computed index (`[size(collect(…)) - 1]`). Each is compared POSITIONALLY against a `WITH a, b, abs(1) AS one` oracle, with the split pinned on the pass itself. Also covered: non-vacuity (a subscript landing on a value, and past the end on null), and declines for a variable index and a list-literal base.
+
+| Mutant (full gql suite)                                       | Failures |
+| ------------------------------------------------------------- | -------- |
+| the subscript always declines                                 | 12       |
+| the base left un-replaced (the aggregate stays in the RETURN) | 10       |
+| the index operand unchecked (a variable index admitted)       | 3        |
+
+MEASURED: cA17 / cA10 / ctl hop count, each row in its own process, two rounds alternated, load ~1.8-2.3. The arm was asserted with `grep -c` on `case 'index'` (0 / 1). Controls: cA10 73.1 / 61.4 -> 60.5 / 62.1 (noise); ctl hop count 10.8 / 10.4 -> 10.4 / 10.5.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11712 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3656: SHIPPED (~5-7x, MEMORY 200k -> ~400 objects, TS GQL; census cA14, item 3535's open "OPTIONAL page DESC" row) — an OPTIONAL-hop page whose every sort key is a START property (`MATCH (a:Q) OPTIONAL MATCH (a)-[:F]->(b) RETURN a.n AS n, b.n AS m ORDER BY n DESC LIMIT 5`) ranks the starts first and expands only the winners (`optionalStartPage`, new module `optional-start-page.ts`, asked from `detectOptionalOrderedProjection` once the base detector's gate held). Item 1849's rung built all 183,336 rows, sorted them, and kept five.
 
 WHY RANKING STARTS IS ENOUGH: every start yields at least one row (an unmatched OPTIONAL emits its null-filled row), one start's rows are contiguous in the walk, and they share the start's key. So under the stable column sort, the first `SKIP + LIMIT` rows come from the first `SKIP + LIMIT` starts ranked by (key, scan order). They are expanded in rank order and handed to the same `sortRowsByColumns`, so the rows, their order and the tie break are the full walk's. `outputColumnSorts` already refuses a window over a faulting item (item 610), so not projecting losers is unobservable. Declined to the full walk: a filtered or inline-constrained anchor, a hidden sort column, a parameterised page, a page over 64, and a key that reads anything but the start.
@@ -134582,7 +134607,7 @@ MEASURED in the B family process, two rounds alternated, load ~2.5-3.1. The arm 
 THE GQL SWEEP, for the next items, by time (ms) and objects:
 
 - R11 398 (linearity REFUTED, item 3423);
-- cA17 / L3 ~300, a `collect(…)[0]` answer depending on collect order (item 2404: not a target);
+- ~~cA17~~ (TAKEN item 3657) / L3 ~300, a `collect(…)[0]` answer depending on collect order (item 2404: not a target);
 - I10 338 / 4M (a string-concat key page; item 3307 gained nothing);
 - bW20 317;
 - bZ6 290;
@@ -138538,7 +138563,7 @@ read.
     POST   60.5 /   350,378      157.0 /    150,958     158.0 / 4,450,532      47.1 / 200,470
 ```
 
-OPEN: census cA17 AS WRITTEN, `collect(b.n)[0] AS f ORDER BY n DESC LIMIT 5` (`PAGE`), is not taken. The item is an
+~~OPEN: census cA17 AS WRITTEN, `collect(b.n)[0] AS f ORDER BY n DESC LIMIT 5` (`PAGE`), is not taken.~~ TAKEN at item 3657 (302 -> 119 ms, 6.4M -> 500k objects). The item is an
 EXPRESSION over the aggregate, which `itemsOf` declines. A post-aggregate projection over the rung's rows would take it.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11022 / 0; gremlin 10890 / 0; `bun run fuzz` 57 / 0
@@ -139028,7 +139053,7 @@ it returns, so skipping a loser's projection is unobservable. The gate stays as 
 | Row                                                   | ms       | objects                                    |                                         |
 | ----------------------------------------------------- | -------- | ------------------------------------------ | --------------------------------------- |
 | cA13 var-length page DESC                             | 1,955    | 17M                                        | TAKEN here                              |
-| cA17 `a.n, collect(b.n)[0] ORDER BY n DESC LIMIT 5`   | 322      | 6.5M                                       | OPEN                                    |
+| cA17 `a.n, collect(b.n)[0] ORDER BY n DESC LIMIT 5`   | 322      | 6.5M                                       | ~~OPEN~~ TAKEN item 3657                |
 | cA4 `()-[e:E]->() RETURN e.w ORDER BY w DESC LIMIT 5` | 174      | 2.4M                                       | ~~OPEN~~ TAKEN item 3538                |
 | cA16 `n.k, min(n.n) ORDER BY m DESC LIMIT 5`          | 77       | 3.0M                                       | ~~OPEN~~ TAKEN item 3540                |
 | cA10 `a.n, max(b.n) ORDER BY m DESC LIMIT 5`          | 73       | 550k                                       | ~~OPEN~~ TAKEN item 3545 (550k -> 200k) |
