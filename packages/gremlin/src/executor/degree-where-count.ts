@@ -725,28 +725,25 @@ const degreeWhereReduce = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const dense = denseWeights(graph, head.label, hops, undefined, startTest);
   const vtx: Vertex[] = [];
   const kept: number[] = [];
-  const pairs =
-    dense === undefined ? walkWeights(graph, head.label, hops, startTest) : denseEntries(dense);
 
-  for (const [v, w] of pairs) {
-    if (test(v) === true) {
-      vtx.push(v);
-      kept.push(w);
+  // Item 3621: the dense arrays by index, as in `hopFilterWalk` below; the sparse walk keeps its pairs.
+  if (dense === undefined) {
+    for (const [v, w] of walkWeights(graph, head.label, hops, startTest)) {
+      if (test(v) === true) {
+        vtx.push(v);
+        kept.push(w);
+      }
+    }
+  } else {
+    for (let slot = 0; slot < dense.vtx.length; slot += 1) {
+      if (dense.ways[slot] !== 0 && test(dense.vtx[slot]) === true) {
+        vtx.push(dense.vtx[slot]);
+        kept.push(dense.ways[slot]);
+      }
     }
   }
 
   return fold(vtx, Float64Array.from(kept), read.keys[0], last.kind as Reducer);
-};
-
-const denseEntries = function* (dense: {
-  vtx: readonly Vertex[];
-  ways: Float64Array;
-}): Iterable<readonly [Vertex, number]> {
-  for (let slot = 0; slot < dense.vtx.length; slot += 1) {
-    if (dense.ways[slot] !== 0) {
-      yield [dense.vtx[slot], dense.ways[slot]];
-    }
-  }
 };
 
 /**
@@ -791,29 +788,39 @@ const hopFilterWalk = (plan: Plan, graph: Graph): unknown[] | undefined => {
       ? (v: Vertex): boolean => tests[0](v) === want
       : (v: Vertex): boolean => allEqual(tests, v, want);
   const dense = denseWeights(graph, head.label, hops, undefined, startTest);
-  const pairs =
-    dense === undefined ? walkWeights(graph, head.label, hops, startTest) : denseEntries(dense);
-
-  if (!reduce) {
-    let total = 0;
-
-    for (const [v, w] of pairs) {
-      if (keep(v)) {
-        total += w;
-      }
-    }
-
-    return [total];
-  }
-
   const vtx: Vertex[] = [];
   const kept: number[] = [];
+  let total = 0;
+  // Item 3621: the DENSE arrays are read by index, not through `denseEntries`' `[vertex, ways]` pair per reached slot
+  // (census U12 `out().not(out()).count()`: 200,000 arrays a run; items 3572 / 3588's fix in a sibling). The sparse
+  // walk keeps its pairs.
+  const take = (v: Vertex, w: number): void => {
+    if (!keep(v)) {
+      return;
+    }
 
-  for (const [v, w] of pairs) {
-    if (keep(v)) {
+    if (reduce) {
       vtx.push(v);
       kept.push(w);
+    } else {
+      total += w;
     }
+  };
+
+  if (dense === undefined) {
+    for (const [v, w] of walkWeights(graph, head.label, hops, startTest)) {
+      take(v, w);
+    }
+  } else {
+    for (let slot = 0; slot < dense.vtx.length; slot += 1) {
+      if (dense.ways[slot] !== 0) {
+        take(dense.vtx[slot], dense.ways[slot]);
+      }
+    }
+  }
+
+  if (!reduce) {
+    return [total];
   }
 
   return fold(

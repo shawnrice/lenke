@@ -134151,6 +134151,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3621: SHIPPED (~1.2x, MEMORY 401k -> ~1.1k objects in the mixed process; TS Gremlin; census U12 / U13, from item 3616's sweep) — `hopFilterWalk` and `degreeWhereReduce` (`degree-where-count.ts`) read the dense walk through `denseEntries`, a generator yielding a `[vertex, ways]` pair per reached slot. That is items 3572 / 3588's pattern, a third time. Both now index `dense.vtx` / `dense.ways` directly; the sparse walk keeps its pairs, and `denseEntries` is gone. In the U family process, two rounds:
+
+| Row                                          | PRE                             | POST               |
+| -------------------------------------------- | ------------------------------- | ------------------ |
+| U12 `V().out(E).not(out(E)).count()`         | 32.8 / 34.1 ms, 401,062 objects | 26.5 / 26.9, 1,060 |
+| U13 `V().out(E).and(out(E), has(k)).count()` | 35.2 / 36.2, 401,110            | 30.9 / 31.2, 1,109 |
+
+Isolated, U12 read 201,072 -> 1,071. U18 `out().as(a).out().where(neq(a)).count()` (200k) takes another route and is
+unchanged. The same counts.
+
+### TEETH (`hop-filter-dense-slots.test.ts`, 8 tests)
+
+The fixture's LAST-inserted vertex (the last dense slot) is reachable, passes every filter, and holds the extreme
+values. Eight shapes are checked against an `identity()`-before-the-filter oracle:
+
+- `where(out())` with `max` / `min` / `sum`;
+- `not(has)` with `max` / `count`;
+- `and(out(), has)` with `max`;
+- `where(out().count().is(gte(1)))` with `max` / `min` (the shape `degreeWhereReduce` takes).
+
+A trace in a scratch copy showed which shapes reach each dense branch. The first draft's count case excluded the last
+vertex through its own filter (`k = 2`), and no case reached `degreeWhereReduce` at all, so both last-slot mutants
+SURVIVED. Fixed.
+
+| Mutant (gremlin suite + the new file)   | Failures               |
+| --------------------------------------- | ---------------------- |
+| the filter walk ignores `keep`          | 330                    |
+| `degreeWhereReduce` skips the last slot | 2                      |
+| `hopFilterWalk` skips the last slot     | 1                      |
+| zero-weight slots taken (both loops)    | 0: SURVIVE, documented |
+
+The zero-weight survivors are EQUIVALENT: a zero weight adds nothing to a count, and `folder.add` returns at
+`w === 0` before reading a value, so no reducer sees it.
+
+MEASURED in the U family process, two rounds alternated, load ~1.8-2.5. The arm was asserted in Python on
+`denseEntries(dense)` (2 / 0). The control U10 was flat: 22.8 / 23.2 -> 22.9 / 24.5.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11139 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3620: SHIPPED (~1.15x, MEMORY 503k -> ~620 objects, TS Gremlin; census AZ4, from item 3616's sweep) — item 3603's gated value scan (`gated-node-values.ts`) admits a `where(<hop>.count().is(pred))` gate: item 2989's degree test (`vertexDegreeTestOf`), which the generic `where` step already applies per traverser (`whereSubPlanStep`: a vertex is kept exactly when the test is `true`). `vertexGateOf` cannot build that test because it needs the graph, so the scan builds it (`degreeGateOf`). Census AZ4 `V().where(out().count().is(gt(5))).values(n).sum()` ran the traverser pipeline. In the AZ family process: 26.5 / 26.8 ms -> 22.2 / 22.9 (505,195 objects -> 618). The same sums
 
 ### A CONTROL MOVED IN THE FAMILY, AND DID NOT ALONE
