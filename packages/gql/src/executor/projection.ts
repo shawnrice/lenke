@@ -872,9 +872,19 @@ export const applyProjection = (
         }
       };
       let n = 0;
+      // Item 3664: ONE env for the whole scan, its binding re-pointed per input. The key is read synchronously and kept
+      // as a value, so nothing retains the env; a literal per binding cost one object per input row (census L11:
+      // ~164k of them for a five-row page).
+      const keyEnv: { binding: Binding; params: Params; graph: Graph } = {
+        binding: new Map(),
+        params,
+        graph,
+      };
 
       for (const b of bindings) {
-        const k = fn({ binding: b, params, graph });
+        keyEnv.binding = b;
+
+        const k = fn(keyEnv);
         const i = n;
         n += 1;
 

@@ -2285,6 +2285,12 @@ const withPrefixBindings = (
 
   const { where } = w;
   const bindings: Binding[] = [];
+  // Item 3664: one env for the `WITH … WHERE`, its binding re-pointed per row (the predicate is read synchronously).
+  const whereEnv: { binding: Binding; params: Params; graph: Graph } = {
+    binding: new Map(),
+    params,
+    graph,
+  };
 
   // Item 3648: each row's Map filled by `for…in` over its OWN keys, in the order `Object.entries` lists them, instead of
   // `new Map(Object.entries(row))`: an entries array and a `[key, value]` pair per column per row (census L11's
@@ -2299,7 +2305,9 @@ const withPrefixBindings = (
       }
     }
 
-    if (where === undefined || asTruth(where({ binding: b, params, graph })) === true) {
+    whereEnv.binding = b;
+
+    if (where === undefined || asTruth(where(whereEnv)) === true) {
       bindings.push(b);
     }
   }

@@ -134151,6 +134151,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3664: SHIPPED (MEMORY 783k -> 492k objects on census L11, time flat, TS GQL; the general path's single-key top-k) — two per-binding env literals become one env per scan with its binding re-pointed:
+
+- the general path's single-key top-k (`applyProjection`, `projection.ts`: `fn({ binding: b, params, graph })` per input binding);
+- the rung-answered `WITH … WHERE` prefix (`withPrefixBindings`, `clauses.ts`, item 3648's loop).
+
+Each key and predicate is read synchronously and kept as a VALUE, so nothing retains the env. L11 `MATCH (a:Q)-[:E]->(b) WITH b, count(*) AS d WHERE d > 1 RETURN b.n AS n ORDER BY n DESC LIMIT 5` paid one of each per prefix row (~164k groups) for a five-row page. What remains is the prefix rung's row per group and `withPrefixBindings`' `Map` per row.
+
+| Row                                                      | PRE                             | POST                 |
+| -------------------------------------------------------- | ------------------------------- | -------------------- |
+| L11 (in the sweep)                                       | 65.1 / 64.9 ms, 783,384 objects | 70.0 / 72.1, 492,248 |
+| L11 (isolated, four runs per arm, all four combinations) | 74.9 72.5 65.8 65.5             | 63.1 64.8 72.1 64.0  |
+
+THE SWEEP'S +8% WAS NOISE, AND THE ISOLATED RUN SAYS SO. Each change alone (`projection` only: 64.3 83.9 65.5 70.7; `clauses` only: 63.3 66.5 66.0 64.3) sits in the same band as neither (min 65.5) and both (min 63.1). Shipped for memory, time flat. The controls also showed the band: cEg1 read 67.9 / 64.0 PRE against 65.4 / 89.2 POST, on code that does not take the single-key heap.
+
+PRICED AND REVERTED IN THE SAME SESSION: taking `matchPattern`'s two seed loops off the `seedVertices` generator (onto item 3663's `seedSource`) measured NO change on cEg1-3 (1.80M / 2.00M / 1.60M objects before and after). The per-seed generator result left after item 3663 is not the term.
+
+### TEETH (`topk-shared-env.test.ts`, 22 tests)
+
+Five sort keys, ASC and DESC: a property, `COUNT { … }`, `VALUE { MATCH … RETURN count(z) }`, a `CASE`, and a two-property sum. Each runs as a ONE-key page (the single-key heap this item changed) and as a two-key page (the generic heap), each checked POSITIONALLY against the same query with no LIMIT (the full sort), sliced in the test. Also covered: a SKIP page, a tied single key keeping arrival order, and the `WITH … WHERE` prefix with a plain and a subquery predicate against a computed-item oracle.
+
+| Mutant (full gql suite)                    | Failures |
+| ------------------------------------------ | -------- |
+| the top-k env never re-pointed             | 98       |
+| the WITH-prefix WHERE env never re-pointed | 42       |
+
+A Cypher list comprehension (`[x IN … | …]`) was drafted as a key and REJECTED by the parser: it is not ISO GQL syntax. It was replaced by a `VALUE { … }` subquery.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3663: SHIPPED (MEMORY 67k -> ~395 objects on G4 / bU10, and 2.45M -> 1.80M on the GENERAL path's cEg1, ~1.05-1.15x, TS GQL) — `seedVertices`' choice (the cheapest index seek if `seekIsWorthIt`, else the label bucket) is now `seedSource` (`matching.ts`), a plain function returning the COLLECTION: the seek's built set, or `candidateVertexSource`'s bucket. `seedsPassing` (items 3661/3662) loops over that directly. `seedVertices` stays a generator for its other callers, and simply `yield*`s from `seedSource`. The choice lives in one place, and the general path loses `candidateVertices`' extra generator frame.
 
 The 67k objects items 3661 and 3662 left on census G4 / bU10 were one `{ value, done }` per `Q` seed, from `seedVertices` and `candidateVertices`' nested `yield*` frames. They were not `satisfies`' env: skipping `satisfies` for an empty predicate (`hasPredicate`, which tests exactly the twelve fields `satisfies` reads) was tried first, measured NO change (67,069 -> 67,069), and was reverted.
