@@ -74,8 +74,10 @@ export const localRangeCount = (plan: Plan, graph: Graph): unknown[] | undefined
   const width = end < 0 ? Infinity : end - start;
   let total = 0;
 
+  // Item 3674 (item 3673's finding): the id map's own iterator, not the `graph.vertices` view, whose `for…of` goes
+  // through the generic protocol and, with a calling body, built an iterator result per start (~200k a run).
   for (const v of head.label === undefined
-    ? graph.vertices
+    ? graph.verticesById.values()
     : (graph.verticesByLabel.get(head.label) ?? [])) {
     total += Math.min(Math.max(degree(v)! - start, 0), width);
   }

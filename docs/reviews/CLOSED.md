@@ -134151,6 +134151,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3674: SHIPPED, MEMORY (~200k objects per unlabelled run removed where it materialized; ~1.6x on `local-first-reduce`; TS Gremlin; item 3673's open list, priced) — the same `graph.vertices` VIEW as item 3673, in two more start loops: `local-first-reduce.ts` (item 3221's `V()[.hasLabel(L)].local(out|in(T).limit(1)).values(k).<reducer>()`) and `local-range-count.ts` (`V()[.hasLabel(L)].local(<one hop>.range(a, b)).count()`). Both now iterate `graph.verticesById.values()`, the iterator the view hands out, so the start order is unchanged.
+
+PRICED FIRST, each sibling unlabelled against its own `hasLabel(Q)` twin (warm, one process):
+
+| Shape (module)                                                                    | Unlabelled                            | `hasLabel(Q)`      | Verdict                             |
+| --------------------------------------------------------------------------------- | ------------------------------------- | ------------------ | ----------------------------------- |
+| `outE(E).groupCount().by(T.label)` (`edge-label-group-count`)                     | 25.1 ms, 0                            | 14.3, 0            | clean                               |
+| `local(out(E).limit(1)).values(n).sum()` (`local-first-reduce`)                   | 0-200k `Object` + 200k `Set Iterator` | 67k `Set Iterator` | the view: TAKEN here                |
+| `out(E).as(a).out(E).where(neq(a)).count()` (`tag-neq-count`)                     | 0                                     | 0                  | clean                               |
+| `local(out(E).range(1, 3)).count()` (`local-range-count`)                         | 0-200k `Object`, 15.8 ms              | 0, 8.3             | the view: TAKEN here                |
+| `where(out(E).count().is(gt(3))).count()` (`degree-where-count`), and after a hop | 0                                     | 0                  | clean                               |
+| `out(E).choose(hasLabel(Q), out(E), in(E)).count()` (`choose-arm-count`)          | 0                                     | 0                  | clean                               |
+| `out(E).out(E).groupCount()` (`element-group-count`)                              | 400k / 200k                           | 363k / 182k        | output-sized: the keys ARE vertices |
+
+A/B (dist rebuilt per arm, one process per arm and round, two rounds alternated):
+
+| Row                                                | PRE                                                    | POST                                             |
+| -------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------ |
+| `V().local(out(E).limit(1)).values(n).sum()`       | 40.1 / 37.6 ms, 200,201 `Object` + 200k `Set Iterator` | 24.1 / 24.7, 0 `Object`; `Set Iterator` 200k / 0 |
+| `V().local(out(E).range(1, 3)).count()`            | 16.0 / 12.8, 200,206 / 0                               | 12.4 / 12.8, 0 / 0                               |
+| `hasLabel(Q)` twins and `tag-neq-count` (controls) | flat                                                   | flat                                             |
+
+The view's materialization is process-state dependent, as [[for-of-iterator-result-materializes]] records: `local-range-count`'s PRE showed it in round 1 and not in round 2. So the claim is the removal, not a fixed per-run saving.
+
+STILL OPEN: `local-first-reduce`'s `Set Iterator` per start, which also shows under `hasLabel(Q)` (67k). It comes from `for (const e of bucket) { …; break; }` over each start's adjacency `Set`, where breaking out of a `for…of` keeps the iterator. It is a separate lever.
+
+TEETH: the existing gremlin suite.
+
+| Mutant (full gremlin suite)                           | Failures |
+| ----------------------------------------------------- | -------- |
+| `local-first-reduce`'s unlabelled walk visits nothing | 16       |
+| `local-range-count`'s unlabelled walk visits nothing  | 33       |
+
+MEASURED: load ~1.3-2.9. The arm was asserted with `grep -c` on `graph.verticesById.values()` across both files (0 / 2).
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11849 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3673: SHIPPED (~1.4x, MEMORY 200,797 -> 785 objects, TS Gremlin; `V().group().by(k).by(out().count())`, a census row that cost 245x its own `hasLabel(Q)` twin in objects) — `eachMember` (`group-edge-values.ts`, items 3477 / 3489, the start walk behind `groupEdgeValues` and `groupChainCount`) iterated `label === undefined ? graph.vertices : graph.verticesByLabel.get(label)`. `graph.vertices` is a VIEW: a plain object whose `[Symbol.iterator]` returns the id map's iterator. JSC drives a `for…of` over it through the generic protocol, and with a calling body (`walk(v, 0)`) each step built an iterator result. That is one object per start, 200k a run, while the labelled twin iterates a `Set` directly and allocated 816. The loop now iterates `graph.verticesById.values()`, the SAME iterator the view hands out, so the start order is unchanged. Items 3614, 3615 and 3642 fixed this class site by site with `forEach`; this is the same finding with the iterator kept, because `walk`'s early exit (`return false`) needs `break`, not a visitor.
 
 | Row (census fixture, one process per row, arm and round; dist rebuilt per arm)      | PRE                             | POST                         |
@@ -134171,7 +134208,7 @@ MEASURED: the A/B above, two rounds alternated, load ~1.9-3.3. The arm was asser
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11787 / 0; gremlin 11849 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
 
-### OPEN, PRICED BY THIS ITEM: the `graph.vertices` / `graph.edges` view in other start loops
+### OPEN, PRICED BY THIS ITEM: the `graph.vertices` / `graph.edges` view in other start loops (item 3674 priced seven of the list below: two TAKEN, `local-first-reduce` and `local-range-count`; four clean; one output-sized)
 
 A sweep found about 75 `for…of graph.vertices` / `graph.edges` loops across `gremlin/src/executor` and `gql/src/executor`. Each is the same mechanism only WHERE THE BODY CALLS SOMETHING, and per [[for-of-iterator-result-materializes]] often only in a mixed process. So each needs its own isolated row, not a blind sweep. The `label === undefined ? graph.vertices : …` ternary has the same shape as this item in:
 

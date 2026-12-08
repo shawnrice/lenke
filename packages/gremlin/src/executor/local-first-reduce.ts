@@ -54,8 +54,12 @@ export const localFirstReduce = (plan: Plan, graph: Graph): unknown[] | undefine
 
   const [type] = hop.labels;
   const forward = hop.kind === 'out';
+  // Item 3674 (item 3673's finding): the id map's own iterator, not the `graph.vertices` view, whose `for…of` goes
+  // through the generic protocol and, with a calling body, built an iterator result per start (~200k a run).
   const starts =
-    head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
+    head.label === undefined
+      ? graph.verticesById.values()
+      : (graph.verticesByLabel.get(head.label) ?? []);
   const firsts: Vertex[] = [];
 
   for (const v of starts) {
