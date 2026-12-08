@@ -130,6 +130,7 @@ import { normalizeOrderByKeyThenValues } from './order-by-key-values.js';
 import { normalizeOrderBySelectKey } from './order-by-select-key.js';
 import { normalizePathByKeyCount } from './path-by-key-count.js';
 import { pathHopValues } from './path-hop-values.js';
+import { pickedCoalesceReduce } from './picked-coalesce-reduce.js';
 import { normalizeProjectSelectValues } from './project-select-values.js';
 import {
   fusableProjectedGroupCount,
@@ -4565,7 +4566,11 @@ const fusedHopChainGroupCount = (
 
   // Item 3016: `<vertex hops>.where(<hop>.count().is(pred)).count()` from walk weights and a degree test.
   // Item 3626: and `local(<hop>.values(k).<reducer>()).max|min()` over the starts, folded without traversers.
-  const degreeFiltered = degreeWhereCount(plan, graph) ?? localValueExtremum(plan, graph, ctx);
+  const degreeFiltered =
+    degreeWhereCount(plan, graph) ??
+    localValueExtremum(plan, graph, ctx) ??
+    // Item 3627: `coalesce(<one-step options>).sum|mean|min|max()` over the starts, picked and folded directly.
+    pickedCoalesceReduce(plan, graph);
 
   if (degreeFiltered !== undefined) {
     return degreeFiltered;

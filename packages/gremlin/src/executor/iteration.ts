@@ -87,9 +87,9 @@ const coalesceFirstHop = (
  * loop's eager sub-plan per option (a generator chain, a one-element source array and a spread per traverser) is pure
  * overhead. `V().coalesce(values(k), constant(-1)).groupCount()` allocated 2.7M objects at 200,000 vertices.
  */
-type PickOption = { key: string; value?: undefined } | { key?: undefined; value: unknown };
+export type PickOption = { key: string; value?: undefined } | { key?: undefined; value: unknown };
 
-const pickOptionsOf = (plans: readonly Plan[]): readonly PickOption[] | undefined => {
+export const pickOptionsOf = (plans: readonly Plan[]): readonly PickOption[] | undefined => {
   const options: PickOption[] = [];
 
   for (const plan of plans) {

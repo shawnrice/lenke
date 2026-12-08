@@ -134151,6 +134151,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3627: SHIPPED (~3.6x, MEMORY 720k -> ~850 objects, TS Gremlin; census BFy1, whose item 3595 left three objects per start) — `V()[.hasLabel(L)][<start gates>].coalesce(<one-step options>).sum|mean|min|max()` is a new rung (`picked-coalesce-reduce.ts`, chained after item 3626's in `index.ts`). It applies item 3595's per-traverser pick per START: the first option whose key is present (`k in props`, a stored `undefined` included, as the pipeline reads it), else the first constant. Each picked value steps the terminal through `stepGroupReducer`, whose rules are `aggregateNumber` / `aggregateComparable`'s: a null is skipped, `sum` / `mean` use `asNumber` (a non-number raises at the same value), `min` / `max` keep the first on a tie, and no value answers null. Starts come in the pipeline's order, the label index for a `hasLabel` start, so a float sum keeps its bits. `pickOptionsOf` / `PickOption` are exported from `iteration.ts` and are otherwise unchanged. In the BF family process, two rounds:
+
+| Row                                                | PRE                           | POST           |
+| -------------------------------------------------- | ----------------------------- | -------------- |
+| BFy1 `V().coalesce(values(k), constant(-1)).sum()` | 14.5 / 14.0 ms, ~721k objects | 3.7 / 4.0, 850 |
+
+The same sum. `groupCount` (BF5) is NOT taken: it needs groupCount's own key rules (`groupKey`, first-seen bucket order),
+and its row stays the target for that.
+
+### TEETH (`picked-coalesce-reduce.test.ts`, 98 tests)
+
+The cases cover two fixtures (with and without a string value, which makes `sum` / `mean` raise and must match the
+error) × three starts (`V()`, `hasLabel(Q)` with a late label join, a `has(g, 1)` gate) × four option lists ×
+four reducers. Each is checked against an `identity()`-before-`coalesce` oracle with `Object.is` per element (float
+bits, -0) and the route counter. Also covered: a targeted -0 / 0 tie across `hasLabel` starts, and an empty start set.
+
+| Mutant (gremlin suite)                             | Failures                                                              |
+| -------------------------------------------------- | --------------------------------------------------------------------- |
+| the label ignored                                  | 21                                                                    |
+| no return after a constant                         | 18                                                                    |
+| presence tested by `!== undefined` instead of `in` | 12                                                                    |
+| the gate ignored                                   | 11                                                                    |
+| id order for a label start                         | 0, then 1 once the tie test was added (item 3626's lesson, re-earned) |
+
+MEASURED in the BF family process, two rounds alternated, load ~2.2-3.4. The arm was asserted in Python on
+`pickedCoalesceReduce(plan, graph)` (0 / 1). Controls: BF4 10.3 / 12.2 -> 11.1 / 10.1. BF5's object count is bimodal in
+both arms (401k-601k), and its time is flat: 16.3 / 15.5 -> 16.0 / 15.7.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11381 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3626: SHIPPED (MEMORY ~4.5-4.8x, ~1.2x time, TS Gremlin; census M2 / AV11, whose TIME item 3217 priced at the property-read floor) — `V()[.hasLabel(L)][<start gates>].local(<hop>.values(k).<reducer>()).max|min()` is a new rung (`local-value-extremum.ts`, chained after `degreeWhereCount` in `index.ts`). `localStep` already reduced each start's neighbourhood off its adjacency (items 3021 / 3075 / 3172), but it wrapped every result in a traverser for the outer `aggregateComparable`. The rung folds each start's reduction into the outer `min` / `max` through `stepGroupReducer`, whose `min` / `max` rules are `aggregateComparable`'s: a null is skipped (an empty neighbourhood reduces to null), the first value wins a `compareTotal` tie, and an all-null stream answers null. In the M family process, two rounds:
 
 | Row                                                    | PRE                               | POST                 |
