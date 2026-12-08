@@ -66,6 +66,16 @@ const hopGateOf = (plan: Plan): ((v: Vertex) => boolean) | undefined => {
   // Census AW13's `where(out().has(k, 3))` start gate cost ~1.4 us a start through the general form below.
   if (labels.length === 1) {
     const [label] = labels;
+
+    // Item 3603: a BARE one-type hop (no gates) yields exactly when the bucket holds an edge, so its size is the whole
+    // test: the scan below opened a `Set` iterator per vertex to find the first edge. `and(out(), in()).values(n).sum()`
+    // read ~78 ms on the gated scan against `where(out())`'s 24 on `hasAdjacency`.
+    if (tests.length === 0) {
+      return (v) =>
+        (kind !== 'in' && (v.adjFrom?.get(label)?.size ?? 0) > 0) ||
+        (kind !== 'out' && (v.adjTo?.get(label)?.size ?? 0) > 0);
+    }
+
     const [only] = tests;
     const ok = tests.length === 1 ? only : passes;
     const scan = (

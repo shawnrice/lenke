@@ -87,6 +87,7 @@ import {
   walkWeights,
 } from './element-group-count.js';
 import { normalizeFlatMapInline } from './flat-map-inline.js';
+import { gatedNodeValues, gatedValuesResidual } from './gated-node-values.js';
 import { gatedWalkCount } from './gated-walk-count.js';
 import { groupEdgeValues } from './group-edge-values.js';
 import { hopChainValuesShortcut } from './hop-chain-values.js';
@@ -4956,7 +4957,10 @@ const scanValuesShortcut = (
        */
       valuesIsShortcut(effective, graph) ??
       // `V().values(k).tail(n)` (item 2082) — the fused scan with a ring buffer.
-      valuesTailShortcut(effective, graph));
+      valuesTailShortcut(effective, graph) ??
+      // Item 3603: a gate chain with an existence filter before `values(k)`. LAST: every sibling above needs `values`
+      // right after the source, a lone `where(<one hop>)`, or a trailing step, so it cannot take their plans.
+      gatedNodeValues(effective, graph));
 
 /**
  * The fused VALUES walks, consulted in `??` order.
@@ -5107,7 +5111,10 @@ const scanResidualWalk = (
     scanWhereValuesResidual(effective, graph) ??
     // THIRD, and reachable only because the `values -> hasKey` count rewrite runs BEFORE this
     // (item 2061). It is gated to a `count` residual alone, so it cannot shadow either sibling.
-    scanWhereHasKeyCountResidual(effective, graph);
+    scanWhereHasKeyCountResidual(effective, graph) ??
+    // Item 3603: a gate chain with an existence filter before `values(k)`, then a residual. LAST: each sibling above
+    // needs `values` right after the source, a lone `where(<one hop>)`, or a `count` residual of its own rewrite.
+    gatedValuesResidual(effective, graph);
 
   return scanned === undefined ? undefined : fusedProjectedResidual(scanned, effective, ctx, graph);
 };

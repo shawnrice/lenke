@@ -134151,6 +134151,60 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3603: SHIPPED (~1.45x and MEMORY 486k -> 670 objects on the target; TS Gremlin; census BHx2) — `V().<vertex gates>.values(k)`, where the gates include an existence filter (`where` / `and` / `not`), is ONE gated scan (`gatedNodeValues`, a new file `gated-node-values.ts`). Rows go through the values chain (last), and a residual (`sum`, `max`, `fold`, …) goes through `gatedValuesResidual`, last in the scan-residual chain, into `fusedProjectedResidual`. Before, only a lone `where(<one hop>)` had a scan (item 2025), so two gates or an `and` ran the traverser pipeline. Also, the bare one-type hop gate (`hopGateOf`, no gates) now tests the bucket SIZE instead of opening a `Set` iterator per vertex.
+
+REFUSED:
+
+- a `hasLabel` gate (the label seed wins; `nodeValuesShortcut`'s note);
+- an index-seekable `has` (item 1603's rule);
+- a chain with no existence filter (plain `has` chains have their own rungs).
+
+In the BH family process:
+
+| Row                                                           | PRE                          | POST            |
+| ------------------------------------------------------------- | ---------------------------- | --------------- |
+| BHx2 `V().and(out(E), in(E)).values(n).sum()`                 | 97.7-100.0 ms (486k objects) | 66.2-68.8 (670) |
+| BHy1 `where(out()).where(in()).values(n).sum()`               | 79.3-80.8 (401k)             | 74.8-76.1 (657) |
+| BH5 `and(out(), in()).out().count()` (the bare-hop size test) | 79.8-87.2                    | 72.2-75.8       |
+
+THE FLOOR: `where(out())` alone sums in ~25 ms and `where(in())` alone in ~41, and the pair reads ~67-70. That is their
+sum, so what remains is per-vertex adjacency reads, the in-side's mostly. A dense-slot route is a different lever.
+OPEN.
+
+### TEETH (`gated-node-values.test.ts`, 29 tests)
+
+Seven gate chains times four tails (rows IN ORDER, `sum`, `max`, `fold`) are compared against an
+`identity()`-after-`V()` oracle, each with the route (`gatedNodeValuesForTest`), plus a not-vacuous test. Two chains
+decline (`hasLabel`, and no existence filter). The fixture has a stored null, a stored `undefined` (emitted by
+`values(n)`), and edges REMOVED after insertion (emptied buckets).
+
+NO `count` TAIL, and why: `values(k).count()` is rewritten to a `hasKey` count first (item 2061) and answered by
+another rung. That rung's `present` test disagreed with the pipeline on this fixture's stored `undefined`: 8 against
+10 for `has(k, 1).values(n).count()`. That is item 2916's open owner question, met again, and the test must not pin
+it.
+
+| Mutant (full gremlin suite)       | Failures                                             |
+| --------------------------------- | ---------------------------------------------------- |
+| only the first gate               | 13                                                   |
+| key presence read by value        | 11 (SURVIVED until the stored `undefined` was added) |
+| `hasLabel` admitted               | 4                                                    |
+| the bare hop reads the wrong side | 70                                                   |
+| the bare hop `>= 0`               | 75                                                   |
+| the residual's `rest` dropped     | 0: SURVIVES, documented                              |
+
+The last survivor is answer-equivalent: `fusedProjectedResidual` finds no fusable reducer in an empty `rest`, returns
+`undefined`, and the generic path answers. It loses only speed.
+
+MEASURED in the BH family process, two rounds alternated, load ~3.0-3.6. The arm was asserted in Python on
+`gatedValuesResidual(effective`. The PRE arm REMOVED the new file. Controls:
+
+- BHc1: flat, 44.3 / 48.6 -> 41.6 / 40.8.
+- BHy2 `where(out()).values(n).sum()`, which cannot reach the new code: 21.3 / 19.8 -> 24.2 / 23.7, about +15%. This
+  is the `index.ts` edit-perturbation the hub records (items 1413 / 1440), recorded as a RISK and not explained away.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11103 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3602: SHIPPED (~5.3x, MEMORY 5.8M -> 906 objects, TS Gremlin; census BHc2) — `zeroHopWhereCount` declined a LONE `and` before `count()` on purpose: the per-traverser path measured 102-105 ms on a cold first run against that function's closure loop's 121-137. Since item 3601, `vertexGateOf` reads such an `and` (every branch a gate chain or a one-hop gate), so `loneAndGatedCount` now counts it as ONE prebuilt gate per vertex. There are no tables and no per-vertex closures, and the walk is a `forEach` visitor, because a calling `for…of` over a Map / Set view materializes per element in a mixed process. An `and` the gate cannot read keeps the old decline. In the BH family process:
 
 | Row                                       | PRE                                | POST            |
@@ -134210,7 +134264,7 @@ Every `vertexGateOf` consumer gains the form. A route counter, `andStartGateWalk
 
 - ~~BHc2 `and(out(), has(k,1)).count()` (zero hops): 130-144 ms, 5.8M objects, generic.~~ TAKEN item 3602 (25 ms). `zeroHopWhereCount`
   declines a lone `and` deliberately (`chain.length === 1 && chain[0].kind === 'and'`), and nothing else takes it.
-- BHx2 `and(out(), in()).values(n).sum()`: ~98 ms, 400-486k objects.
+- ~~BHx2 `and(out(), in()).values(n).sum()`: ~98 ms, 400-486k objects.~~ Item 3603: 67 ms, 670 objects.
 
 ### TEETH (`and-start-gate.test.ts`, 9 tests)
 
