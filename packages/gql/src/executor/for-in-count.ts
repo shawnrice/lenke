@@ -12,7 +12,9 @@
  * - A list LITERAL of number / string / boolean literals: no null (`{k: null}` is `IS NULL`, which IN is not) and no NaN.
  * - DISTINCT values. SameValueZero merges `0` and `-0`, as `=` does; a duplicate counts its rows twice under FOR and
  *   once under IN, so it declines.
- * - `x` read ONLY as that one inline property's value, with no ordinality.
+ * - `x` read ONLY as that one inline property's value, with no ordinality. Item 3593: or ONLY as one clause-`WHERE`
+ *   conjunct `a.k = x` / `x = a.k` (the whole `WHERE`, or one item of its top-level `AND`), the same equality the inline
+ *   `{k: x}` spells, so the two spellings cost the same (census cD18 100 ms against cDx1's 5).
  * - A non-optional single-pattern MATCH and a bare `count(*)` RETURN.
  */
 import type { Clause, Expr } from '../ast.js';
@@ -94,6 +96,102 @@ const otherPatternExprs = (p: Extract<Clause, { kind: 'match' }>['patterns'][num
   return out;
 };
 
+/** The property key when `e` is `a.k = x` or `x = a.k`, for the node variable `a` and the loop variable `x`. */
+const equalsLoopVar = (e: Expr, a: string, x: string): string | undefined => {
+  if (e.kind !== 'compare' || e.op !== '=') {
+    return undefined;
+  }
+
+  for (const [p, v] of [
+    [e.left, e.right],
+    [e.right, e.left],
+  ] as const) {
+    if (p.kind === 'prop' && p.variable === a && v.kind === 'var' && v.name === x) {
+      return p.key;
+    }
+  }
+
+  return undefined;
+};
+
+/**
+ * Item 3593: the clause-`WHERE` spelling. The conjunct `a.k = x` is split off the `WHERE` (the whole of it, or one item
+ * of its top-level `AND`); returns the key and the `WHERE` left without it.
+ */
+const whereEquality = (
+  where: Expr | undefined,
+  a: string,
+  x: string,
+): { key: string; rest: Expr | undefined } | undefined => {
+  if (where === undefined) {
+    return undefined;
+  }
+
+  const whole = equalsLoopVar(where, a, x);
+
+  if (whole !== undefined) {
+    return { key: whole, rest: undefined };
+  }
+
+  if (where.kind !== 'and') {
+    return undefined;
+  }
+
+  const at = where.items.findIndex((item) => equalsLoopVar(item, a, x) !== undefined);
+
+  if (at === -1) {
+    return undefined;
+  }
+
+  const items = where.items.filter((_, i) => i !== at);
+
+  return {
+    key: equalsLoopVar(where.items[at], a, x)!,
+    rest: items.length === 1 ? items[0] : { kind: 'and', items },
+  };
+};
+
+/** Item 3593: `FOR x … MATCH (a…) WHERE … a.k = x … RETURN count(*)`, with `x` read nowhere else. */
+const whereForInCount = (
+  f: Extract<Clause, { kind: 'for' }>,
+  m: Extract<Clause, { kind: 'match' }>,
+  ret: Clause,
+): readonly Clause[] | undefined => {
+  const [pattern] = m.patterns;
+  const a = pattern.start.variable;
+
+  if (a === undefined || a === f.alias) {
+    return undefined;
+  }
+
+  const split = whereEquality(m.where, a, f.alias);
+
+  if (split === undefined) {
+    return undefined;
+  }
+
+  const elsewhere = [
+    ...(pattern.start.properties ?? []).map((p) => p.value),
+    ...otherPatternExprs(pattern),
+    ...(split.rest === undefined ? [] : [split.rest]),
+  ];
+
+  if (elsewhere.some((e) => freePredicateVars(e).has(f.alias))) {
+    return undefined;
+  }
+
+  const inList: Expr = {
+    kind: 'in',
+    expr: { kind: 'prop', variable: a, key: split.key },
+    list: f.list,
+    negated: false,
+  };
+  const where: Expr =
+    split.rest === undefined ? inList : { kind: 'and', items: [split.rest, inList] };
+
+  return [{ ...m, where }, ret];
+};
+
 export const inlineForInCount = (clauses: readonly Clause[]): readonly Clause[] => {
   const [f, m, ret, ...more] = clauses;
 
@@ -115,7 +213,15 @@ export const inlineForInCount = (clauses: readonly Clause[]): readonly Clause[] 
   const at = props.findIndex((p) => p.value.kind === 'var' && p.value.name === f.alias);
   const a = pattern.start.variable;
 
-  if (values === undefined || at === -1 || a === undefined || a === f.alias) {
+  if (values === undefined) {
+    return clauses;
+  }
+
+  if (at === -1) {
+    return whereForInCount(f, m, ret) ?? clauses;
+  }
+
+  if (a === undefined || a === f.alias) {
     return clauses;
   }
 

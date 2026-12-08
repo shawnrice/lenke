@@ -2,7 +2,7 @@
  * Item 3211: `FOR x IN [distinct literals] MATCH (a… {k: x}) … RETURN count(*)` normalizes to `a.k IN [...]`. ORACLE:
  * the same query with one list item written as an EXPRESSION (`1 + 2` for `3`, `'b' || ''` for `'b'`): no longer a
  * literal, so the pass declines and FOR runs per element. Plus the pass directly: duplicates, null, a second read of
- * `x`, and a non-count RETURN are left alone.
+ * `x`, and a non-count RETURN are left alone. Item 3593 adds the clause-WHERE spelling (`WHERE a.k = x`).
  */
 import { describe, expect, test } from 'bun:test';
 
@@ -65,6 +65,27 @@ const CASES: [string, string][] = [
     'FOR x IN [1, 3] MATCH (a:P {k: x})-[:E]->(b) RETURN count(*) AS c',
     'FOR x IN [1, 1 + 2] MATCH (a:P {k: x})-[:E]->(b) RETURN count(*) AS c',
   ],
+  // Item 3593: the clause-WHERE spelling of the same equality.
+  [
+    'FOR x IN [1, 2, 3] MATCH (a:P) WHERE a.k = x RETURN count(*) AS c',
+    'FOR x IN [1, 2, 1 + 2] MATCH (a:P) WHERE a.k = x RETURN count(*) AS c',
+  ],
+  [
+    "FOR x IN ['a', 'c'] MATCH (a:Q) WHERE x = a.s RETURN count(*) AS c",
+    "FOR x IN ['a', 'c' || ''] MATCH (a:Q) WHERE x = a.s RETURN count(*) AS c",
+  ],
+  [
+    'FOR x IN [0, 4] MATCH (a:P) WHERE a.n > 10 AND a.k = x RETURN count(*) AS c',
+    'FOR x IN [0, 2 + 2] MATCH (a:P) WHERE a.n > 10 AND a.k = x RETURN count(*) AS c',
+  ],
+  [
+    'FOR x IN [1, 2] MATCH (a:P) WHERE a.k = x AND a.n < 50 AND a.f = true RETURN count(*) AS c',
+    'FOR x IN [1, 1 + 1] MATCH (a:P) WHERE a.k = x AND a.n < 50 AND a.f = true RETURN count(*) AS c',
+  ],
+  [
+    'FOR x IN [1, 3] MATCH (a:P {f: false})-[:E]->(b) WHERE a.k = x RETURN count(*) AS c',
+    'FOR x IN [1, 1 + 2] MATCH (a:P {f: false})-[:E]->(b) WHERE a.k = x RETURN count(*) AS c',
+  ],
 ];
 
 describe('FOR over a distinct literal list under count(*) (item 3211)', () => {
@@ -87,6 +108,31 @@ describe('FOR over a distinct literal list under count(*) (item 3211)', () => {
     expect([...query(g, text)]).toEqual([
       ...query(g, 'FOR x IN [0 - 0] MATCH (a:P {k: x}) RETURN count(*) AS c'),
     ]);
+  });
+
+  test('the WHERE spelling: a -0 element matches stored 0 and -0, as = does', () => {
+    const text = 'FOR x IN [-0.0] MATCH (a:P) WHERE a.k = x RETURN count(*) AS c';
+
+    expect([...query(g, text)]).toEqual([
+      ...query(g, 'FOR x IN [0 - 0] MATCH (a:P) WHERE a.k = x RETURN count(*) AS c'),
+    ]);
+  });
+
+  test('the WHERE spelling left alone: OR, x read again, <>, another variable, duplicates, null', () => {
+    for (const text of [
+      'FOR x IN [1, 2] MATCH (a:P) WHERE a.k = x OR a.n = 1 RETURN count(*) AS c',
+      'FOR x IN [1, 2] MATCH (a:P) WHERE a.k = x AND a.n > x RETURN count(*) AS c',
+      'FOR x IN [1, 2] MATCH (a:P {n: x}) WHERE a.k = x RETURN count(*) AS c',
+      'FOR x IN [1, 2] MATCH (a:P) WHERE a.k <> x RETURN count(*) AS c',
+      'FOR x IN [1, 2] MATCH (a:P)-[:E]->(b) WHERE b.k = x RETURN count(*) AS c',
+      'FOR x IN [1, 2, 1] MATCH (a:P) WHERE a.k = x RETURN count(*) AS c',
+      'FOR x IN [1, null] MATCH (a:P) WHERE a.k = x RETURN count(*) AS c',
+      'FOR x IN [1, 2] MATCH (a:P) WHERE a.k = x RETURN x, count(*) AS c',
+    ]) {
+      const clauses = clausesOf(text);
+
+      expect(inlineForInCount(clauses)).toBe(clauses);
+    }
   });
 
   test('left alone: duplicates (incl. 0 / -0), null, x read again, a non-count RETURN, OPTIONAL', () => {

@@ -134151,6 +134151,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3593: SHIPPED (~22x, MEMORY 1.03M -> ~370 objects, TS GQL; census cD18, a SPELLING gap) — item 3211's `inlineForInCount` normalized `FOR x IN [distinct literals] MATCH (a… {k: x}) RETURN count(*)` to `a.k IN […]`, but only for the INLINE spelling. The clause-`WHERE` spelling of the same equality, `MATCH (a…) WHERE a.k = x` (or `x = a.k`, the whole `WHERE` or one item of its top-level `AND`), declined and ran the MATCH once per element. It now normalizes the same way. Census cD18 `FOR i IN [1, 2, 3, 4, 5] MATCH (n:Q) WHERE n.k = i RETURN count(*)`, in the cD family process: 107.4-118.1 ms -> 4.3-4.9 (1,030,047 -> 370 objects), against its inline twin cDx1 at 4.8-5.1. Same count
+
+### WHY IT IS EXACT
+
+`WHERE a.k = x` and `{k: x}` are the same ISO equality, so item 3211's argument carries over unchanged: distinct non-null
+literals make the per-element row sets disjoint, so their counts add up to the `IN` count. Every other read of `x`
+declines:
+
+- another inline property;
+- a segment;
+- the rest of the `WHERE`.
+
+So does an `OR`, a `<>`, a different node variable, a duplicate or null element, and a non-count `RETURN`. The
+conjunct is split off the `AND`, and the rest stays in the `WHERE`, ANDed with the `IN`.
+
+### TEETH (`for-in-count.test.ts`, +5 cases, +2 tests; 14 / 0)
+
+The oracle is item 3211's: one list item written as an expression, so the pass declines.
+
+- New cases: `a.k = x`; `x = a.s` (strings); `AND` with the equality second; a three-conjunct `AND`; a hop pattern.
+- A `-0` element matching stored 0 and -0.
+- Eight left-alone shapes.
+
+| Mutant                                 | Failures |
+| -------------------------------------- | -------- |
+| `<>` admitted                          | 1        |
+| the rest of the `WHERE` dropped        | 3        |
+| the rest keeps only its first conjunct | 1        |
+| the "x read elsewhere" check skipped   | 1        |
+| the node variable not checked          | 1        |
+| only the `a.k = x` orientation         | 1        |
+
+MEASURED in the cD family process, two rounds alternated, load ~3.4. The arm was asserted in Python. The control cDx2
+(`WHERE n.k IN [1..5]`, no FOR) was flat: 5.3 / 3.6 -> 5.1 / 3.9.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11123 / 0; gremlin 11008 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3592: SHIPPED (~1.9x, MEMORY 1.4M -> 200k objects, TS GQL; census cD opened, row cD11) — `detectGroupedNodeCount` keys `labels(<the node>)` through ONE canonical sorted list per label combination (`labelsInterner`) and tallies it by identity (`groupIndex.bumpCanonical`, new). Census cD11 `MATCH (n) RETURN labels(n) AS l, count(*) AS c`, in the cD family process: 47.0-47.4 ms -> 24.5-25.1 (1,400,382 -> 200,381 objects; 1,000,005 strings were `valueKey` keys and sorted-array contents); the same rows
 
 ### THE INTERNING
@@ -134190,8 +134228,8 @@ single, and three-label vertices in two orders.
 ### CENSUS cD (18 rows, `gql-census-3234.ts`)
 
 Most rows are already fused: OPTIONAL / EXISTS / NOT EXISTS counts, joined MATCH, labelled var-length, CASE in
-`WHERE`, `IN` lists, `UNION`, two-hop `count(DISTINCT)`, `collect(DISTINCT)`, pages and grouped averages. OPEN:
-cD18 `FOR i IN [1..5] MATCH (n:Q) WHERE n.k = i RETURN count(*)`: 100 ms, 1M objects.
+`WHERE`, `IN` lists, `UNION`, two-hop `count(DISTINCT)`, `collect(DISTINCT)`, pages and grouped averages. ~~OPEN:
+cD18 `FOR i IN [1..5] MATCH (n:Q) WHERE n.k = i RETURN count(*)`: 100 ms, 1M objects~~ (closed by item 3593).
 
 MEASURED in the cD family process, two rounds alternated, load ~3.2. The arm was asserted in Python. The control
 cD10 was flat: 4.9-5.6 / 4.1-6.3.

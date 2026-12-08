@@ -78,6 +78,11 @@ const rows: [string, string][] = [
     'MATCH (a:Q) OPTIONAL MATCH (a)-[:E]->(b:Q) RETURN a.k AS k, count(b) AS c',
   ],
   [
+    'cDx1 FOR inline-prop count',
+    'FOR i IN [1, 2, 3, 4, 5] MATCH (n:Q {k: i}) RETURN count(*) AS c',
+  ],
+  ['cDx2 IN-list count (no FOR)', 'MATCH (n:Q) WHERE n.k IN [1, 2, 3, 4, 5] RETURN count(*) AS c'],
+  [
     'cD18 FOR range count',
     'FOR i IN [1, 2, 3, 4, 5] MATCH (n:Q) WHERE n.k = i RETURN count(*) AS c',
   ],
