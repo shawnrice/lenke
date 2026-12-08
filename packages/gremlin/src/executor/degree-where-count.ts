@@ -639,33 +639,29 @@ const zeroHopWhereCount = (plan: Plan, graph: Graph): unknown[] | undefined => {
   }
 
   const checks = filters as { tests: ((v: Vertex) => boolean | undefined)[]; want: boolean }[];
-  const starts =
-    head.label === undefined ? graph.vertices : (graph.verticesByLabel.get(head.label) ?? []);
   let total = 0;
+  // Item 3615: `forEach` with one visitor, not `for (const v of graph.vertices)`: that getter returns a fresh iterator,
+  // and with a CALLING body the loop materialized an iterator result per vertex in a mixed process (census BI17,
+  // rewritten by item 3380 to `V().where(outE().has(w, 1)).count()`: 200,000 objects a run in the BI family). Item
+  // 3614's fix in a sibling.
+  const one = checks.length === 1 && checks[0].tests.length === 1 ? checks[0] : undefined;
+  const visit =
+    one === undefined
+      ? (v: Vertex): void => {
+          if (everyCheckHolds(checks, v)) {
+            total += 1;
+          }
+        }
+      : (v: Vertex): void => {
+          if (one.tests[0](v) === one.want) {
+            total += 1;
+          }
+        };
 
-  // ONE test keeps item 3016's tight loop: the general form's nested `every` closures read 49-55 ms cold for
-  // `where(out()).count()` against its 35-44.
-  if (checks.length === 1 && checks[0].tests.length === 1) {
-    const [
-      {
-        tests: [test],
-        want,
-      },
-    ] = checks;
-
-    for (const v of starts) {
-      if (test(v) === want) {
-        total += 1;
-      }
-    }
-
-    return [total];
-  }
-
-  for (const v of starts) {
-    if (everyCheckHolds(checks, v)) {
-      total += 1;
-    }
+  if (head.label === undefined) {
+    graph.verticesById.forEach(visit);
+  } else {
+    graph.verticesByLabel.get(head.label)?.forEach(visit);
   }
 
   return [total];

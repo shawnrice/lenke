@@ -134151,6 +134151,30 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3615: SHIPPED, MEMORY (200k -> ~810 objects in the mixed process; speed flat; TS Gremlin; census BI17) — item 3614's fix in a sibling. `zeroHopWhereCount`'s per-vertex filter loop (both its one-test and its multi-check forms) iterated `for (const v of graph.vertices)` with a CALLING body. `graph.vertices` is a getter returning a fresh iterator, so in a mixed process the loop materialized an iterator result per vertex. Both forms now walk `verticesById` / the label bucket with `forEach` and one visitor. Census BI17 `E().has(w, 1).outV().dedup().count()` (item 3380 rewrites it to `V().where(outE().has(w, 1)).count()`), in the BI family process: 200,829 objects -> 811; 95.6 / 96.7 ms -> 96.4 / 97.1. The same count
+
+This is the source item 3613 failed to find: the existence scan's iterators were not it, and isolated runs showed nothing
+(841 objects), because only the mixed process materializes these results. The change itself was the experiment: it
+alters only the loop FORM, not its shape (unlike item 3614's misleading ablations), so the count moving confirms the
+source.
+
+### TEETH
+
+The gremlin suite.
+
+| Mutant                                   | Failures |
+| ---------------------------------------- | -------- |
+| the one-test path ignores `want`         | 1        |
+| the multi-check path counts every vertex | 24       |
+| the start label ignored                  | 5        |
+
+MEASURED in the BI family process, two rounds alternated, load ~1.7-2.3. The arm was asserted in Python on
+`if (one.tests[0](v) === one.want) {`. The controls were flat: BI10 11.0 / 10.7 -> 11.7 / 11.1; BI13 15.1 / 15.1 ->
+16.3 / 16.6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11109 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3614: SHIPPED, MEMORY (200k -> ~770 objects; speed within noise; TS Gremlin; census BI9) — `chooseConstantSum` (`choose(<test>, constant(a), constant(b)).sum()` over the starts) iterated `for (const v of graph.vertices)` with a CALLING body (`test(v)`). `graph.vertices` is a getter returning a fresh iterator object, not an array, so that loop materialized an iterator result per vertex, even in an isolated run. It now walks `verticesById` / the label bucket with `forEach` and one visitor. Census BI9 `V().choose(out().has(k, 1), constant(1), constant(0)).sum()`, in the BI family process: 200,779 objects -> 767; 33.0 / 41.8 ms -> 43.9 / 37.2 (noise). The same sum (integer arithmetic on two counts, so visit order is irrelevant)
 
 ### HOW THE SOURCE WAS LOCATED (item 3613's lesson, applied)
@@ -134209,7 +134233,7 @@ COMES FROM (remove it and see the count move) before changing code to remove it.
 
 OPEN:
 
-- BI17: 96 ms, 200k objects in the family process only, source unknown.
+- BI17: 96 ms, ~~200k objects in the family process only, source unknown~~ (item 3615: 811 objects).
 - ~~BI9 `choose(out().has(k,1), constant(1), constant(0)).sum()`: 200k.~~ Item 3614: 767 objects.
 - BI4 `order().by(out().count(), desc).limit(3)`: 134k.
 - BI12 `values(n).order().range(10,20).sum()`: 134k, the sorted values.
