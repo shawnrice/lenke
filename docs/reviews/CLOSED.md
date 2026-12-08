@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3637: SHIPPED (~5x, MEMORY 268k -> ~950 objects, TS Gremlin; census AT5, whose item 3619 left ~4 objects per value) — `V()[.hasLabel(L)][<start gates>].values(k).math(expr).sum|mean|min|max()` is a new rung (`math-values-reduce.ts`, chained after item 3632's in `index.ts`). Each start owning `k` (`k in props`) gives one value. `evalMath` runs on it with `mathStep`'s resolver for that traverser: `_` is `Number(x)`, a named variable reads `x`'s Map entry, and otherwise it is unbound. A plan with an `as` step declines, so no tag can bind a name. A `math` with `by` modulators declines, so every `by` is the identity. Each result steps the terminal through `stepGroupReducer` in the pipeline's start order (the label index for a `hasLabel` start). In the AT family process, two rounds:
+
+| Row                                           | PRE                           | POST           |
+| --------------------------------------------- | ----------------------------- | -------------- |
+| AT5 `hasLabel(Q).values(n).math(_ * 2).sum()` | 8.4 / 7.6 ms, 267,697 objects | 1.4 / 1.6, 947 |
+
+The same sum.
+
+A STORED PLAIN OBJECT IS A `Map`. The probe showed `{ a: 1 }` reads back `instanceof Map` (with a `toJSON`), so
+`mathStep`'s plain-object branch is unreachable from a property value. It is kept here as a mirror of the step, and its
+mutant survives as UNREACHABLE. The Map branch carries the named-variable case, and its mutant is caught.
+
+### TEETH (`math-values-reduce.test.ts`, 169 tests)
+
+The cases cover two fixtures × three starts (`V()`, `hasLabel(Q)` with a late label join, a `has(g, 1)` gate) × seven
+expressions (`_ * 2`, `_ + 1.5`, `sin _`, `_ / 0`, `pi * _ - 1`, `a + _` which raises where unbound, `abs(_) % 7`) × four
+reducers. Each is checked against an `identity()`-between oracle with `Object.is` per element and errors compared. One
+fixture has null, a string, a boolean, a list and a map among the values. A named-variable test runs over map values.
+
+| Mutant (gremlin suite)         | Failures                 |
+| ------------------------------ | ------------------------ |
+| a missing key not dropped      | 60                       |
+| the gate ignored               | 28                       |
+| id order for a label start     | 16                       |
+| the Map entry unbound          | 1                        |
+| the plain-object entry unbound | 0: UNREACHABLE, as above |
+
+MEASURED in the AT family process, two rounds alternated, load ~1.9-4.4. The arm was asserted in Python on
+`mathValuesReduce(plan, graph)` (0 / 1). The controls were flat: AT6 12.6 / 12.7 -> 10.5 / 13.0; AT8 10.6 / 10.6 ->
+12.3 / 10.8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11754 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3636: SHIPPED (~1.3x, MEMORY ~400-512k -> ~500 objects, TS Gremlin; census G2, from the refreshed sweep) — `groupCountShortcut` (`projection.ts`, the two-step `V()` / `E()` `.groupCount()` tally) took only a key `by`. `V().groupCount().by(label)`, which item 2968 normalizes to `by(T.label)`, ran the generic step: a traverser and a token evaluation per vertex. The shortcut now also takes a lone `by(T.label)` with no direction. It tallies `projectToken`'s label (`firstLabel(labels) ?? null`, never NO_VALUE) through the same `tallyGroupCount` / `groupCountResult` as the key arm, over `verticesById` / `edgesById` with `forEach`, in insertion order. A zero-hop `elementGroupCount` branch was tried first and never ran: the two-step plan stops at `fusedHopChainGroupCount`'s three-step floor. It was reverted. In the G family process, two rounds:
 
 | Row                               | PRE                             | POST             |

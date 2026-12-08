@@ -105,6 +105,7 @@ import { normalizeLocalSumSum } from './local-sum-sum.js';
 import { localValueExtremum } from './local-value-extremum.js';
 import { normalizeMapOneToLocal } from './map-one-to-local.js';
 import { matchStep } from './match.js';
+import { mathValuesReduce } from './math-values-reduce.js';
 import type { NodeValues } from './node-values.js';
 import {
   edgeValuesShortcut,
@@ -4573,7 +4574,9 @@ const fusedHopChainGroupCount = (
     // Item 3627: `coalesce(<one-step options>).sum|mean|min|max()` over the starts, picked and folded directly.
     pickedCoalesceReduce(plan, graph) ??
     // Item 3632: a capped multi-key `order()` page over the vertex source, then `values(j)`.
-    vertexOrderPage(plan, graph, ctx);
+    vertexOrderPage(plan, graph, ctx) ??
+    // Item 3637: `values(k).math(expr).sum|mean|min|max()` over the starts, evaluated per value.
+    mathValuesReduce(plan, graph);
 
   if (degreeFiltered !== undefined) {
     return degreeFiltered;
