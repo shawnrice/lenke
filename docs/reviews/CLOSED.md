@@ -134151,6 +134151,22 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3652: PRICED, NOT TAKEN (TS GQL; census B11 `MATCH (a:Q)-[:E]->(b) RETURN a.k AS k, min(b.s) AS m`, 63 ms, 200,385 objects) — B11's census object count is NOT its cost, and its slot object is not a lever. On item 3271's ranked-string extremum fold (`string-extrema.ts`, `seedAggs` from `chain-fold-levels.ts`), one warm run in a source probe at the census fixture:
+
+| Query (warm, mean of 5)          | ms   | objects          |
+| -------------------------------- | ---- | ---------------- |
+| `RETURN a.k, min(b.s)` (B11)     | 58.5 | 200,385 `Object` |
+| `RETURN a.k, count(*), min(b.s)` | 58.8 | 0                |
+| `RETURN a.k, max(b.n)`           | 48.9 | 0                |
+| `RETURN min(b.s)` (ungrouped)    | 15.5 | 0                |
+| `RETURN a.k, count(*)`           | 4.6  | 0                |
+
+Adding `count(*)` zeroes the objects at the SAME time, so they cost nothing measurable. The obvious suspect, `seedOrString`'s `{ store, i }` slot (one per reached far vertex per aggregate; 163,924 calls a run), was INLINED and measured: B11 63.1 / 64.4 ms, 200,993 objects, unchanged. Reverted. The allocation is a JIT escape-analysis artefact of the one-aggregate shape, not a per-vertex structure.
+
+A warm CPU profile showed `buildCsr` at 11%, but a per-run build counter showed ONE build, on the first run (`>E`); the samples were warm-up. Filter a warm profile by RUN, not by stack.
+
+WHAT REMAINS: grouped is ~3.8x the ungrouped fold (58.5 against 15.5), in `extremaFromStart` / `walksFromStartMany` (per-start walks) and the per-start `a.k` evaluation. That is the per-start structure item 3271 built on, not a local allocation, and it is left open at that price.
+
 ## Item 3651: SHIPPED (MEMORY 443k -> 200k objects, time flat, TS GQL; census B8) — a one-hop `EXISTS` whose far node carries a sub-`WHERE` (`EXISTS { (a)-[:E]->(b) WHERE b.n > 100000 }`) reuses ONE scratch binding and ONE env per outer row (`whereHopExists` / `scratchHopExists`, new module `scratch-hop-exists.ts`; core.ts was at its line cap, so `oneHopExists`'s last arm moved there whole). `matchNode` had copied the row's binding into a fresh `Map`, and the arm had built an env object, BOTH per EDGE. The scratch arm takes only an UNBOUND far variable with NO inline predicate; otherwise the `matchNode` loop runs unchanged. The far variable is re-pointed per edge; the label test and the stop at the first TRUE are kept; nothing retains the scratch past the synchronous `asTruth` read.
 
 | Row                                                                                     | PRE                             | POST                 |
