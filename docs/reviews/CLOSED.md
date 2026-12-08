@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3642: SHIPPED (~1.2x, MEMORY 1.6M -> ~1k objects ISOLATED, TS Gremlin; census W16) — `edgeFilterWalkCount`'s per-edge tally (item 3265: `<hops>.outE|inE|bothE().has(…).count()`, one scan of every edge, tallying each passing edge at the end(s) its step reads from) looped `for (const e of graph.edges)` with a calling body. That getter's fresh iterator built a `{ value, done }` per edge. It is now `graph.edgesById.forEach`: the same edges, and the tally is a count, so the visit order is free.
+
+| Row                                                | PRE                          | POST             |
+| -------------------------------------------------- | ---------------------------- | ---------------- |
+| W16 `out().outE().has(w, gt(3)).count()`, isolated | 108.2 ms, 1,600,995 objects  | 80.2, 987        |
+| W16 in the W family process, two rounds            | 101.3 / 93.9 ms, 980 objects | 79.9 / 84.7, 970 |
+
+The same count.
+
+THE MATERIALIZATION SHOWED ISOLATED, NOT MIXED: the reverse of the usual pattern (items 3559 / 3615 found it mixed-only).
+Item 3634's BHy2 was the other row that allocated in isolation. Whether a calling `for…of` over a fresh getter
+iterator materializes depends on what else the process has compiled, in either direction, so the fix is the same.
+
+The same loop shape remains at `edge-endpoints-dedup.ts:59` and `node-values.ts` (`for (const e of graph.edges)`, two
+sites), noted for a measured follow-up rather than changed blind.
+
+ALSO SEEN: Z25 `out().inE().values(w).sum()` (176 ms against `outE`'s Z20 85) is item 3640's inE locality, not a
+route gap.
+
+### TEETH
+
+The existing edge-filter walk-count tests.
+
+| Mutant (full gremlin suite) | Failures |
+| --------------------------- | -------- |
+| the edge tests dropped      | 40       |
+| the in side bumping `from`  | 22       |
+| the label filter dropped    | 3        |
+
+MEASURED in the W family process, two rounds alternated, load ~2.2-3.0. The arm was asserted in Python on
+`graph.edgesById.forEach((e) =>` (0 / 1). The controls were flat: W15 87.1 / 82.2 -> 82.7 / 81.9; W17 35.9 / 33.7 ->
+32.6 / 34.5.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11826 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3641: SHIPPED (~1.6x, MEMORY 1.6M -> ~1.1k objects, TS Gremlin; census V1, item 3264's row "237-260; floor 120") — `groupFoldOverWalk` (item 3264, `projection.ts`) read a walk WITHOUT a cursor through `for (const element of walk)` with a calling body (`add`). That built an iterator result per walk: 1.6M objects on `out().group().by(k).by(values(n).fold())`, whose fused `out()` element walk offers `drain` but no cursor. Such a walk is now read through its eager `drain` array with `forEach`: the same elements in the same walk order. The cursor path is first and unchanged, and a walk with neither keeps the `for…of`. In the V family process, two rounds:
 
 | Row                                           | PRE                                 | POST                 |

@@ -276,13 +276,16 @@ export const edgeFilterWalkCount = (
     tally.set(v, (tally.get(v) ?? 0) + 1);
   };
 
-  for (const e of graph.edges) {
+  // Item 3642: `forEach` over the id map, not `for (const e of graph.edges)`: that getter's fresh iterator, with a calling
+  // body, built a `{ value, done }` per EDGE (census W16 `out().outE().has(w, gt(3)).count()`: 1.6M objects). The same
+  // edges; the tally is a count, so the visit order is free.
+  graph.edgesById.forEach((e) => {
     if (labels.length > 0 && !hasAnyLabel(e.labelSet, labels)) {
-      continue;
+      return;
     }
 
     if (!allPass(tests as ((e: Edge) => boolean)[], e)) {
-      continue;
+      return;
     }
 
     if (kind !== 'inE') {
@@ -292,7 +295,7 @@ export const edgeFilterWalkCount = (
     if (kind !== 'outE') {
       bump(e.to);
     }
-  }
+  });
 
   const per = (v: Vertex): number => tally.get(v) ?? 0;
   const dense = denseWeights(graph, head.label, hops, undefined, startTest);
