@@ -26,7 +26,7 @@ import { groupReach, MAX_SWEPT_GROUPS } from './group-reach.js';
 import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 import { plainNode } from './hop-sides.js';
 import { indexedPage, rankKeysOf } from './indexed-page.js';
-import { groupKeyFactory } from './labels-index.js';
+import { groupKeyFactory, isLabelsCall } from './labels-index.js';
 import { vacuousLabel } from './labels.js';
 import type { SortPlan } from './ordered-rows.js';
 import { elementColumn, sortRowsByColumns } from './ordered-rows.js';
@@ -1364,9 +1364,16 @@ export const detectChainFoldLevels = (
    * rule at its local-compile fallback. `sum`/`avg` have no entry, so the argument is compiled here —
    * `agg.args[0]` is non-undefined because the `weighted` gate above tested `args.length === 1`.
    */
-  const argFn = folded?.argFn ?? compileExpr(agg.args[0]);
+  const compiledArg = folded?.argFn ?? compileExpr(agg.args[0]);
+  // Item 3659: a DISTINCT `labels(<var>)` argument interns its lists per run (`groupKeyFactory`), so the dedup sees one
+  // list per label combination, not a sorted copy per reached vertex. Only the count leaves, never a list.
+  const argFnOf =
+    distinct && agg.args.length === 1 && isLabelsCall(agg.args[0])
+      ? groupKeyFactory(agg.args[0], compileExpr)
+      : () => compiledArg;
 
   return (graph: Graph, params: Params) => {
+    const argFn = argFnOf();
     const walked = levelWalk(
       graph,
       levels,

@@ -64,6 +64,33 @@ describe('a labels(<var>) group key (item 3658)', () => {
     });
   }
 
+  // Item 3659: a DISTINCT labels() argument on the ungrouped chain fold.
+  for (const [text, oracle] of [
+    [
+      'MATCH (a)-[:E]->(b) RETURN count(DISTINCT labels(b)) AS c',
+      'MATCH (a)-[:E]->(b) WITH a, b, abs(1) AS one RETURN count(DISTINCT labels(b)) AS c',
+    ],
+    [
+      'MATCH (a:Q)<-[:E]-(b) RETURN count(DISTINCT labels(b)) AS c',
+      'MATCH (a:Q)<-[:E]-(b) WITH a, b, abs(1) AS one RETURN count(DISTINCT labels(b)) AS c',
+    ],
+    [
+      'MATCH (a)-[:E]->(b) RETURN count(labels(b)) AS c',
+      'MATCH (a)-[:E]->(b) WITH a, b, abs(1) AS one RETURN count(labels(b)) AS c',
+    ],
+  ] as const) {
+    test(text, () => {
+      expect(query(g, text)).toEqual(query(g, oracle));
+    });
+  }
+
+  test('not vacuous: the DISTINCT count sees every label combination, and [P, Q] in both orders once', () => {
+    // 0, 1 (P), 1 (Q), 2 (P,Q), 2 (A,S), 3 (P,Q,R): six combinations, if every vertex is reached.
+    const all = query(g, 'MATCH (a)-[:E]->(b) RETURN count(DISTINCT labels(b)) AS c')[0].c;
+
+    expect(all).toBe(6);
+  });
+
   test('the node scan takes the interned route', () => {
     const before = labelsGroupRunsForTest();
 

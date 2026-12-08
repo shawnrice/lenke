@@ -184,3 +184,18 @@ export const groupKeyFactory = (
     };
   };
 };
+
+/** Item 3659: is `expr` exactly `labels(<a variable>)`, the shape `groupKeyFactory` interns? */
+export const isLabelsCall = (expr: Expr): boolean => {
+  if (
+    expr.kind !== 'func' ||
+    expr.name.toLowerCase() !== 'labels' ||
+    expr.distinct ||
+    expr.star ||
+    expr.args.length !== 1
+  ) {
+    return false;
+  }
+
+  return expr.args[0].kind === 'var';
+};

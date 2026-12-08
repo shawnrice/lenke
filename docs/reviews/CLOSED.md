@@ -134151,6 +134151,33 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3659: SHIPPED (~1.35x, MEMORY 400k -> ~430 objects, TS GQL; census G4 `count(DISTINCT labels(b))`) — item 3658's per-run `labels()` interning reaches a DISTINCT `labels(<var>)` argument on the UNGROUPED chain fold (`detectChainFoldLevels`): the argument compiles through `groupKeyFactory` as a per-run factory (`isLabelsCall`, `labels-index.ts`). The dedup (`objectKeyInterner`) then sees one list per label combination instead of a sorted copy per reached vertex. Only the count leaves the fold, never a list.
+
+THE FIRST CUT WENT TO THE WRONG RUNG. It interned the argument in `detectDistinctCount` (`hop-projection.ts`) and measured no change: 400,420 objects. The armed-rung list for the query reads `chainFoldLevels,distinctCount`, and the fold is asked first and answers. Reverted, and moved to the fold. Item 3651's lesson again: list the armed rungs before editing one.
+
+| Row                                                              | PRE (item 3658's state)         | POST             |
+| ---------------------------------------------------------------- | ------------------------------- | ---------------- |
+| G4 `MATCH (a:P)-[:E]->(b) RETURN count(DISTINCT labels(b)) AS c` | 32.1 / 31.3 ms, 400,415 objects | 23.5 / 23.0, 433 |
+
+The same count.
+
+### TEETH (`labels-group-key.test.ts`, +4 tests, 10 in all)
+
+`count(DISTINCT labels(b))` in both directions and the non-DISTINCT `count(labels(b))` are checked against a `WITH a, b, abs(1) AS one` oracle on item 3658's fixture (0-3 labels added in reverse order). Non-vacuity: the DISTINCT count is 6, every combination, with `[P, Q]` from both insertion orders counted once.
+
+| Mutant (full gql suite)                              | Failures      |
+| ---------------------------------------------------- | ------------- |
+| the pair arm never swaps `lo` (insertion order kept) | 14            |
+| the factory admitted for a non-DISTINCT argument     | 0: EQUIVALENT |
+| the pair arm keeps only its first `hi`               | 0: EQUIVALENT |
+
+Both survivors are equivalent by construction. Interning never changes a non-null count, so the `distinct` guard is conservative only. The pair arm is reached only for exactly two labels, where the first `hi` is the only `hi`. That mutant was mis-aimed, and is recorded as such.
+
+MEASURED: G4 / G10 / ctl hop count, each row in its own process, two rounds alternated, load ~2.7-4.4. The arm was asserted with `grep -c` on `const argFnOf =` (0 / 1). Controls flat: G10 (item 3658's route) 24.1 / 23.3 -> 23.4 / 23.3; ctl hop count 10.5 / 10.6 -> 11.7 / 10.8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11722 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3658: SHIPPED (~1.5-1.7x, MEMORY 400k / 200k -> ~400 objects, TS GQL; census G10 `labels(b)` grouping and cD11, item 3592's node route) — a `labels(<var>)` GROUP KEY interns its lists per run. The grouped chain fold (`detectChainGroupedFoldLevels`) compiles its key through `groupKeyFactory` (`labels-index.ts`), which for `labels(<var>)` makes a FRESH `labelSetInterner` per run. The fold keyed by it then builds one list per label combination, not `labels()`' sorted copy per reached vertex. Item 3592's node-scan interner moved to `labels-index.ts` as `labelSetInterner` and is shared, gaining the new TWO-label arm: a nested map looked up by the ordered pair, with no sorted copy or joined key. That arm is what took cD11's remaining 200k arrays, from its two-label P/Q vertices.
 
 SHARING IS SAFE ONLY BECAUSE EACH LIST REACHES AT MOST ONE OUTPUT ROW: one group, one row. The interner is per RUN, so no list outlives its query; a test mutates a returned list and re-runs.
