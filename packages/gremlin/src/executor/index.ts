@@ -80,7 +80,12 @@ import { edgeKeyGroupCount } from './edge-key-group-count.js';
 import { edgeLabelGroupCount } from './edge-label-group-count.js';
 import { normalizeEdgeSourceDedup } from './edge-source-dedup.js';
 import { edgeSourceReduce, edgeSourceTestCount, edgeStepReduce } from './edge-step-reduce.js';
-import { elementGroupCount, hopsOf, orderedWalkWeights } from './element-group-count.js';
+import {
+  denseOrderedArrays,
+  elementGroupCount,
+  hopsOf,
+  walkWeights,
+} from './element-group-count.js';
 import { normalizeFlatMapInline } from './flat-map-inline.js';
 import { gatedWalkCount } from './gated-walk-count.js';
 import { groupEdgeValues } from './group-edge-values.js';
@@ -4394,7 +4399,10 @@ export const fusedHopChainGroup = (
     head === undefined || hops === undefined || weightedKey === undefined
       ? undefined
       : groupOverWeighted(
-          orderedWalkWeights(graph, head.label, hops),
+          // Item 3588: the dense arrays themselves when they exist (no `[vertex, ways]` pair per reached vertex, census
+          // BEx3 `out().group().by(k).by(values(n).max())` 401k objects), else the sparse walk: `orderedWalkWeights`' own
+          // choice, made once.
+          denseOrderedArrays(graph, head.label, hops) ?? walkWeights(graph, head.label, hops),
           weightedKey,
           read.keys[0],
           reduce.kind as GroupReducerKind,

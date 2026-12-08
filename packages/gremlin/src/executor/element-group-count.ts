@@ -104,7 +104,7 @@ type DenseWeights = {
   readonly ways: Float64Array;
 };
 
-const denseOrderedArrays = (
+export const denseOrderedArrays = (
   graph: Graph,
   label: string | undefined,
   hops: readonly VertexHop[],

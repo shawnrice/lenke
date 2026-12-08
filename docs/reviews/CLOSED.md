@@ -134151,6 +134151,40 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3588: SHIPPED (~1.35x, MEMORY 401k -> ~1,042 objects, TS Gremlin; census BEx3) — `groupOverWeighted` (item 2950) takes the DENSE walk arrays themselves (`vtx` / `seen` / `ways`, read by index in `seen`'s first-seen order) as well as pairs. `fusedHopChainGroup` hands it `denseOrderedArrays(…) ?? walkWeights(…)`, the same choice `orderedWalkWeights` made, made once. The dense path's generator had yielded a fresh `[vertex, ways]` pair per reached vertex, plus the iterator result. Census BEx3 `V().out(E).group().by(k).by(values(n).max())`, in the BE family process: 52.1-54.5 ms -> 38.8-40.7 (401,051 -> 1,042 objects); the same Maps
+
+### REPRODUCED BEFORE IT WAS PRICED
+
+401k objects was read four times before any change: twice alone, twice in the family process. Both PRE rounds of the
+A/B reproduced it.
+
+### THE CHANGE
+
+- `groupOverWeighted`'s loop body is now one `step(element, w)` closure, made once per query. `continue` becomes
+  `return true` and `return undefined` becomes `return false`, transformed mechanically.
+- It is driven by the pair iterable (the sparse walk, unchanged), or by an index loop over the dense arrays. The index
+  loop keeps a lint exemption: its body calls `step`, and a calling `for…of` materializes `{value, done}` per slot
+  (memory note).
+- `denseOrderedArrays` is exported from `element-group-count.ts`. `orderedWalkWeights` stays for its other caller
+  (`choose-arm-sum.ts`).
+
+### TEETH
+
+The existing `fused-hop-chain-group.test.ts`, `weighted-token-key.test.ts` and `tagged-start-group-count.test.ts`
+(189 tests) reach the dense path.
+
+| Mutant                              | Failures |
+| ----------------------------------- | -------- |
+| the dense weight ignored (`w = 1`)  | 30       |
+| the last `seen` slot skipped        | 42       |
+| a decline ignored on the dense path | 8        |
+
+MEASURED in the BE family process, two rounds alternated, load ~3.4-4.6. The arm was asserted in Python. Controls were
+flat: BE9 (item 3587's scan) 13.6-15.0 / 14.0-14.9, and BEx1 8.5-8.6 / 8.3-10.8.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11110 / 0; gremlin 11003 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3587: SHIPPED (~1.1-1.5x, MEMORY 193k -> ~1,018 objects, TS Gremlin; census BE9) — `scanGroup` (item 3558) takes a leading `hasLabel(…)`: `V().hasLabel(L).group().by(k).by(values(v).<reducer|fold>())` scans the vertices carrying ANY of the labels, in scan order. Census BE9 `V().hasLabel(Q).group().by(k).by(values(n).max())`, in the BE family process: 17.5-18.9 ms -> 12.2-15.7 (193,703 -> 1,018 objects); BEx2 (`sum`) 16.6-17.2 -> 12.2-14.0 (193,699 -> 1,015); the same Maps, in order
 
 ### REPRODUCED BEFORE IT WAS PRICED (item 3586's lesson)
@@ -134187,7 +134221,7 @@ carries, a label every vertex carries) are compared as the Map's ENTRIES IN ORDE
 MEASURED in the BE family process, two rounds alternated, load ~2.7-3.3. The arm was asserted in Python. The
 unlabelled controls were flat: BEx1 `max` 8.7-9.4 / 8.2-8.8, and BEx4 `sum` 6.1-6.3 / 6.0-6.4.
 
-OPEN: BEx3 `out().group().by(k).by(values(n).max())`: 52-57 ms, 401k objects, the hop form.
+~~OPEN~~ TAKEN item 3588: BEx3 `out().group().by(k).by(values(n).max())`: 52-57 ms, 401k objects, the hop form.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11110 / 0; gremlin 11003 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
