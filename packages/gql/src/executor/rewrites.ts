@@ -145,6 +145,7 @@ import { foldFixedPathLength } from './fixed-path-length.js';
 import { detectFixedPathReturn } from './fixed-path-return.js';
 import { flattenNestedExists } from './flatten-nested-exists.js';
 import { inlineForInCount } from './for-in-count.js';
+import { detectForNodeAggregate } from './for-node-aggregate.js';
 import { detectForCount, detectForProjection } from './for-unwind.js';
 import { detectGroupedHopAggregate, detectGroupedHopCount } from './grouped-hop.js';
 import { detectHopCompareCount } from './hop-compare-count.js';
@@ -4888,7 +4889,8 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
      */
     optionalGroupedHopCount: detectOptionalGroupedHopCount(fast, clauses),
     optionalHopCount: detectOptionalHopCount(fast),
-    forCount: detectForCount(fast, clauses),
+    // Item 3660: an aggregate over a FOR (`forNodeAggregate`) shares the count's slot; the two never claim one shape.
+    forCount: forCountOrAggregate(fast, clauses),
     forProjection: detectForProjection(fast, clauses),
     optionalHopProjection: detectOptionalHopProjection(fast, clauses),
     optionalOrderedProjection: detectOptionalOrderedProjection(fast, clauses),
@@ -5083,6 +5085,13 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     withSuffix: withSuffixOf(linear, source),
   };
 };
+
+/** Item 3660: `forCount`'s slot, also answering an aggregate over a FOR. A module-scope helper for the complexity gate. */
+const forCountOrAggregate = (
+  fast: readonly Clause[],
+  clauses: readonly CClause[],
+): ReturnType<typeof detectForCount> =>
+  detectForCount(fast, clauses) ?? detectForNodeAggregate(fast, clauses);
 
 /**
  * Item 2977: `MATCH … WITH <aggregating projection> [WHERE …] <more clauses>`. The `WITH`'s rows ARE the rows of

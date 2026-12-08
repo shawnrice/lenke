@@ -81,15 +81,16 @@ describe('detectForCount', () => {
   });
 
   it('DECLINES a FOR under an aggregate it cannot fold, leaving the general path to answer', () => {
-    // `sum` is not this detector's shape. The decline is the interesting half: NO fast field is
-    // populated, and the answer is still right — which is exactly why no answer test can see a
-    // mutation here.
-    const text = 'MATCH (n:Person) FOR x IN [1, 2] RETURN sum(x) AS s';
+    // TWO aggregates are not this slot's shape. The decline is the interesting half: NO fast field
+    // is populated, and the answer is still right — which is exactly why no answer test can see a
+    // mutation here. (Item 3660: a LONE `sum(x)` now takes `forCount`'s slot through
+    // `detectForNodeAggregate`, so this case moved to two items, which that rung refuses.)
+    const text = 'MATCH (n:Person) FOR x IN [1, 2] RETURN sum(x) AS s, count(*) AS c';
     const compiled = routes(text);
 
     expect(compiled.forCount).toBeNull();
     expect(compiled.forProjection).toBeNull();
-    expect(query(g, text, {})).toStrictEqual([{ s: 6 }]);
+    expect(query(g, text, {})).toStrictEqual([{ s: 6, c: 4 }]);
   });
 
   /*

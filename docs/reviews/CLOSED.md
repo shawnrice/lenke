@@ -134151,6 +134151,50 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3660: SHIPPED (~3.3-3.5x, MEMORY 1.47M / 1.31M -> 374 / 134k objects, TS GQL; census B7 and cB4, the `FOR` rows item 3551 left "to the general path") — `MATCH (a[:L]) FOR x IN [<literals, parameters, or reads of a>] RETURN agg(<expr of x and a>)` folds over ONE binding (`detectForNodeAggregate`, new `for-node-aggregate.ts`, sharing `forCount`'s slot through the module-scope `forCountOrAggregate`). It covers one ungrouped, non-DISTINCT `count` / `sum` / `avg` / `min` / `max` / `collect`. The general path built a binding, a generator step and the projection's scopes per (vertex, element) row, then mapped the argument over the group and called `aggregateOverValues` on its non-null values. The rung evaluates the SAME argument in the SAME row order: vertex-major in the label bucket's order, element-minor. It drops nulls the same way and finishes through the same `aggregateOverValues`.
+
+ITEM 3551'S OBJECTION DOES NOT APPLY. It declined B7 because folding `sum(x * a.n)` algebraically would RE-ASSOCIATE a float sum. Nothing is re-associated here: the values are added in the general path's own order, and the tests compare float sums with `toEqual` on a fixture of non-integers. A list item that reads the node (`[n.n, n.k]`) is evaluated per vertex, ALL items before any argument, as the general path builds the list per row and then unwinds it. Constant items are evaluated once.
+
+| Row                                                   | PRE                               | POST                                        |
+| ----------------------------------------------------- | --------------------------------- | ------------------------------------------- |
+| B7 `MATCH (a:Q) FOR x IN [1, 2] RETURN sum(x * a.n)`  | 42.7 / 45.3 ms, 1,467,180 objects | 12.8 / 13.4, 374                            |
+| cB4 `MATCH (n:Q) FOR x IN [n.n, n.k] RETURN count(x)` | 36.8 / 36.3, 1,314,798            | 11.2 / 13.6, 133,704 (the per-vertex lists) |
+
+The same answers.
+
+### TEETH (`for-node-aggregate.test.ts`, 14 tests)
+
+Eleven shapes, each checked against the same query with `WITH a, abs(1) AS one` before the FOR (four clauses the rung refuses), with `toEqual` and the route pinned on `forNodeAggregateRunsForTest`:
+
+- `sum` / `avg` of float products;
+- `count` and `sum` over a list holding `null`;
+- `count` / `max` / `min` over node-reading items;
+- `collect` (positional);
+- a `$param` item over an unlabelled scan;
+- `sum` and `avg` over an EMPTY label.
+
+Also covered: a raising argument (`x * 'two'`) raising identically, non-vacuity (a non-integer sum; a count strictly between the row count and twice it), and declines for ordinality, DISTINCT, `count(*)`, a `WHERE` and a second item.
+
+| Mutant (full gql suite)                            | Failures |
+| -------------------------------------------------- | -------- |
+| nulls kept in the values                           | 9        |
+| the vertex order reversed                          | 3        |
+| a node-reading list evaluated once, not per vertex | 3        |
+| DISTINCT admitted                                  | 2        |
+| WITH ORDINALITY admitted                           | 1        |
+
+MEASURED: B7 / cB4 / cB16 (`FOR` over a `collect`, a shape this does not take), each row in its own process, two rounds alternated, load ~2.1. The arm was asserted with `grep -c` on `forCountOrAggregate(fast, clauses),` (0 / 1). cB16 was flat at 11.3 / 10.5 -> 12.2 / 11.1.
+
+ONE EXISTING TEST CHANGED, ON PURPOSE. `for-route-detectors.test.ts` pinned `MATCH (n:Person) FOR x IN [1, 2] RETURN sum(x)`
+as a DECLINE of `forCount`'s slot, "sum is not this detector's shape". This item makes a lone `sum(x)` that slot's
+shape. The case moved to two items (`sum(x) AS s, count(*) AS c`), which the new rung refuses, so the test still pins a
+decline and its answer.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11736 / 0 (after the test above moved); gremlin
+11831 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3059 / 1 in the sweep, the one failure a
+COVERAGE BAND in `differential-fuzz.test.ts` (`hopUntypedGenerated`: 19 untyped-hop queries generated on that seed,
+under its floor), not an answer mismatch. Re-run standalone it passed 3 of 3. No Rust change.
+
 ## Item 3659: SHIPPED (~1.35x, MEMORY 400k -> ~430 objects, TS GQL; census G4 `count(DISTINCT labels(b))`) — item 3658's per-run `labels()` interning reaches a DISTINCT `labels(<var>)` argument on the UNGROUPED chain fold (`detectChainFoldLevels`): the argument compiles through `groupKeyFactory` as a per-run factory (`isLabelsCall`, `labels-index.ts`). The dedup (`objectKeyInterner`) then sees one list per label combination instead of a sorted copy per reached vertex. Only the count leaves the fold, never a list.
 
 THE FIRST CUT WENT TO THE WRONG RUNG. It interned the argument in `detectDistinctCount` (`hop-projection.ts`) and measured no change: 400,420 objects. The armed-rung list for the query reads `chainFoldLevels,distinctCount`, and the fold is asked first and answers. Reverted, and moved to the fold. Item 3651's lesson again: list the armed rungs before editing one.
@@ -134499,7 +134543,7 @@ The same page. The remainder is the grouped rows themselves and the general clau
 
 ALSO PRICED THIS TICK:
 
-- B7 / cB4 (`FOR`): already worked by item 3551, with the rest on the general path. B7's `sum(x * a.n)` folded
+- ~~B7 / cB4 (`FOR`): already worked by item 3551, with the rest on the general path.~~ TAKEN at item 3660 (in-order fold, no re-association). B7's `sum(x * a.n)` folded
   algebraically would re-associate a float sum, which is not exact.
 - D12: item 3502's, on the TRAIL owner decision.
 - ~~S3: a general-path `WITH … ORDER BY … LIMIT` over ~66k starts, unpriced.~~ TAKEN at item 3654 (28 -> 16.5 ms, 412k -> 13.6k objects).
