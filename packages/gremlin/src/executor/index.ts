@@ -133,6 +133,7 @@ import { normalizeOrderBySelectKey } from './order-by-select-key.js';
 import { normalizePathByKeyCount } from './path-by-key-count.js';
 import { pathHopValues } from './path-hop-values.js';
 import { pickedCoalesceReduce } from './picked-coalesce-reduce.js';
+import { projectOrderPage } from './project-order-page.js';
 import { normalizeProjectSelectValues } from './project-select-values.js';
 import {
   fusableProjectedGroupCount,
@@ -4579,6 +4580,8 @@ const fusedHopChainGroupCount = (
     vertexOrderPage(plan, graph, ctx) ??
     // Item 3670: its edge twin, a capped `order().by(k)` page over a bare `E()` with an optional far-end tail.
     edgeOrderPage(plan, graph, ctx) ??
+    // Item 3671: a capped `project(…).order().by(<key>)` page over the vertex source, keyed before any row is built.
+    projectOrderPage(plan, graph, ctx) ??
     // Item 3637: `values(k).math(expr).sum|mean|min|max()` over the starts, evaluated per value.
     mathValuesReduce(plan, graph) ??
     // Item 3638: `<one-label hop>.range(a, b)|limit(n).dedup().count()` over the starts, in walk order.

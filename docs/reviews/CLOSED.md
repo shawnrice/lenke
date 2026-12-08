@@ -134151,6 +134151,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3671: SHIPPED (~1.5x, MEMORY 267k / 200k -> under 1k objects, TS Gremlin; census BC5, and its `by(d)` spelling) — `V().hasLabel(Q).project(n, d).by(n).by(out().count()).order().by(select(d), desc).limit(5)` built a row object and a traverser for EVERY start (66,667) to keep five. Item 3563 had normalized `by(select(d))` to `by(d)`, but even that spelling built 200k objects warm and in isolation (the census reading was not mixed-process). The `by(out().count())` traversal makes the project unfusable for item 2910's row walk, so the generic `projectStep` ran per start. `projectOrderPage` (`project-order-page.ts`) sits in item 3632's chain, after item 3670's `edgeOrderPage`. It takes a vertex source (`V()` with an optional one-label `hasLabel`), then a `project` with unique keys, then a capped `order().by(<one of its keys>)` with an optional `limit`. It offers each start to item 3632's top-k collector under its SORT key alone. That key is computed exactly as `projectStep` computes it: item 3072's adjacency reduction first, then `evalBy`. The rung then runs the real `projectStep` over the kept starts only. So the rows are built by the code that built them before, in the same order. A row without the sort key is skipped by the collector, as the generic keyed `order` skips it. WHY EVERY OTHER `by` MUST BE A KEY, IDENTITY OR TOKEN: those `by`s now run for the kept starts only, so a fallible one (a traversal, a `math`) would no longer raise for a cut start. The sort key's own `by` still runs for every start and may be anything.
+
+| Row (census fixture, one process per arm and round, dist rebuilt per arm) | PRE                             | POST                       |
+| ------------------------------------------------------------------------- | ------------------------------- | -------------------------- |
+| BC5 `…order().by(select(d), desc).limit(5)`                               | 19.2 / 20.6 ms, 266,960 objects | 13.2 / 12.7, none above 1k |
+| the same with `order().by(d, desc)`                                       | 17.8 / 17.9, 200,286            | 12.5 / 12.4, none above 1k |
+| `hasLabel(Q).count()` (control)                                           | 0.2 / 0.2                       | 0.2 / 0.2                  |
+
+The same rows. In-sweep, BC4 (the same `project` UNORDERED, which the rung does not take) read 200k PRE and 239k / 252k POST. A BC4-only process per arm refuted that: 200,240 against 200,241 objects in every rep. Time was flat in round 1 (17.9-19.1 against 17.8-19.0 ms); round 2's POST reps were noisier (18.5-22.0 against 17.9-18.6). The shift was the sweep's ORDER: in POST, BC4 is the first query in its process to use the generic `projectStep`.
+
+TEETH (`project-order-page.test.ts`, 9 tests). Seven pages are compared against an `identity()`-before-`project` oracle, each run three times, with the route count asserted. They cover both sort spellings, `desc` and `asc`, a page larger than its label, a sort by `n` with starts missing it, a `T.id` `by`, an in-degree sort key, and fewer `by`s than keys. There is also a duplicate-key case (`project('d', 'd')`, where the LAST `by` wins the key) checked against the oracle and asserted to decline, and a decline case: a fallible non-sort `by`, a key outside the project, an uncapped `order`, and a sort by `n` beside a traversal `by`.
+
+| Mutant (new test)                               | Failures                                                                                                   |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| every `by` admitted                             | 1                                                                                                          |
+| the sort key read from the first key            | 5                                                                                                          |
+| the direction dropped                           | 5                                                                                                          |
+| the label ignored                               | 4                                                                                                          |
+| duplicate keys admitted                         | 1 (a test was ADDED for it after it survived the first pass)                                               |
+| the `limit` ignored                             | survives, REDUNDANT: normalization folds the `limit` into `order.cap`; `vertexOrderPage` has the same line |
+| the adjacency reduction skipped (`evalBy` only) | survives, EQUIVALENT: `evalBy` computes the same value, only slower                                        |
+
+MEASURED: the A/B above, two rounds alternated, load ~1.2-3.4. The arm was asserted with `grep -c` on `projectOrderPage(plan, graph, ctx)` (0 / 1).
+
+GATES. `bun run typecheck` / `lint` 0; `fmt:check` 0 over this change (the foreign `packages/gremlin/GAPS.md` indent edit still fails it and is not part of it); gql `bun test` 11787 / 0; gremlin 11849 / 0; `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3670: SHIPPED (~1.9x, MEMORY 1.73M -> under 5k objects, TS Gremlin; census BJ2, the top object row of the fresh Gremlin census) — `E().order().by(w, desc).limit(5).inV().values(n)` built a traverser for EVERY edge, 1.6M a run, only to keep five. Item 3622 had left it there on purpose: its far-end element top-k reads a CURSOR, and over a walk without one it read `drain` and cost MORE (1.75M -> 3.33M). A first cut fed the heap from `graph.edgesById` at item 3622's own site in `index.ts`. It measured NOTHING, because no fused projected walk takes a bare `E()` (`fusedProjectedValues` returns undefined for it), so that site is never reached and the object is the GENERIC pipeline's traverser. The shipped rung is the edge twin of item 3632's `vertexOrderPage`. `edgeOrderPage` (`edge-order-page.ts`) sits in the same chain, right after it. It takes a bare `E()` (no ids, no path read), parses the rest with item 3568's `fusableProjectedElementTopK`, and hands `graph.edgesById.values()` to `elementTopKProjectedWalk`. The map iterates in insertion order, the generic `E()` scan's order, so ties keep the same edges in the same order. A deleted-then-re-added edge in the test pins that.
 
 | Row (census fixture, one process per arm and round, dist rebuilt per arm) | PRE                                           | POST                       |
@@ -134175,7 +134201,7 @@ THE REFRESHED GREMLIN CENSUS (`census-full-3670.log` in the scratchpad; timings 
 
 - the BEo18 oracle (1.73M);
 - BG5a / BG5b (held, item 2916);
-- BC5 / BC4 `project` pages (~268k);
+- ~~BC5~~ / BC4 `project` pages (~268k); (BC5 taken by item 3671; BC4's rows ARE its output, 3 objects per row)
 - BFv1 `local(out().values(n).sum()).max()` (210k);
 - BC17 `values(n).order().by(desc).limit(5)` and BDz1 `V().values(n).groupCount()` (~200k, the latter under the `groupCount` order decision).
 
