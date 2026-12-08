@@ -134153,21 +134153,21 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
 ## Item 3670: SHIPPED (~1.9x, MEMORY 1.73M -> under 5k objects, TS Gremlin; census BJ2, the top object row of the fresh Gremlin census) — `E().order().by(w, desc).limit(5).inV().values(n)` built a traverser for EVERY edge, 1.6M a run, only to keep five. Item 3622 had left it there on purpose: its far-end element top-k reads a CURSOR, and over a walk without one it read `drain` and cost MORE (1.75M -> 3.33M). A first cut fed the heap from `graph.edgesById` at item 3622's own site in `index.ts`. It measured NOTHING, because no fused projected walk takes a bare `E()` (`fusedProjectedValues` returns undefined for it), so that site is never reached and the object is the GENERIC pipeline's traverser. The shipped rung is the edge twin of item 3632's `vertexOrderPage`. `edgeOrderPage` (`edge-order-page.ts`) sits in the same chain, right after it. It takes a bare `E()` (no ids, no path read), parses the rest with item 3568's `fusableProjectedElementTopK`, and hands `graph.edgesById.values()` to `elementTopKProjectedWalk`. The map iterates in insertion order, the generic `E()` scan's order, so ties keep the same edges in the same order. A deleted-then-re-added edge in the test pins that.
 
-| Row (census fixture, one process per arm and round, dist rebuilt per arm) | PRE | POST |
-| --- | --- | --- |
-| BJ2 `E().order().by(w, desc).limit(5).inV().values(n)` | 90.7 / 88.5 ms, 1,745,173 / 1,708,814 objects | 45.4 / 47.8, none above 5k |
-| `E().order().by(w, desc).limit(5).values(w)` (an earlier rung's; flat) | 61.7 / 54.6 | 52.2 / 60.0 |
-| `E().count()` (control) | 0.2 / 0.1 | 0.1 / 0.1 |
+| Row (census fixture, one process per arm and round, dist rebuilt per arm) | PRE                                           | POST                       |
+| ------------------------------------------------------------------------- | --------------------------------------------- | -------------------------- |
+| BJ2 `E().order().by(w, desc).limit(5).inV().values(n)`                    | 90.7 / 88.5 ms, 1,745,173 / 1,708,814 objects | 45.4 / 47.8, none above 5k |
+| `E().order().by(w, desc).limit(5).values(w)` (an earlier rung's; flat)    | 61.7 / 54.6                                   | 52.2 / 60.0                |
+| `E().count()` (control)                                                   | 0.2 / 0.1                                     | 0.1 / 0.1                  |
 
 The same answer (`[31,66,101,136,171]`).
 
 TEETH (`edge-order-page.test.ts`, 9 tests). Seven pages are compared against an `identity()`-after-`E()` oracle, which the rung declines, so `orderStep` pages the generic stream. Each is run three times, and the route count is asserted (3 per case). The `values(w)` page is the exception (0): an earlier rung answers it. The suite also holds a tie-order pin (a re-added edge sorts last among its ties) and a decline case (a filtered source and an id-seeded source).
 
-| Mutant (new test + `element-top-k-far.test.ts`) | Result |
-| --- | --- |
-| the bare check dropped (`E(ids)` admitted) | 1 failure |
-| the map walked in reverse (tie order) | 7 failures |
-| the `readsPath` guard dropped | survives, REDUNDANT (item 1016): the parser admits only `E`, `order`, `limit`, `inV`/`outV` and `values`/`id`, so no admitted plan reads a path |
+| Mutant (new test + `element-top-k-far.test.ts`) | Result                                                                                                                                          |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| the bare check dropped (`E(ids)` admitted)      | 1 failure                                                                                                                                       |
+| the map walked in reverse (tie order)           | 7 failures                                                                                                                                      |
+| the `readsPath` guard dropped                   | survives, REDUNDANT (item 1016): the parser admits only `E`, `order`, `limit`, `inV`/`outV` and `values`/`id`, so no admitted plan reads a path |
 
 MEASURED: the A/B above, two rounds alternated, load ~5-7 (another project's build had just finished). The arm was asserted with `grep -c` on `edgeOrderPage(plan, graph, ctx)` (0 / 1). The first cut's null was found by a warm object probe (`E().order()…limit(5)` 1.6M objects, `E().count()` 0), and its route-counter reading of 0 was the two-module-copies trap: the probe imported the counter from source, while `run` came from the built dist.
 
