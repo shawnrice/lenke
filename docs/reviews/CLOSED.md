@@ -134151,6 +134151,38 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3648: SHIPPED (~1.2x, MEMORY 1.11M -> 783k objects, TS GQL; census L11) — `withPrefixBindings` (item 2977: a rung-answered `MATCH … WITH <aggregate>` prefix becomes the bindings later clauses read) built each binding as `new Map(Object.entries(row))`: an entries array and a `[key, value]` pair per column, per row. Each binding is now filled by `for…in` over the row's OWN keys, in the order `Object.entries` lists them, and the `WITH … WHERE` is applied as each binding is built rather than as a second filtered array. In the L family process, two rounds:
+
+| Row                                                                                | PRE                               | POST                 |
+| ---------------------------------------------------------------------------------- | --------------------------------- | -------------------- |
+| L11 `MATCH (a:Q)-[:E]->(b) WITH b, count(*) AS d WHERE d > 1 RETURN b.n … LIMIT 5` | 87.1 / 92.9 ms, 1,111,229 objects | 73.7 / 74.0, 783,375 |
+
+The same page. The remainder is the grouped rows themselves and the general clauses after the `WITH`.
+
+ALSO PRICED THIS TICK:
+
+- B7 / cB4 (`FOR`): already worked by item 3551, with the rest on the general path. B7's `sum(x * a.n)` folded
+  algebraically would re-associate a float sum, which is not exact.
+- D12: item 3502's, on the TRAIL owner decision.
+- S3: a general-path `WITH … ORDER BY … LIMIT` over ~66k starts, unpriced.
+- The CSR build in L11's profile was first-run only: 264 ms, then 67-98 ms steady.
+
+### TEETH
+
+`with-prefix.test.ts` gains a `WITH … WHERE` that is NULL for some groups: `k > 0` where `z.k` is null on some vertices.
+
+| Mutant (full gql suite)  | Failures                               |
+| ------------------------ | -------------------------------------- |
+| a column dropped         | 180                                    |
+| the `WITH WHERE` ignored | 20                                     |
+| a NULL `WHERE` kept      | 0, then 1 once the null case was added |
+
+MEASURED in the L family process, two rounds alternated, load ~1.7-2.4. The arm was asserted in Python on
+`for (const key in row)` (0 / 1). The controls were flat: L10 15.5 / 15.7 -> 17.1 / 15.5; L12 7.9 / 8.0 -> 8.3 / 8.6.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11295 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0
+(no divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3647: SHIPPED (~1.3-1.6x, MEMORY 1.15-1.4M -> 330-400k objects, TS GQL; census G4 / G10 / R6, whose item 3429 priced the time "near floor" and left the strings) — `objectKeyInterner` (`rows.ts`) keyed a list group key through `valueKey`, which builds intermediate strings per row (`labels(b)` = `['P']` -> `sP`, `[sP,`, `[sP,]`). It now keys a ONE-string list through a string-keyed map, and a TWO-string list through a nested map (no string built at all). On a miss each path still computes `valueKey` and registers the STRUCTURAL symbol (`objectKeys`), so every spelling of the same key meets the same group.
 
 | Row                                                                | PRE                                               | POST                                  |

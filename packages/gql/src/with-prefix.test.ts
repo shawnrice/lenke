@@ -77,6 +77,8 @@ describe('a WITH prefix answered by a rung (item 2977)', () => {
     ['WITH z, count(*) AS c', 'MATCH (z)-[:E]->(y:Q) RETURN y.n AS y, sum(c) AS s'],
     ['WITH z, max(a.n) AS hi', 'RETURN hi, count(*) AS c'],
     ['WITH count(*) AS total', 'RETURN total * 2 AS t'],
+    // Item 3648: a WITH WHERE that is NULL for some groups (`k` is null on some vertices): UNKNOWN drops the row.
+    ['WITH z.k AS k, count(*) AS c WHERE k > 0', 'RETURN count(*) AS n, sum(c) AS s'],
   ];
 
   for (const [w, rest] of cases) {

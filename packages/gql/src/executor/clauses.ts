@@ -2283,12 +2283,28 @@ const withPrefixBindings = (
     return undefined;
   }
 
-  const bindings: Binding[] = rows.map((row) => new Map(Object.entries(row)));
   const { where } = w;
+  const bindings: Binding[] = [];
 
-  return where === undefined
-    ? bindings
-    : bindings.filter((b) => asTruth(where({ binding: b, params, graph })) === true);
+  // Item 3648: each row's Map filled by `for…in` over its OWN keys, in the order `Object.entries` lists them, instead of
+  // `new Map(Object.entries(row))`: an entries array and a `[key, value]` pair per column per row (census L11's
+  // ~170k grouped rows built ~500k arrays here). The `WITH … WHERE` is applied as each binding is built, not as a
+  // second filtered array.
+  for (const row of rows) {
+    const b = new Map<string, unknown>();
+
+    for (const key in row) {
+      if (Object.hasOwn(row, key)) {
+        b.set(key, row[key]);
+      }
+    }
+
+    if (where === undefined || asTruth(where({ binding: b, params, graph })) === true) {
+      bindings.push(b);
+    }
+  }
+
+  return bindings;
 };
 
 let withSuffixRuns = 0;
