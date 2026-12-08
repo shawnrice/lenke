@@ -161,3 +161,76 @@ describe('a grouped aggregate over a hop with an edge filter (item 3286)', () =>
     }
   });
 });
+
+// Item 3644: a `WHERE` that is ONE cross-end comparison (`a.n < b.n`, either side order) through the same walk. ORACLE:
+// `WITH a, b, abs(1) AS one`, which no rewrite folds away (item 3604 found a bare `WITH` can be).
+describe('a grouped aggregate over a hop with a cross-end comparison (item 3644)', () => {
+  const g = build(false);
+  const anchors = ['(a:P)', '(a:Q)', '(a)'];
+  const hops = ['-[:E]->(b)', '-[r:E]->(b)', '<-[:E]-(b)', '-[:F]->(b)'];
+  const wheres = ['a.n < b.n', 'b.n >= a.n', 'a.k = b.k', 'a.n <> b.k'];
+  const rets = [
+    'a.k AS k, sum(b.n) AS s',
+    'a.k AS k, avg(b.n) AS m, min(b.n) AS lo, max(a.n) AS hi, count(*) AS c',
+    'b.k AS k, sum(a.n) AS s, count(b.n) AS c',
+  ];
+
+  for (const anchor of anchors) {
+    for (const hop of hops) {
+      for (const where of wheres) {
+        for (const ret of rets) {
+          const head = `MATCH ${anchor}${hop} WHERE ${where}`;
+          const text = `${head} RETURN ${ret}`;
+
+          test(text, () => {
+            const want = bag(query(g, `${head} WITH a, b, abs(1) AS one RETURN ${ret}`));
+            const route = routeOf(text);
+
+            expect(route).not.toBeNull();
+            expect(bag(route!(g, {}))).toEqual(want);
+            expect(bag(query(g, text))).toEqual(want);
+          });
+        }
+      }
+    }
+  }
+
+  test('not vacuous: the comparison drops some edges and keeps others', () => {
+    const all = query(g, 'MATCH (a:P)-[:E]->(b) RETURN count(*) AS c')[0].c as number;
+    const kept = query(g, 'MATCH (a:P)-[:E]->(b) WHERE a.n < b.n RETURN count(*) AS c')[0]
+      .c as number;
+
+    expect(kept).toBeGreaterThan(0);
+    expect(kept).toBeLessThan(all);
+  });
+
+  test('a string compared and summed fails the same way on both paths', () => {
+    const h = build(true);
+    const text = 'MATCH (a:P)-[:E]->(b) WHERE a.k <= b.k RETURN a.k AS k, sum(b.n) AS s';
+    let message = '';
+
+    try {
+      query(
+        h,
+        'MATCH (a:P)-[:E]->(b) WHERE a.k <= b.k WITH a, b, abs(1) AS one RETURN a.k AS k, sum(b.n) AS s',
+      );
+    } catch (error) {
+      ({ message } = error as Error);
+    }
+
+    expect(message).not.toBe('');
+    expect(() => routeOf(text)!(h, {})).toThrow(message);
+  });
+
+  test('declines: a conjunction, a single-end comparison, a literal comparison, a labelled far end', () => {
+    for (const text of [
+      // A labelled far end: the general path orients from it, so its row order is far-driven.
+      'MATCH (a:P)-[:E]->(b:Q) WHERE a.n < b.n RETURN a.k AS k, sum(b.n) AS s',
+      'MATCH (a:P)-[:E]->(b) WHERE a.n < b.n AND a.k = 1 RETURN a.k AS k, sum(b.n) AS s',
+      'MATCH (a:P)-[:E]->(b) WHERE a.n < a.k RETURN a.k AS k, sum(b.n) AS s',
+      'MATCH (a:P)-[:E]->(b) WHERE b.n > 3 RETURN a.k AS k, sum(b.n) AS s',
+    ]) {
+      expect(routeOf(text)).toBeNull();
+    }
+  });
+});

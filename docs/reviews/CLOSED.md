@@ -134151,6 +134151,59 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3644: SHIPPED (~2.2x, MEMORY 5.8M -> 51k objects, TS GQL; census B12, from a full GQL census sweep `gql-census-full-3644.log`) — item 3286's edge-filtered grouped aggregate (`detectEdgeFilteredGroupedAggregate`) admitted only a `WHERE` reading the relationship. It now also admits ONE cross-end comparison of two END properties (`a.n < b.n`, either side order: item 3138's `compareOf` form), as an edge test (`pairFilterOf`) that binds both ends off the edge and evaluates the COMPILED `WHERE`, keeping the row only when TRUE. Nulls, NaN and cross-type pairs are decided by the general path's own expression, in this walk's start-driven visit order. In the B family process, two rounds:
+
+| Row                                                                        | PRE                                 | POST                  |
+| -------------------------------------------------------------------------- | ----------------------------------- | --------------------- |
+| B12 `MATCH (a:Q)-[:E]->(b) WHERE a.n < b.n RETURN a.k AS k, sum(b.n) AS s` | 285.6 / 294.9 ms, 5,803,612 objects | 132.2 / 136.9, 50,958 |
+
+The same groups. The remaining ~50k objects are one Set iterator per start (`edgesOfTypes`).
+
+### TWO GATES, EACH FOR A REASON THAT WAS SEEN
+
+1. ONE COMPARISON ONLY. A conjunct reading a single end could let the general path seed that end from an index, which
+   reorders rows and so a float sum (item 553's seed hazard).
+2. AN UNLABELLED FAR END ONLY. The first cut admitted a labelled far end, and the full gql suite failed 4 tests (items
+   3109 and 3097) on ROW ORDER alone: identical multisets, different positions. A labelled far end makes the general
+   path orient from the FAR node (`rewrites.ts`), so its rows come far-driven. Row order is unspecified by contract,
+   but those tests compare positionally against the general path, and a rung need not be the one to move it. So the
+   gate holds, and B12 (unlabelled far) is unaffected.
+
+A grouped pair-filtered `count(*)` (no census row) was probed alternated at 200,000 vertices / fanout 8: 120.1 / 118.0
+-> 119.6 / 124.8 ms, neutral.
+
+### TEETH (`edge-filtered-grouped-aggregate.test.ts`, +148 tests)
+
+The cases cover three anchors × four hops (out, a named rel, `<-`, another type) × four comparisons (`<`, `>=` reversed, `=`,
+`<>` across keys) × three RETURNs. Each is checked against a `WITH a, b, abs(1) AS one` oracle (item 3604: a bare
+`WITH` can be folded away) as a multiset. Also covered: non-vacuity (the comparison drops some edges and keeps others),
+a string comparison and sum raising identically, and declines for a conjunction, a single-end comparison, a literal
+comparison and a labelled far end.
+
+| Mutant (full gql suite)   | Failures |
+| ------------------------- | -------- |
+| a null comparison passing | 148      |
+| the direction ignored     | 31       |
+| conjunctions admitted     | 11       |
+
+MEASURED in the B family process, two rounds alternated, load ~2.5-3.1. The arm was asserted in Python on
+`const pairFilterOf` (0 / 1). The controls were flat: B11 67.0 / 63.4 -> 64.9 / 62.6; B13 59.9 / 44.0 -> 48.2 / 48.9.
+
+THE GQL SWEEP, for the next items, by time (ms) and objects:
+
+- R11 398 (linearity REFUTED, item 3423);
+- cA17 / L3 ~300, a `collect(…)[0]` answer depending on collect order (item 2404: not a target);
+- I10 338 / 4M (a string-concat key page; item 3307 gained nothing);
+- bW20 317;
+- bZ6 290;
+- G9 265;
+- bY7 257;
+- cB12 204 / 3.2M;
+- cEg1-3 (general grouped folds) 3.2-3.6M objects.
+
+GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11284 / 0; gremlin 11831 / 0; `bun run fuzz` 57 / 0 (no
+divergence logged); native `bun test` 3060 / 0. No Rust change.
+
 ## Item 3643: SHIPPED (~1.75x, TS Gremlin; census BDx5, a RUNG-PRECEDENCE gap) — `edgeFilteredChainCount` (item 2963, forward walk counts over filtered edge segments) sits above `edgeFilterWalkCount` (item 3265, one per-edge tally plus walk weights). It took `<plain vertex hops>.outE|inE(T).has(…).inV|outV().count()`, which the lower rung answers ~1.7x faster:
 
 - A probe with the chain rung disabled read BDx5 at 71.7 ms, against 124.3.

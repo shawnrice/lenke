@@ -14,17 +14,20 @@
  * rung's own (`optionalEdgeFilterOf`, `hopKeyedCountStar`, `groupIndex`), so both rungs agree on what passes and on
  * which keys are equal.
  */
-import type { Graph, Vertex } from '@lenke/core';
+import type { Edge, Graph, Vertex } from '@lenke/core';
 
 import type { Clause, Expr } from '../ast.js';
 import { candidateVertexSource, matchesLabel } from '../graph-queries.js';
 import { edgesOfTypes, relTypeNames } from './adjacency.js';
-import { aggregateOverValues } from './core.js';
+import { aggregateOverValues, compileExpr } from './core.js';
 import type { CClause, Params, Row } from './core.js';
 import { detectGroupedHopCount, plainOneHop, relVarInert } from './grouped-hop.js';
+import { compareOf } from './hop-compare-count.js';
 import { plainNode, plainRel } from './hop-sides.js';
 import { hopKeyedCountStar, keyedCountRow, optionalEdgeFilterOf } from './optional-hop.js';
+import { envFor } from './predicates.js';
 import { objectKeyInterner } from './rows.js';
+import { asTruth } from './scalars.js';
 import {
   groupedAccs,
   groupedSortApplier,
@@ -204,7 +207,14 @@ export const detectEdgeFilteredGroupedAggregate = (
     return null;
   }
 
-  const edgeOk = pinsEdges(m.where) ? null : optionalEdgeFilterOf(m.where, rel.variable, ends);
+  const edgeOk = pinsEdges(m.where)
+    ? null
+    : (optionalEdgeFilterOf(m.where, rel.variable, ends) ??
+      // Item 3644: only with an UNLABELLED far end. A labelled far end makes the general path orient from the FAR node
+      // (`rewrites.ts`), so its rows arrive in a far-driven order this start-driven walk would not reproduce.
+      (far.label === undefined
+        ? pairFilterOf(m.where, rel.variable, start.variable, far.variable, rel.direction === 'out')
+        : null));
   const picked = groupedAccs(ret.projection.items, proj.items, null, true);
 
   if (edgeOk === null || edgeOk === undefined || picked === null) {
@@ -313,6 +323,46 @@ export const detectEdgeFilteredGroupedAggregate = (
 };
 
 export type Acc = NonNullable<ReturnType<typeof groupedAccs>>['accs'][number];
+
+/**
+ * Item 3644: a `WHERE` that is ONE cross-end comparison of two END properties (`a.n < b.n`, either side order: the
+ * `compareOf` form, item 3138), as an edge test that binds both ends off the edge and evaluates the COMPILED `WHERE`,
+ * keeping the row only when it is TRUE. The general path's own expression decides nulls, NaN and cross-type pairs, in
+ * the general path's own visit order (this walk's `candidateVertexSource` then the start's typed bucket). ONE comparison
+ * only: a conjunct reading a single end could let the general path seed that end from an index, which reorders the
+ * rows (and a float sum with them), the seed hazard item 553 recorded. Census B12
+ * `MATCH (a:Q)-[:E]->(b) WHERE a.n < b.n RETURN a.k AS k, sum(b.n) AS s` ran the general path (327 ms, 5.2M objects).
+ */
+const pairFilterOf = (
+  where: Expr | undefined,
+  relVar: string | undefined,
+  startVar: string | undefined,
+  farVar: string | undefined,
+  out: boolean,
+):
+  | ((edge: Edge, binding: Map<string, unknown>, params: Params, graph: Graph) => boolean)
+  | null => {
+  if (
+    where === undefined ||
+    startVar === undefined ||
+    farVar === undefined ||
+    startVar === farVar ||
+    relVar === startVar ||
+    relVar === farVar ||
+    compareOf(where, startVar, farVar) === null
+  ) {
+    return null;
+  }
+
+  const test = compileExpr(where);
+
+  return (edge, binding, params, graph) => {
+    binding.set(startVar, out ? edge.from : edge.to);
+    binding.set(farVar, out ? edge.to : edge.from);
+
+    return asTruth(test(envFor(binding, params, graph))) === true;
+  };
+};
 
 type DirectArg = { readonly far: boolean; readonly key: string } | undefined;
 
