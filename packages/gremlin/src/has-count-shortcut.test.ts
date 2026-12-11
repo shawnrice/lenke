@@ -186,10 +186,11 @@ describe('the tally answers what the pipeline answers', () => {
     const plan = traversal(V(), has('age', not(gt(44))), count());
     const [piped, tallied] = both(plan);
 
-    // `not(gt(44))` is TRUE of a missing and a null `age`, which is the asymmetry that makes this
-    // worth asserting rather than assuming: 14 - 7 = 7, not 12 - 7 = 5.
-    expect(piped).toBe(7);
-    expect(tallied).toBe(7);
+    // `not(gt(44))` is TRUE of a stored null `age` and, since item 3697 (owner ruling 2026-12-09, as TinkerPop:
+    // `has(k, p)` requires the key for every `p`), FALSE of a missing one: 5 ages at or below 44, plus `nullage`.
+    // Before it the missing key passed too and this was 7.
+    expect(piped).toBe(6);
+    expect(tallied).toBe(6);
   });
 
   test('a cross-type comparison matches nothing and does not throw', () => {

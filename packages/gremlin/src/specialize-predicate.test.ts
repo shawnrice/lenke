@@ -180,12 +180,13 @@ describe('the cases the derivation turns on', () => {
     expect(matches(neq(Number.NaN), Number.NaN)).toBe(true);
   });
 
-  it('`neq` is TRUE for a MISSING value, on both paths', () => {
-    // Not `value != null && …` — `neq` has no presence guard, so an absent key does not equal the
-    // operand and therefore satisfies `neq`. A specialization that added a presence guard (copying
-    // the ordering arms' shape) would flip this.
-    expect(specializePredicate(neq(1))?.(undefined)).toBe(true);
-    expect(matches(neq(1), undefined)).toBe(true);
+  it('`neq` is FALSE for a MISSING value and TRUE for a stored null, on both paths', () => {
+    // Item 3697 (owner ruling 2026-12-09, as TinkerPop 3.7.3): `has(k, neq(v))` REQUIRES the key, so an absent key
+    // (`undefined`) fails `neq`, while a stored null is a value that is not 1 and passes. Before it `neq` had no
+    // presence guard and an absent key satisfied it (items 2488 / 2489). The guard must not be `!= null`, which would
+    // drop the stored null too.
+    expect(specializePredicate(neq(1))?.(undefined)).toBe(false);
+    expect(matches(neq(1), undefined)).toBe(false);
     expect(specializePredicate(neq(1))?.(null)).toBe(true);
     expect(matches(neq(1), null)).toBe(true);
   });

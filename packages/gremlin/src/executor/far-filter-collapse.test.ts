@@ -123,20 +123,19 @@ describe('the collapsed single-`has` far filter answers what `survives` answers'
     ]);
   });
 
-  test('`neq` ADMITS A MISSING KEY, and both branches must agree that it does', () => {
+  test('`neq` REQUIRES THE KEY and keeps a stored null, and both branches must agree', () => {
     /**
      * This is the case where a specialized predicate and `matches` could plausibly disagree, so it
-     * gets a literal AND the oracle. Specialized `neq` is `v !== 1`, and a far vertex with no `k`
-     * reads `undefined`, which is `!== 1` — so `d` SURVIVES. `e`'s present null does too.
+     * gets a literal AND the oracle. Since item 3697 (owner ruling 2026-12-09, as TinkerPop) `has(k, p)` requires the
+     * key for every `p`: specialized `neq` is `v !== undefined && v !== 1`, so `d` (no `k`) is DROPPED, while `e`'s
+     * present null is a value that is not 1 and survives. Before it `d` survived too.
      *
-     * DERIVED: keeps `b`(20), `d`(40), `e`(50); `s` is not a far end of anything.
+     * DERIVED: keeps `b`(20), `e`(50); `s` is not a far end of anything.
      */
-    expect(toArray(traversal(V(), out('E'), has('k', neq(1)), values('n')), g)).toEqual([
-      20, 40, 50,
-    ]);
+    expect(toArray(traversal(V(), out('E'), has('k', neq(1)), values('n')), g)).toEqual([20, 50]);
     expect(
       toArray(traversal(V(), out('E'), has('k', neq(1)), hasLabel('P'), values('n')), g),
-    ).toEqual([20, 40, 50]);
+    ).toEqual([20, 50]);
   });
 
   test('`gt` REJECTS a missing key where `neq` admits it — the contrast is the point', () => {

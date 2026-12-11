@@ -467,7 +467,8 @@ export const specializePredicate = (pred: Predicate): ((value: unknown) => boole
         return undefined;
       }
 
-      return pred.op === 'eq' ? (v) => v === b : (v) => v !== b;
+      // `neq` requires the key, as `matches` does (item 3697): an absent key reads `undefined`.
+      return pred.op === 'eq' ? (v) => v === b : (v) => v !== undefined && v !== b;
     }
 
     case 'gt':
@@ -513,7 +514,13 @@ export const specializePredicate = (pred: Predicate): ((value: unknown) => boole
         return undefined;
       }
 
-      return pred.op === 'within' ? test : (v) => !test(v);
+      // An absent key (`undefined`) fails both, as in `matches` (item 3697). `within`'s own test can only admit it when
+      // the list holds `undefined`, so only then does it pay the guard.
+      if (pred.op === 'without') {
+        return (v) => v !== undefined && !test(v);
+      }
+
+      return pred.values.includes(undefined) ? (v) => v !== undefined && test(v) : test;
     }
 
     default:
@@ -563,6 +570,14 @@ const memberTest = (values: readonly unknown[]): ((v: unknown) => boolean) | und
 };
 
 export const matches = (pred: Predicate, value: unknown): boolean => {
+  // AN ABSENT KEY FAILS EVERY PREDICATE (owner ruling 2026-12-09, item 3697), as TinkerPop 3.7.3's `has(k, p)` requires
+  // the key for every `p`: `has(k, neq(3))` and `has(k, without(…))` used to ADMIT an element lacking `k` (items 2488 /
+  // 2489), the one place lenke conflated `has(k, neq(v))` with `not(has(k, eq(v)))`. The missing-or-different question
+  // is spelled `not(has(k, eq(v)))`. A stored null is a value and still reaches the cases below: null passes `neq(3)`.
+  if (value === undefined) {
+    return false;
+  }
+
   switch (pred.op) {
     // Item 1140. PRESENCE — the one predicate that does not read the value. `undefined` is the
     // ONLY absence marker a property read can produce: a written `undefined` is ABSENT, as in JSON

@@ -78,10 +78,11 @@ fn dict_column_string_filter_matches_all_ops() {
         cnt("g.V().has('city', eq('oslo')).count()"),
         want(&|c| c == "oslo")
     );
-    // neq keeps present-and-unequal PLUS the 2 absent nodes (Not(And(exists,eq)) 3VL).
+    // neq keeps present-and-unequal ONLY: `has(k, p)` requires the key (owner ruling 2026-12-09, item 3697), so the
+    // 2 absent nodes drop (they were kept under the old `Not(And(exists, eq))` lowering).
     assert_eq!(
         cnt("g.V().has('city', neq('oslo')).count()"),
-        want(&|c| c != "oslo") + 2
+        want(&|c| c != "oslo")
     );
     assert_eq!(cnt("g.V().has('city', eq('nowhere')).count()"), 0);
     assert_eq!(
@@ -144,7 +145,7 @@ fn repeat_times_one_equals_explicit_hop() {
 /// The GQL differential engine already pins this against the TS engine; here we lock the row
 /// set directly on a graph where some nodes lack the key.
 #[test]
-fn has_neq_keeps_absent_and_unequal() {
+fn has_neq_requires_the_key() {
     let mut b = Builder::default();
     // ids 0..30: age = i % 5; ids 30..40: NO age at all.
     for i in 0..30u32 {
@@ -158,11 +159,14 @@ fn has_neq_keeps_absent_and_unequal() {
         Value::Num(x) => *x as i64,
         other => panic!("not a count: {other:?}"),
     };
-    // neq(2): drop the 6 present nodes with age==2 (i in {2,7,12,17,22,27}); keep the
-    // other 24 present + ALL 10 absent = 34.
-    assert_eq!(cnt("g.V().has('age', neq(2)).count()"), 34);
-    // neq over a value NO present node has (age==99): keep all 30 present + 10 absent.
-    assert_eq!(cnt("g.V().has('age', neq(99)).count()"), 40);
+    // Owner ruling 2026-12-09 (item 3697): `has(k, p)` REQUIRES the key for every `p`, as TinkerPop 3.7.3 does, so
+    // the 10 absent nodes are dropped (this test was `has_neq_keeps_absent_and_unequal`, pinning 34 and 40).
+    // neq(2): drop the 6 present nodes with age==2 (i in {2,7,12,17,22,27}); keep the other 24 present.
+    assert_eq!(cnt("g.V().has('age', neq(2)).count()"), 24);
+    // neq over a value NO present node has (age==99): keep all 30 present, none of the 10 absent.
+    assert_eq!(cnt("g.V().has('age', neq(99)).count()"), 30);
+    // "Missing or different" is `not(has(k, eq(v)))`: the 24 plus all 10 absent.
+    assert_eq!(cnt("g.V().not(has('age', eq(2))).count()"), 34);
     // Sanity: eq(2) is the complement over PRESENT nodes only — 6.
     assert_eq!(cnt("g.V().has('age', eq(2)).count()"), 6);
 }

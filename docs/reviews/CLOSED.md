@@ -128729,7 +128729,7 @@ surface and the cross-engine contract covers values, not row counts, only by imp
 GATES. `bun run fmt` 0; `bun run lint` 0; `bun run fmt:check` 0; `bun run check` 0. No engine change —
 one probe added, `empty-window-probe-2487.ts`, documented in `PROBES.md`.
 
-## Item 2488 — **A WRONG ANSWER IN A VERY COMMON SHAPE: `has(k, neq(v))` and `has(k, without(…))` INCLUDE elements that lack `k` entirely, where TinkerPop EXCLUDES them.** `has('age', neq(29))` returns `lop` and `ripple`, which have no `age` at all. **And a source comment in `gremlin.rs` asserts TinkerPop behaves the way lenke does — the console says it does not.** FOURTH owner decision, because both engines implement the comment (**AND ITEM 2490 SETTLES WHAT IT IS: the GQL surface is ISO-CORRECT on all 13 rows, so the two surfaces of one engine DISAGREE — `WHERE k <> 'x'` excludes vertices lacking `k` while `has(k, neq(x))` includes them. Not a semantics choice; an internal inconsistency where ISO and TinkerPop both agree with the GQL side.** NARROWED AT ITEM 2489: the defect is EXACTLY `neq` and `without` — every ORDERING predicate agrees — and it is a CONFLATION with `not(has(k, eq(v)))`, which already gives TinkerPop's answer, so existing callers have a spelling that keeps working and the fix is LOWER-RISK than stated here**)
+## Item 2488 — (FIXED at item 3697 by owner ruling: `has(k, p)` requires the key in both engines) **A WRONG ANSWER IN A VERY COMMON SHAPE: `has(k, neq(v))` and `has(k, without(…))` INCLUDE elements that lack `k` entirely, where TinkerPop EXCLUDES them.** `has('age', neq(29))` returns `lop` and `ripple`, which have no `age` at all. **And a source comment in `gremlin.rs` asserts TinkerPop behaves the way lenke does — the console says it does not.** FOURTH owner decision, because both engines implement the comment (**AND ITEM 2490 SETTLES WHAT IT IS: the GQL surface is ISO-CORRECT on all 13 rows, so the two surfaces of one engine DISAGREE — `WHERE k <> 'x'` excludes vertices lacking `k` while `has(k, neq(x))` includes them. Not a semantics choice; an internal inconsistency where ISO and TinkerPop both agree with the GQL side.** NARROWED AT ITEM 2489: the defect is EXACTLY `neq` and `without` — every ORDERING predicate agrees — and it is a CONFLATION with `not(has(k, eq(v)))`, which already gives TinkerPop's answer, so existing callers have a spelling that keeps working and the fix is LOWER-RISK than stated here**)
 
 ### HOW THIS WAS REACHED, which is not where I was looking
 
@@ -128794,7 +128794,7 @@ chosen, not stumbled into.
 GATES. `bun run fmt` 0; `bun run lint` 0; `bun run check` 0. No engine change — one probe added,
 `textp-probe-2488.ts`, documented in `PROBES.md`.
 
-## Item 2489 — **ITEM 2488's DEFECT IS BOUNDED TO EXACTLY `neq` AND `without`, and it is a CONFLATION rather than a plain wrong answer: lenke's `has(k, neq(v))` returns what its own `not(has(k, eq(v)))` returns, where TinkerPop keeps those two forms DISTINCT.** Every ORDERING predicate agrees. 9 of 11 rows agree, which is what makes the two attributable — **and it makes the fix LOWER-RISK than item 2488 assumed**
+## Item 2489 — (FIXED at item 3697 by owner ruling) **ITEM 2488's DEFECT IS BOUNDED TO EXACTLY `neq` AND `without`, and it is a CONFLATION rather than a plain wrong answer: lenke's `has(k, neq(v))` returns what its own `not(has(k, eq(v)))` returns, where TinkerPop keeps those two forms DISTINCT.** Every ORDERING predicate agrees. 9 of 11 rows agree, which is what makes the two attributable — **and it makes the fix LOWER-RISK than item 2488 assumed**
 
 ### THE WORRY, AND IT DID NOT HAPPEN
 
@@ -129140,7 +129140,7 @@ pass / 0 fail; `packages/native` **1438 pass / 0 fail**; `bun run fuzz` clean on
 runs (the single failure seen once is the documented ~1-in-30 residual, present on the unmodified
 fuzzer at item 2492 and unrelated to a test-only addition).
 
-## Item 2494 — **THE FIX WORKS AND I AM NOT SHIPPING IT: a strict `!== null` guard at both `neq` sites takes the TS engine from `[7]` to `[6]`, matching Rust, GQL and ISO — but it turns red two existing tests that pin the stored-null behaviour DELIBERATELY, one of which warns against this exact change by name.** So item 2493's verdict was wrong: this is the FIFTH owner decision, not a defect
+## Item 2494 — (SETTLED at item 3697: the owner ruled for the TS / TinkerPop reading — a stored null passes `neq` — and NATIVE changed; the 2493 rows are promoted) **THE FIX WORKS AND I AM NOT SHIPPING IT: a strict `!== null` guard at both `neq` sites takes the TS engine from `[7]` to `[6]`, matching Rust, GQL and ISO — but it turns red two existing tests that pin the stored-null behaviour DELIBERATELY, one of which warns against this exact change by name.** So item 2493's verdict was wrong: this is the FIFTH owner decision, not a defect
 
 ### THE FIX, AND THAT IT WORKS
 
@@ -134150,6 +134150,39 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3697: FIXED (owner ruling 2026-12-09 #4; TS + Rust Gremlin) — negated predicates follow TinkerPop in both engines: `has(k, p)` REQUIRES the key for every `p`, and a stored null IS a value that passes `neq`
+
+THE RULING settles items 2488 / 2489 (the missing-key half) and item 2494's fifth owner decision (the stored-null half), both for TinkerPop 3.7.3, verified in gremlin-console with `allowNullPropertyValues` on `k` = 5, '5', null, absent, [1, 2], 3:
+
+| Query                            | TinkerPop                         | TS before | native before      | both now  |
+| -------------------------------- | --------------------------------- | --------- | ------------------ | --------- |
+| `values(k).is(neq(3))`           | 5, '5', null, [1,2]               | same      | drops null         | TinkerPop |
+| `has(k, neq(3))`                 | v5, vs5, vnull, vlist             | + vabsent | + vabsent, − vnull | TinkerPop |
+| `has(k, without(3, 5))`          | vs5, vnull, vlist                 | + vabsent | + vabsent, − vnull | TinkerPop |
+| `has(k, not(eq(3)))`             | v5, vs5, vnull, vlist             | + vabsent | + vabsent, − vnull | TinkerPop |
+| `has(k, eq(null))` / `neq(null)` | vnull / all but vnull and vabsent | same      | (text only)        | TinkerPop |
+| `not(has(k, eq(3)))`             | keeps vabsent                     | same      | same               | unchanged |
+
+THE CHANGE.
+
+- TS (`predicates.ts`): `matches` fails EVERY predicate for an absent key (`undefined`), which is TinkerPop's `has(k, p)` rule; a stored null still reaches the cases and passes `neq(3)`. `specializePredicate`'s `neq` and `without` fast paths carry the same guard, and `within` pays it only when its own list holds `undefined`. Item 3058's defensive `hasKey` before a non-key-required `has` (`valueTestSteps`) is gone.
+- Rust (`gremlin.rs`): `gremlin_eq` makes `eq(null)` a null test; `gremlin_not` lowers a negation (`neq`, `without`, `not(...)`) as "the positive test is not TRUE", so `null = 3` (unknown) passes it; `has_predicate` guards a negation, and any null test, with `PropertyExists`. It used to lower a negation as `NOT(PropertyExists AND base)`, keeping the key-less element and, under 3VL, dropping the stored null.
+
+TESTS MOVED, each to TinkerPop's answer: TS `specialize-predicate` (`neq` false on a missing value, true on a stored null), `within-membership` (`without` is the complement of `within` over the CARRIERS of `k`), `has-count-shortcut` (`not(gt(44))` 7 -> 6), `far-filter-collapse` (`neq(1)` drops the key-less far vertex); Rust `has_neq_requires_the_key` (was `has_neq_keeps_absent_and_unequal`, 34 / 40 -> 24 / 30, plus the `not(has(eq))` spelling at 34), `dict_column_string_filter_matches_all_ops` (no `+ 2`), `a_negative_predicate_drops_a_missing_key_like_every_predicate` (was `…_does_not_treat_a_missing_key_uniformly`). Item 2493's six `test.failing` rows (`stored-null-neq-2493.test.ts`) now PASS and are promoted to ordinary tests, as item 2494 said to do once the owner ruled.
+
+TEETH. `packages/native/src/negated-predicate-3697.test.ts` (new, 10 tests: TinkerPop's rows through both engines, the null literals through Gremlin text).
+
+| Mutant                                      | Failures |
+| ------------------------------------------- | -------- |
+| TS: an absent key reaches `matches`' cases  | 2        |
+| TS: specialized `neq` unguarded             | 2        |
+| TS: specialized `without` unguarded         | 1        |
+| Rust: a negation without the presence guard | 3        |
+| Rust: a negation as SQL `NOT`               | 6        |
+| Rust: `eq(null)` as SQL `=`                 | 2        |
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; `cargo clippy -D warnings` / `cargo fmt --check` 0; core `bun test` 563 / 0; gql 11798 / 0; gremlin 12227 / 0; `cargo test --release` 2338 / 0; native `bun test` 3082 / 0; `bun run fuzz` 57 / 0, no divergence logged.
 
 ## Item 3696: FIXED + SHIPPED (owner ruling 2026-12-09 #2; TS core + TS Gremlin) — a property written as `undefined` is ABSENT, as JSON has it; and item 2916's held fix ships: `has(k)` is a far filter of the hop-chain values walk (~11x on the row-emitting form)
 

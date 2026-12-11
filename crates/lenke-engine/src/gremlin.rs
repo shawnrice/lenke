@@ -494,12 +494,49 @@ impl MathParser<'_> {
     }
 }
 
+/// Gremlin equality against a literal: a stored null IS a value, so `eq(null)` matches it (a null test), where the
+/// SQL `= NULL` is unknown for everything. TinkerPop 3.7.3: `has(k, eq(null))` keeps exactly the stored nulls.
+fn gremlin_eq(left: &Expr, v: &Value) -> Expr {
+    if matches!(v, Value::Null) {
+        Expr::IsNull {
+            expr: Box::new(left.clone()),
+            negated: false,
+        }
+    } else {
+        Expr::Compare {
+            op: CompareOp::Eq,
+            left: Box::new(left.clone()),
+            right: Box::new(Expr::Lit(v.clone())),
+        }
+    }
+}
+
+/// A Gremlin NEGATION (`neq` / `without` / `not(...)`): the positive test is not TRUE. Not the SQL `NOT`, under which a
+/// stored null (`null = 3` is unknown) would fail `neq(3)`; TinkerPop 3.7.3 keeps it, and so does the pure-TS engine
+/// (owner ruling 2026-12-09, item 3697).
+fn gremlin_not(e: Expr) -> Expr {
+    Expr::Or(
+        Box::new(Expr::Not(Box::new(e.clone()))),
+        Box::new(Expr::IsNull {
+            expr: Box::new(e),
+            negated: false,
+        }),
+    )
+}
+
+/// Whether a lowered predicate contains a null TEST (`gremlin_eq` against a null literal), which an absent key would
+/// pass as well; `has_predicate` then guards it with presence.
+fn mentions_null_test(e: &Expr) -> bool {
+    match e {
+        Expr::IsNull { .. } => true,
+        Expr::Not(x) => mentions_null_test(x),
+        Expr::And(a, b) | Expr::Or(a, b) => mentions_null_test(a) || mentions_null_test(b),
+        _ => false,
+    }
+}
+
 fn or_of_equals(left: &Expr, vals: &[Value]) -> Expr {
-    let eq = |v: &Value| Expr::Compare {
-        op: CompareOp::Eq,
-        left: Box::new(left.clone()),
-        right: Box::new(Expr::Lit(v.clone())),
-    };
+    let eq = |v: &Value| gremlin_eq(left, v);
     let mut it = vals.iter();
     match it.next() {
         None => Expr::Compare {
@@ -6464,11 +6501,11 @@ impl Parser {
             slot: self.current,
             key: key.clone(),
         };
-        // TinkerPop: `has(k, neq(v))` / `has(k, without(…))` KEEP an element that lacks
-        // `k` (the negation is vacuously satisfied), unlike a positive predicate whose
-        // 3VL drops a missing key. (The TEXT negations — notContaining etc. — instead
-        // require the key present, like the positive text predicates, so they are NOT in
-        // this set.) Lower neq/without as `NOT(PropertyExists(k) AND <positive base>)`.
+        // `has(k, p)` REQUIRES the key for every `p`, as TinkerPop 3.7.3 does (owner ruling 2026-12-09, item 3697).
+        // A positive predicate already fails a missing key (its read is unknown); a NEGATION (`neq` / `without` /
+        // `not`) is "not TRUE" and would pass it, and `eq(null)` is a null test an absent key also passes, so those
+        // two are guarded with presence. Before it a negation was lowered as `NOT(PropertyExists AND base)` and
+        // KEPT an element lacking `k` (items 2488 / 2489).
         let mut probe = self.pos;
         if matches!(self.toks.get(probe), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("P") || s.eq_ignore_ascii_case("TextP"))
             && self.toks.get(probe + 1) == Some(&Tok::Dot)
@@ -6479,33 +6516,15 @@ impl Parser {
             s.to_ascii_lowercase().as_str(),
             "neq" | "without" | "not"
         ));
-        if is_negated {
-            let pred = self.predicate_expr(left)?;
-            // predicate_expr already produced the NEGATED form (`Compare(Ne, …)` or
-            // `Not(base)`); recover the POSITIVE base and guard it with presence.
-            let base = match pred {
-                Expr::Not(inner) => *inner,
-                Expr::Compare {
-                    op: CompareOp::Ne,
-                    left,
-                    right,
-                } => Expr::Compare {
-                    op: CompareOp::Eq,
-                    left,
-                    right,
-                },
-                other => return Ok(other), // not a recognized negation; leave as-is
-            };
+        let pred = self.predicate_expr(left)?;
+        if is_negated || mentions_null_test(&pred) {
             let exists = Expr::PropertyExists {
                 slot: self.current,
                 key,
             };
-            return Ok(Expr::Not(Box::new(Expr::And(
-                Box::new(exists),
-                Box::new(base),
-            ))));
+            return Ok(Expr::And(Box::new(exists), Box::new(pred)));
         }
-        self.predicate_expr(left)
+        Ok(pred)
     }
 
     /// Parse ONE child traversal of `and`/`or`/`not` as a boolean predicate `Expr`
@@ -7572,7 +7591,7 @@ impl Parser {
             if op_name == "not" {
                 let inner = self.predicate_expr(left)?;
                 self.expect(&Tok::RParen)?;
-                return Ok(Expr::Not(Box::new(inner)));
+                return Ok(gremlin_not(inner));
             }
             // within/without take a value LIST and desugar to an OR-of-equals.
             if op_name == "within" || op_name == "without" {
@@ -7580,7 +7599,7 @@ impl Parser {
                 self.expect(&Tok::RParen)?;
                 let member = or_of_equals(&left, &vals);
                 return Ok(if op_name == "without" {
-                    Expr::Not(Box::new(member))
+                    gremlin_not(member)
                 } else {
                     member
                 });
@@ -7666,9 +7685,14 @@ impl Parser {
             }
             let val = self.literal()?;
             self.expect(&Tok::RParen)?;
+            // eq / neq are Gremlin's null-aware equality and negation (item 3697), not SQL's three-valued pair.
+            if op_name == "eq" {
+                return Ok(gremlin_eq(&left, &val));
+            }
+            if op_name == "neq" {
+                return Ok(gremlin_not(gremlin_eq(&left, &val)));
+            }
             let op = match op_name.as_str() {
-                "eq" => CompareOp::Eq,
-                "neq" => CompareOp::Ne,
                 "gt" => CompareOp::Gt,
                 "gte" => CompareOp::Ge,
                 "lt" => CompareOp::Lt,
@@ -7681,11 +7705,8 @@ impl Parser {
                 right: Box::new(Expr::Lit(val)),
             })
         } else {
-            Ok(Expr::Compare {
-                op: CompareOp::Eq,
-                left: Box::new(left),
-                right: Box::new(Expr::Lit(self.literal()?)),
-            })
+            let val = self.literal()?;
+            Ok(gremlin_eq(&left, &val))
         }
     }
 

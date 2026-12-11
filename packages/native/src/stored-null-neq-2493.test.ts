@@ -143,22 +143,14 @@ suite('item 2493: bisecting the 2492 divergence', () => {
    * which is not contracted. Fixing that to a multiset comparison is why it is correct now; with the
    * guard gone its membership genuinely differs again.
    */
-  const FAILING = new Set([
-    'B1 has(lang,neq lop) + count',
-    // B2 is here for MEMBERSHIP, not order: with the TS behaviour in place `vadas` is in its
-    // result and not in native's. It keeps the multiset comparison below so that if the owner ever
-    // rules for the ISO/Rust reading, it flips for the right reason rather than on walk order.
-    'B2 has(lang,neq lop) + names',
-    'B3 + order(local)',
-    'B4 + order(local).dedup()',
-    'B5 FULL (the 2492 plan)',
-    'C2 has(lang,neq java)',
-  ]);
+  /*
+   * PROMOTED AT ITEM 3697: the owner ruled (2026-12-09) for the TS / TinkerPop reading — a stored null IS a value and
+   * passes `neq` — and the native engine was changed to it (`gremlin_not` / `gremlin_eq`). Every row is now an ordinary
+   * test, which is what the note above asked for once the decision was made.
+   */
 
   for (const [label, plan] of bisect) {
-    const run = FAILING.has(label) ? test.failing : test;
-
-    run(label, () => {
+    test(label, () => {
       const text = planToGremlin(plan as never);
       /*
        * COMPARED AS A MULTISET. The first draft of this file `JSON.stringify`d both sides, and the

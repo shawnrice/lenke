@@ -1557,37 +1557,11 @@ export const seedSingleHasId = (plan: Plan): Plan => {
 
 /**
  * `values(k).is(p)` as element FILTER steps (items 1314 / 3058). `values(k)` emits nothing for a MISSING key, so the
- * value form never passes an element that lacks `k`. `has(k, p)` agrees for the predicates TinkerPop and lenke both
- * evaluate as KEY-REQUIRED, which item 2489 established for exactly these (`outside` included). For any other
- * predicate (`neq`, `without`, a `not(…)` predicate, `present`) lenke's `has` ADMITS a missing key, items 2488 / 2489's
- * open owner question, so a `hasKey(k)` goes in front: the answer is then the value form's whichever way that
- * question is ruled. Without it, `values(k).is(neq(3)).count()` answered 5 where the unfused path (and TinkerPop) say
- * 4 on a graph with one vertex lacking `k` (found at item 3058).
+ * value form never passes an element that lacks `k`, and since item 3697 neither does `has(k, p)` for ANY predicate
+ * (owner ruling 2026-12-09, as TinkerPop): the defensive `hasKey(k)` item 3058 put in front of `neq` / `without` /
+ * `not(…)` / `present` is gone.
  */
-const KEY_REQUIRED_OPS = new Set([
-  'eq',
-  'gt',
-  'gte',
-  'lt',
-  'lte',
-  'between',
-  'inside',
-  'outside',
-  'within',
-  'startsWith',
-  'endingWith',
-  'containing',
-  'notContaining',
-  'regex',
-]);
-
-const valueTestSteps = (key: string, pred: Predicate): Step[] =>
-  KEY_REQUIRED_OPS.has(pred.op)
-    ? [{ kind: 'has', key, pred }]
-    : [
-        { kind: 'hasKey', keys: [key] },
-        { kind: 'has', key, pred },
-      ];
+const valueTestSteps = (key: string, pred: Predicate): Step[] => [{ kind: 'has', key, pred }];
 
 /**
  * Item 3059: a TRAILING edge step under `count()` counts the same as its vertex step. `outE(L)` / `inE(L)` / `bothE(L)`

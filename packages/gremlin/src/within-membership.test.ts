@@ -104,16 +104,18 @@ describe('the list itself', () => {
     expect(nOf(traversal(V(), hasLabel('T'), has('k', within(5, 5, 5)), count()))).toBe(1);
   });
 
-  test('an EMPTY within matches nothing and an empty without matches everything', () => {
-    // The vacuous cases, which are where an inverted loop result shows up most plainly.
+  test('an EMPTY within matches nothing and an empty without matches every CARRIER of k', () => {
+    // The vacuous cases, which are where an inverted loop result shows up most plainly. Since item 3697 `has(k, p)`
+    // requires the key for every `p` (owner ruling 2026-12-09, as TinkerPop), so the empty `without` matches the
+    // vertices that HAVE `k`, not every vertex.
     expect(nOf(traversal(V(), hasLabel('T'), has('k', within()), count()))).toBe(0);
     expect(nOf(traversal(V(), hasLabel('T'), has('k', without()), count()))).toBe(
-      nOf(traversal(V(), hasLabel('T'), count())),
+      nOf(traversal(V(), hasLabel('T'), has('k'), count())),
     );
   });
 });
 
-describe('`without` is the complement of `within` on every vertex', () => {
+describe('`without` is the complement of `within` on every CARRIER of k', () => {
   // `without` shares the helper, so it needs its own assertion: the shared code is negated at the
   // call site, and a helper returning the wrong polarity would break both in the same direction.
   for (const vals of [[5], [5, 9], [0], [Number.NaN], [], [1234]]) {
@@ -121,17 +123,11 @@ describe('`without` is the complement of `within` on every vertex', () => {
       const inSet = new Set(ids(traversal(V(), hasLabel('T'), has('k', within(...vals)))));
       const outSet = ids(traversal(V(), hasLabel('T'), has('k', without(...vals))));
 
-      // THE COMPLEMENT IS OVER EVERY VERTEX, INCLUDING THE ONE WITH NO `k` AT ALL — measured,
-      // after this assertion first took it over the carriers and failed. An absent key reads
-      // `undefined`, so `within(..)` finds nothing to match and `without(..)` is vacuously TRUE:
-      // `without(5)` selects 7 of the 8 vertices, `absent` among them, while `has('k')` reports
-      // only 7 carriers. So `within` and `without` are NOT symmetric about presence.
-      //
-      // That asymmetry is PRE-EXISTING and untouched by item 1349 — both spellings reach the same
-      // `matches` in both arms — and whether it should hold is a Gremlin CONFORMANCE question
-      // (TinkerPop's `has(k, P)` is documented as requiring the key), recorded for its own item
-      // rather than changed under a performance one.
-      const all = ids(traversal(V(), hasLabel('T')));
+      // THE COMPLEMENT IS OVER THE CARRIERS OF `k`. Until item 3697 it was over every vertex, the one with no `k`
+      // included: an absent key read `undefined`, so `without(..)` was vacuously TRUE for it. The owner ruled
+      // (2026-12-09) that `has(k, p)` requires the key for every `p`, as TinkerPop 3.7.3 does, so `within` and
+      // `without` are now symmetric about presence and the vertex lacking `k` is in neither.
+      const all = ids(traversal(V(), hasLabel('T'), has('k')));
 
       expect(outSet).toEqual(all.filter((id) => !inSet.has(id)));
     });

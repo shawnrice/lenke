@@ -8937,27 +8937,22 @@ fn a_stored_null_satisfies_every_negated_comparison() {
 ///
 /// TinkerPop's rule is uniform: `has(k, P)` filters out an element without `k`
 /// whatever `P` is, because there is no value for the predicate to be applied to.
-/// This engine is NOT uniform, and this test pins which is which rather than
-/// leaving it to be discovered:
+/// Since item 3697 (owner ruling 2026-12-09) this engine and the TS engine are
+/// uniform too. Before it both KEPT such an element under `neq` and `without`:
 ///
 /// ```text
-///                          here   TinkerPop
-///   neq(v)                  keeps   drops
-///   without(v)              keeps   drops
-///   outside(lo, hi)         drops   drops
-///   notContaining(s)        drops   drops
+///                          before   now   TinkerPop
+///   neq(v)                  keeps   drops   drops
+///   without(v)              keeps   drops   drops
+///   outside(lo, hi)         drops   drops   drops
+///   notContaining(s)        drops   drops   drops
 /// ```
-///
-/// The TS engine gives the same five answers, so the two are consistent with each
-/// other and no differential fuzzer can see any of this. That is also why it is
-/// not fixed here: `neq` and `without` returning fewer rows is a behavior change
-/// to both engines, and it is a decision, not a bug fix to one side.
 ///
 /// `not(__.has(k, v))` is a different question and DOES keep such an element in
 /// both this engine and TinkerPop — see
 /// `a_negated_has_includes_elements_without_the_key`.
 #[test]
-fn a_negative_predicate_does_not_treat_a_missing_key_uniformly() {
+fn a_negative_predicate_drops_a_missing_key_like_every_predicate() {
     let mut g = decode(
         &[
             r#"{"type":"node","id":"a","labels":["V"],"properties":{"n":3,"s":"xy"}}"#,
@@ -8969,9 +8964,9 @@ fn a_negative_predicate_does_not_treat_a_missing_key_uniformly() {
     )
     .expect("fixture decodes");
 
-    // KEEPS `c`. TinkerPop answers 1 for both of these.
-    assert_eq!(count_of(&mut g, "g.V().has('n', neq(3)).count()"), 2.0);
-    assert_eq!(count_of(&mut g, "g.V().has('n', without(3)).count()"), 2.0);
+    // DROPS `c`, as TinkerPop does (both were 2.0 before item 3697).
+    assert_eq!(count_of(&mut g, "g.V().has('n', neq(3)).count()"), 1.0);
+    assert_eq!(count_of(&mut g, "g.V().has('n', without(3)).count()"), 1.0);
     // DROPS `c`, which is what TinkerPop does for all four.
     assert_eq!(
         count_of(&mut g, "g.V().has('n', outside(2, 4)).count()"),
