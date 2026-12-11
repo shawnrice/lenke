@@ -58,8 +58,15 @@ const build = (): Graph => {
   return g;
 };
 
+// `groupCount()`'s key order is UNSPECIFIED (owner ruling 2026-12-09, item 3701): Map entries compare SORTED, in the test.
 const entries = (rows: unknown[]): unknown[] =>
-  rows.map((r) => (r instanceof Map ? [...r.entries()] : r));
+  rows.map((r) =>
+    r instanceof Map
+      ? [...r]
+          .map(([k, n]) => [JSON.stringify(k), n] as const)
+          .toSorted(([x], [y]) => x.localeCompare(y))
+      : r,
+  );
 
 describe('edge values(k).groupCount() (item 3132)', () => {
   const g = build();
@@ -78,7 +85,16 @@ describe('edge values(k).groupCount() (item 3132)', () => {
           );
 
         test(`V()${label === undefined ? '' : '.hasLabel(Q)'}.${sn}(${type}).values(w).groupCount()`, () => {
-          expect(edgeKeyGroupCount(effectivePlan(mk(false), g, false), g)).toBeDefined();
+          const eff = effectivePlan(mk(false), g, false);
+
+          // Item 3701: from a bare `V()`, `inE(L)` now scans the edge store (`E().hasLabel(L)`); the histogram rung
+          // keeps every labelled start and every `outE(L)`.
+          if (label === undefined && sn === 'inE') {
+            expect(eff.steps[0].kind).toBe('E');
+          } else {
+            expect(edgeKeyGroupCount(eff, g)).toBeDefined();
+          }
+
           expect(entries(toArray(mk(false), g))).toEqual(entries(toArray(mk(true), g)));
         });
       }

@@ -1586,6 +1586,46 @@ const EDGE_TO_VERTEX = { outE: 'out', inE: 'in', bothE: 'both' } as const;
  */
 const EDGE_SCAN_REDUCERS = new Set(['sum', 'mean']);
 
+/**
+ * Item 3701: the order-free tails `vertexEdgeScanAsEdgeScan` admits. Since the owner ruled `groupCount()`'s key order
+ * UNSPECIFIED (2026-12-09), a `groupCount` tail is order-free too: `values(k).groupCount()` and `groupCount().by(k)`
+ * (one key) count the same multiset of values from either walk. Census BEz2 `inE().values(w).groupCount()`. NOT for a
+ * ONE-label `outE`: the start-adjacency rung already answers that spelling, and the edge scan measured SLOWER
+ * (19.5 -> 32 ms), the same reason item 3515 targets `V().outE(L)` for a count.
+ */
+const edgeScanTail = (
+  hop: Step & { labels: readonly string[] },
+  tail: readonly Step[],
+): boolean => {
+  const [a, b] = tail;
+
+  if (
+    tail.length === 2 &&
+    a.kind === 'values' &&
+    a.keys.length === 1 &&
+    EDGE_SCAN_REDUCERS.has(b.kind)
+  ) {
+    return true;
+  }
+
+  if (hop.kind === 'outE' && hop.labels.length === 1) {
+    return false;
+  }
+
+  if (tail.length === 2 && a.kind === 'values' && a.keys.length === 1) {
+    return b.kind === 'groupCount' && bareStep(b);
+  }
+
+  return (
+    tail.length === 1 &&
+    a.kind === 'groupCount' &&
+    bareStep(a, ['bys']) &&
+    a.bys?.length === 1 &&
+    a.bys[0].kind === 'key' &&
+    a.bys[0].direction === undefined
+  );
+};
+
 /** Item 3515: an edge-filter step `edgeTestCountAsOutE` keeps (`edgeTestOf`'s three kinds, bare). */
 const isEdgeTest = (step: Step): boolean =>
   (step.kind === 'has' && bareStep(step, ['key', 'pred'])) ||
@@ -1663,16 +1703,12 @@ export const vertexEdgeScanAsEdgeScan = (plan: Plan): Plan => {
   }
 
   const { steps } = plan;
-  const [source, hop, vals, last] = steps;
+  const [source, hop] = steps;
 
   if (
-    steps.length !== 4 ||
     source?.kind !== 'V' ||
     (source.ids?.length ?? 0) > 0 ||
-    (hop?.kind !== 'outE' && hop?.kind !== 'inE') ||
-    vals?.kind !== 'values' ||
-    vals.keys.length !== 1 ||
-    !EDGE_SCAN_REDUCERS.has(last.kind)
+    (hop?.kind !== 'outE' && hop?.kind !== 'inE')
   ) {
     return plan;
   }
@@ -1681,8 +1717,9 @@ export const vertexEdgeScanAsEdgeScan = (plan: Plan): Plan => {
     hop.labels.length === 0
       ? [{ kind: 'E' }]
       : [{ kind: 'E' }, { kind: 'hasLabel', labels: hop.labels }];
+  const tail = steps.slice(2);
 
-  return rewritten(plan, [...scan, vals, last]);
+  return edgeScanTail(hop, tail) ? rewritten(plan, [...scan, ...tail]) : plan;
 };
 
 /**

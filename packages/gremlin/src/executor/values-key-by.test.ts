@@ -64,8 +64,13 @@ const build = (): Graph => {
   return g;
 };
 
+// `groupCount()`'s key order is UNSPECIFIED (owner ruling 2026-12-09, item 3701): Map entries compare SORTED, in the test.
+const sortedEntries = (m: Map<unknown, unknown>): (readonly [string, unknown])[] =>
+  [...m]
+    .map(([k, v]) => [JSON.stringify(k), v] as const)
+    .toSorted(([x], [y]) => x.localeCompare(y));
 const json = (g: Graph, plan: Parameters<typeof toArray>[0]): string =>
-  JSON.stringify(toArray(plan, g), (_k, v: unknown) => (v instanceof Map ? [...v] : v));
+  JSON.stringify(toArray(plan, g), (_k, v: unknown) => (v instanceof Map ? sortedEntries(v) : v));
 
 describe('by(traversal(values(k))) in a key position is by(k) over elements (item 2958)', () => {
   const g = build();

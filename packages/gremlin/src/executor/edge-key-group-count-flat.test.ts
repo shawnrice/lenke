@@ -37,8 +37,15 @@ for (let e = 89; e >= 0; e -= 1) {
   });
 }
 
+// `groupCount()`'s key order is UNSPECIFIED (owner ruling 2026-12-09, item 3701): Map entries compare SORTED, in the test.
 const entries = (t: ReturnType<typeof traversal>): string =>
-  JSON.stringify(toArray(t, g), (_k, v: unknown) => (v instanceof Map ? [...v.entries()] : v));
+  JSON.stringify(toArray(t, g), (_k, v: unknown) =>
+    v instanceof Map
+      ? [...v]
+          .map(([k, n]) => [JSON.stringify(k), n] as const)
+          .toSorted(([x], [y]) => x.localeCompare(y))
+      : v,
+  );
 
 describe('the out-edge histogram over the flat edge array (item 3591)', () => {
   for (const [name, mk] of [
@@ -57,7 +64,7 @@ describe('the out-edge histogram over the flat edge array (item 3591)', () => {
         traversal(V(), outE('F'), ...(o ? [identity()] : []), values('w'), groupCount()),
     ],
     [
-      'inE(E) keeps the bucket walk',
+      'inE(E), now an edge-store scan (item 3701)',
       (o: boolean) =>
         traversal(V(), inE('E'), ...(o ? [identity()] : []), values('w'), groupCount()),
     ],

@@ -134151,6 +134151,38 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3701: SHIPPED (owner ruling 2026-12-09 #1, up to 9.5x, TS Gremlin) — `groupCount()`'s key order is UNSPECIFIED, so an edge-hop `groupCount` scans the edge store; and ruling #6 recorded
+
+RULING #1. `groupCount()`'s Map key order is not part of the answer: the engine takes the fastest walk, and a test that compares Maps SORTS their entries itself. This supersedes the "first-seen order is pinned" notes on items 1834, 2958, 2996, 3060, 3132 and 3591.
+
+THE LEVER IT FREES. Item 3060 rewrites `V().outE|inE(L).values(k).sum|mean()` to `E()[.hasLabel(L)]…`: each edge has one tail and one head, so the walks cover the same multiset. It refused a `groupCount` tail ONLY for first-seen key order. `vertexEdgeScanAsEdgeScan` now takes `values(k).groupCount()` and the one-key `groupCount().by(k)` (`edgeScanTail`). The exception is a ONE-label `outE`, whose start-adjacency rung measured faster (19.5 ms, against 32 through the scan), the same reason item 3515 targets that spelling for a count. 200,000 vertices / fanout 8, two edge types, one shape per process, median of 7 warm reps, two rounds:
+
+| Row                                              | PRE              | POST        |
+| ------------------------------------------------ | ---------------- | ----------- |
+| `V().inE().values(w).groupCount()` (census BEz2) | 454.6 / 453.9 ms | 49.1 / 47.4 |
+| `V().inE().groupCount().by(w)`                   | 452.8 / 454.1    | 47.9 / 47.7 |
+| `V().inE(E).values(w).groupCount()`              | 101.6 / 98.2     | 30.9 / 34.8 |
+| `V().outE().values(w).groupCount()`              | 259.0 / 268.2    | 49.0 / 52.0 |
+| `V().outE(E).values(w).groupCount()` (refused)   | 20.5 / 22.1      | 20.1 / 20.1 |
+| control `E().values(w).groupCount()`             | 48.1 / 47.2      | 54.6 / 47.7 |
+
+The same keys and totals in both arms; the arm asserted by `grep -cF` (0 / 1). Item 3640 priced BEz2's 2x over its `outE` twin as memory locality; the edge scan removes the walk altogether.
+
+TESTS MOVED. Four suites compared Maps by insertion order (`values-key-by`, `edge-key-group-count`, `edge-key-group-count-flat`, `edge-values-group-count`) and now sort entries in the test. Two route pins expected `inE` to keep the vertex-side histogram, and now expect the edge scan from a bare `V()`.
+
+TEETH (`edge-scan-group-count.test.ts`, new, 11 tests: five admitted shapes against an `identity()` oracle on a fixture with missing keys, nulls and mixed types; five refusals; the `sum` control).
+
+| Mutant                                                         | Failures |
+| -------------------------------------------------------------- | -------- |
+| a one-label `outE` admitted                                    | 1        |
+| the `values(k).groupCount()` tail refused                      | 3        |
+| the `by(k)` form refused                                       | 2        |
+| any trailing step admitted (found surviving; a case was added) | 1        |
+
+RULING #6, RECORDED (no code). The evaluation-order raise seeds (items 2980 / 2987; 16+ seeds, the newest 464686743 and 3996155504445258) STAY FLAGGED: no fuzz registry entry, by owner decision ("there isn't a super good option"). The fuzzer's retry stays the mitigation, so an occasional CI red on this class (run 48706008514, re-run green) is expected and is not a regression. Item 3699 deliberately did NOT add the clause form of OPTIONAL `WHERE` to the generator, so the class's frequency is unchanged.
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; gremlin `bun test` 12238 / 0; native `bun test` 3087 / 0; `bun run fuzz` 57 / 0 (one logged divergence of the ruling-#6 class, passed on retry).
+
 ## Item 3700: FIXED (owner ruling 2026-12-09 #3, refined; TS + Rust GQL) — a WRITTEN restrictive path mode holds on a fixed-length pattern; a plain `MATCH` still counts walks there (and keeps TRAIL on a variable-length one)
 
 THE RULING, as refined after the check (a plain variable-length `MATCH` already enforced TRAIL, and an unbounded WALK cannot terminate):
@@ -135855,7 +135887,7 @@ The arm was asserted in Python on `walk.drain().forEach(add)` (0 / 1).
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; gremlin 11826 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3060 / 0. No Rust change. `projection.ts`'s two NUL bytes were preserved.
 
-## Item 3640: PRICED, NOT BUILT (TS Gremlin; census BD7 / BEz2, from the refreshed sweep `census-full-3640.log`) — an `inE()` edge page or fold costs ~2x its `outE()` twin, and the gap is MEMORY LOCALITY, not a missing route.
+## Item 3640: PRICED, NOT BUILT (TS Gremlin; census BD7 / BEz2, from the refreshed sweep `census-full-3640.log`) (BEz2 TAKEN at item 3701: 455 -> 48 ms by the edge scan, once the owner ruled `groupCount` key order free) — an `inE()` edge page or fold costs ~2x its `outE()` twin, and the gap is MEMORY LOCALITY, not a missing route.
 
 The sweep's top non-held rows by time put inE rows well above their outE twins on the same fused routes:
 

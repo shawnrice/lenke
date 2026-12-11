@@ -64,8 +64,13 @@ const build = (): Graph => {
   return g;
 };
 
+// `groupCount()`'s key order is UNSPECIFIED (owner ruling 2026-12-09, item 3701): Map entries compare SORTED, in the test.
 const entries = (rows: readonly unknown[]): unknown[] =>
-  rows.map((m) => [...(m as Map<unknown, unknown>)]);
+  rows.map((m) =>
+    [...(m as Map<unknown, unknown>)]
+      .map(([k, n]) => [JSON.stringify(k), n] as const)
+      .toSorted(([x], [y]) => x.localeCompare(y)),
+  );
 
 describe('an edge-property histogram off the buckets (item 2996)', () => {
   const g = build();
