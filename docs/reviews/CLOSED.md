@@ -134151,6 +134151,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3698: FIXED (owner ruling 2026-12-09 #7; TS GQL) — a merged `-0` / `0` group key is ALWAYS `+0`, on every route
+
+THE RULING settles item 3162's question. `-0` and `0` are equal keys, so a grouping or `DISTINCT` merges them, and the group was labelled with whichever zero the walk met FIRST. Walk order is unspecified and differs between routes, so a key could print `-0` on one route and `0` on another.
+
+WHERE IT STOOD, probed on a graph holding `k: -0` then `k: 0`:
+
+- TS GQL answered `-0` for EVERY grouped and `DISTINCT` shape tried: grouped `count` / `sum` / `collect` / `count(DISTINCT)`, one-hop grouped, `WITH`-grouped, `WITH DISTINCT`, a grouped page, `RETURN DISTINCT`. With `0` first, all answered `0`.
+- TS Gremlin already answered `+0`: `groupCount` / `group` keys live in a JS `Map`, whose `set` stores `-0` as `+0`.
+- Native already answered `0`: its JSON output cannot carry `-0`.
+
+THE CHANGE (`zero-group-keys.ts`). The rule is applied where grouped rows LEAVE the engine, not in each of the many grouping rungs:
+
+- the fast-path ladder's output (`fastPath` now wraps `fastPathLadder`), which covers every rung and the rung-answered `WITH` prefix;
+- the general projection (`applyProjection`, `WITH` and `RETURN`).
+
+Only a grouping or `DISTINCT` projection is touched, only its KEY columns (every column under `DISTINCT`, the non-aggregate items under a grouping), and only a top-level `-0`. A rung's rows are rewritten in place. A general grouping's binding ARRAY is rewritten in place too, copying only a binding that holds a `-0` key: bindings are read-only and may be shared, and a wrapping generator would have cost an iterator result per group. A non-grouped `RETURN n.k` keeps its `-0`, which is a stored value (pinned). Not covered: a `-0` nested inside a list key, and set-operation (`UNION`) deduplication.
+
+TEETH (`packages/gql/src/zero-group-keys.test.ts`, new, 28 tests). Eleven rung-answered shapes over both insertion orders. Four general-path `FOR x IN [...]` shapes, which no rung claims. A non-grouped read keeping its `-0`.
+
+| Mutant                          | Failures |
+| ------------------------------- | -------- |
+| the rung exit's pass removed    | 11       |
+| the general exit's pass removed | 3        |
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; gql `bun test` 11826 / 0; native `bun test` 3082 / 0; `bun run fuzz` 57 / 0, no divergence logged. No Rust or Gremlin change.
+
 ## Item 3697: FIXED (owner ruling 2026-12-09 #4; TS + Rust Gremlin) — negated predicates follow TinkerPop in both engines: `has(k, p)` REQUIRES the key for every `p`, and a stored null IS a value that passes `neq`
 
 THE RULING settles items 2488 / 2489 (the missing-key half) and item 2494's fifth owner decision (the stored-null half), both for TinkerPop 3.7.3, verified in gremlin-console with `allowNullPropertyValues` on `k` = 5, '5', null, absent, [1, 2], 3:
@@ -159792,7 +159818,7 @@ REFUTED FIRST CUT, recorded so it is not retried: walking the vertices' ADJACENC
 `Set<Edge>` per vertex, `edge.to` per edge) to avoid building a CSR read 225 ms. That is SLOWER than the 103 it was
 replacing.
 
-### ONE REPRESENTATIVE CHOICE, RECORDED
+### ONE REPRESENTATIVE CHOICE, RECORDED (SETTLED at item 3698: the owner ruled a merged `-0` / `0` key is always `+0`)
 
 `-0` and `0` are equal keys and form one group, labelled with whichever the walk meets FIRST. On one fixture shape,
 `(a)-[:E]->(z) RETURN z.k, count(DISTINCT a)`, the general path labelled the group `-0` where this rung labels it

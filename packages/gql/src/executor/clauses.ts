@@ -39,6 +39,7 @@ import { mapToArray, resolveCount, valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { compareSort, isEdge, isElement, isVertex } from './values.js';
 import { withColumnParam } from './with-column-param.js';
+import { zeroGroupKeyRows } from './zero-group-keys.js';
 
 export const evalProps = (
   props: readonly CProp[],
@@ -1675,7 +1676,23 @@ export const runLinear = (linear: CLinear, graph: Graph, params: Params): Row[] 
  * are cleaner. Item 762's redistribution trap, and the giveaway was exactly the one it names: a
  * control moving more than the target.
  */
+/**
+ * Item 3698: every rung's rows leave through here, and a grouping or `DISTINCT` final projection's merged `-0` / `0`
+ * key becomes `+0` (`zero-group-keys.ts`), so no rung has to know the rule.
+ */
 const fastPath = (linear: CLinear, graph: Graph, params: Params): Row[] | undefined => {
+  const rows = fastPathLadder(linear, graph, params);
+
+  if (rows === undefined) {
+    return undefined;
+  }
+
+  const last = linear.clauses[linear.clauses.length - 1];
+
+  return zeroGroupKeyRows(last?.kind === 'return' ? last.projection : undefined, rows);
+};
+
+const fastPathLadder = (linear: CLinear, graph: Graph, params: Params): Row[] | undefined => {
   // Direct `count(*)` shortcut (edge-bucket size / degree product) — skips
   // enumerating every match. Only fires for the exact `MATCH … RETURN count(*)`
   // shapes `detectCountShortcut` accepts.

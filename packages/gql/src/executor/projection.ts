@@ -43,6 +43,7 @@ import { mapToRow } from './rows.js';
 import { mapToArray, projectRow, resolveCount, valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { compareSort, compareValues, isNullish } from './values.js';
+import { groupsOrDedupes, zeroGroupKeyBindings } from './zero-group-keys.js';
 
 export const COUNT_FOLD: AggFold = {
   init: () => 0,
@@ -799,7 +800,19 @@ const keyedComparator =
     return 0;
   };
 
+/** Item 3698: a grouping or `DISTINCT` projection's merged `-0` / `0` key is `+0` (`zero-group-keys.ts`). */
 export const applyProjection = (
+  proj: CProjection,
+  bindings: Iterable<Binding>,
+  params: Params,
+  graph: Graph,
+): Iterable<Binding> => {
+  const out = applyProjectionRaw(proj, bindings, params, graph);
+
+  return groupsOrDedupes(proj) ? zeroGroupKeyBindings(proj, out) : out;
+};
+
+const applyProjectionRaw = (
   proj: CProjection,
   bindings: Iterable<Binding>,
   params: Params,
