@@ -218,13 +218,20 @@ describe('fused hop projection', () => {
     g.addEdge({ from: a, to: b, labels: ['T'], properties: {} });
     g.addEdge({ from: a, to: a, labels: ['T'], properties: {} });
 
-    for (const mode of ['', 'WALK ', 'TRAIL ', 'SIMPLE ', 'ACYCLIC ']) {
+    // Since item 3700 (owner ruling 2026-12-09) a WRITTEN mode holds on a fixed pattern: ACYCLIC drops the self-loop
+    // (it repeats a node); SIMPLE keeps it (a closed `start == end` is allowed); TRAIL has one edge, nothing to repeat.
+    for (const [mode, want] of [
+      ['', ['b', 'a']],
+      ['WALK ', ['b', 'a']],
+      ['TRAIL ', ['b', 'a']],
+      ['SIMPLE ', ['b', 'a']],
+      ['ACYCLIC ', ['b']],
+    ] as const) {
       const q = `MATCH ${mode}(a:P)-[:T]->(x) RETURN x.name AS n`;
 
-      // A multiset: the claim is that the self-loop row SURVIVES in both paths, which is
-      // independent of where it lands. This start is unlabelled, so item 167's far-driven walk
-      // takes it and the two paths enumerate in different orders.
-      expect(asMultiset(query(g, q))).toEqual(asMultiset([{ n: 'b' }, { n: 'a' }]));
+      // A multiset: the start is unlabelled, so item 167's far-driven walk takes it and the two paths enumerate in
+      // different orders.
+      expect(asMultiset(query(g, q))).toEqual(asMultiset(want.map((n) => ({ n }))));
       expect(asMultiset(query(g, q))).toEqual(asMultiset(viaGeneral(g, q)));
     }
   });

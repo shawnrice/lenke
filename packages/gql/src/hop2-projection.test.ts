@@ -134,9 +134,9 @@ describe('a two-segment pattern projecting rows', () => {
 
   test('a SELF-LOOP may be traversed TWICE, and the default path mode does not forbid it', () => {
     /**
-     * `c` has a loop `c>c`, so `c>c>c` reuses the SAME edge for both segments. The default `mode` is
-     * `'trail'`, which forbids a repeated edge — but only per REPETITION of a quantifier, so it is
-     * inert across two distinct segments. Measured, not reasoned: the default, `WALK`, `TRAIL` and
+     * `c` has a loop `c>c`, so `c>c>c` reuses the SAME edge for both segments. A PLAIN `MATCH` counts walks on a
+     * fixed pattern (owner ruling 2026-12-09), so the default keeps it; a WRITTEN `TRAIL` / `ACYCLIC` drops it since
+     * item 3700. Measured, not reasoned: the default, `WALK`, `TRAIL` and
      * `ACYCLIC` all answer the same rows on this fixture, and the first version of the rung declined
      * every query because it refused `mode !== undefined` (`mode` is never `undefined`).
      */
@@ -154,9 +154,15 @@ describe('a two-segment pattern projecting rows', () => {
       ]),
     );
 
-    for (const mode of ['WALK', 'TRAIL', 'ACYCLIC']) {
+    // A WRITTEN restrictive mode holds on this fixed pattern since item 3700 (owner ruling 2026-12-09): TRAIL
+    // forbids c>c>c's reused loop edge and ACYCLIC its repeated node, while WALK keeps it, as the default does.
+    expect(sorted(query(g, 'MATCH WALK (x:M)-[:R]->(y)-[:R]->(z) RETURN x.id AS x'))).toEqual(
+      sorted([{ x: 'c' }, { x: 'd' }, { x: 'd' }]),
+    );
+
+    for (const mode of ['TRAIL', 'ACYCLIC']) {
       expect(sorted(query(g, `MATCH ${mode} (x:M)-[:R]->(y)-[:R]->(z) RETURN x.id AS x`))).toEqual(
-        sorted([{ x: 'c' }, { x: 'd' }, { x: 'd' }]),
+        sorted([{ x: 'd' }, { x: 'd' }]),
       );
     }
   });

@@ -729,6 +729,9 @@ fn parse_internal(
         lets: Vec::new(),
         suppress_in: false,
         path_mode: PathMode::Trail,
+        explicit_mode: false,
+        explicit_mode_all: false,
+        fixed_mode: None,
         having_aggs: None,
         having_base: 0,
         params: params.iter().cloned().collect(),
@@ -1134,6 +1137,14 @@ struct Parser {
     /// from a leading mode keyword (`WALK`/`TRAIL`/`SIMPLE`/`ACYCLIC`, default
     /// `Trail`) and read at the `var_length` build. See [`PathMode`].
     path_mode: PathMode,
+    /// Item 3700: the MATCH's restrictive path mode was WRITTEN (`TRAIL` / `SIMPLE` / `ACYCLIC`, or a match mode),
+    /// so a fixed-length pattern enforces it too. `explicit_mode_all` is a match mode (every pattern); a path-mode
+    /// keyword applies to the first pattern only, as the pure-TS parser reads it.
+    explicit_mode: bool,
+    explicit_mode_all: bool,
+    /// The fixed-length pattern being lowered under an explicit restrictive mode: its edge and node slots, and whether
+    /// a quantifier made it variable-length (whose walker enforces the mode itself).
+    fixed_mode: Option<FixedMode>,
     /// While parsing a `HAVING` predicate, aggregate calls in expression position
     /// (`count(*) > 1`) are HOISTED into this list and replaced with a `Slot` into
     /// the post-aggregation schema (see `select_with_having`). `None` everywhere
@@ -1464,6 +1475,8 @@ impl Parser {
         // always begins with `(`, and the named-path form was handled above — so a
         // bare Ident is unambiguously a mode word.
         self.path_mode = PathMode::Trail;
+        self.explicit_mode = true;
+        self.explicit_mode_all = false;
         if self.eat_kw("WALK") {
             self.path_mode = PathMode::Walk;
         } else if self.eat_kw("TRAIL") {
@@ -1477,10 +1490,14 @@ impl Parser {
             // element: a WALK.
             self.eat_kw("ELEMENTS");
             self.path_mode = PathMode::Walk;
+            self.explicit_mode_all = true;
         } else if self.eat_kw("DIFFERENT") {
             // `DIFFERENT EDGES` — no edge reused: the default TRAIL.
             self.eat_kw("EDGES");
             self.path_mode = PathMode::Trail;
+            self.explicit_mode_all = true;
+        } else {
+            self.explicit_mode = false;
         }
         // A comma-separated list of patterns, joined on shared variables. Each
         // pattern parses in its OWN slot space; join maps a shared variable's
@@ -1538,6 +1555,8 @@ impl Parser {
         // The mode applies only to this MATCH's own pattern hops; clear it so it
         // never leaks into a var-length hop inside a later `EXISTS { … }` subquery.
         self.path_mode = PathMode::Trail;
+        self.explicit_mode = false;
+        self.explicit_mode_all = false;
         // Publish the merged scope for WHERE/RETURN/ORDER to resolve variables.
         self.scope = scope;
         self.slots = slots;
@@ -3237,7 +3256,28 @@ impl Parser {
             seed = seed.filter(self.parse_captured_where(r)?);
         }
         seed = self.apply_prop_exprs(seed, from, prop_exprs, &scope)?;
-        let plan = self.extend_chain(seed, &mut scope, &mut slots, from)?;
+        // Item 3700: under a WRITTEN restrictive mode, record this pattern's element slots while it is lowered.
+        let outer_fixed = self.fixed_mode.take();
+        if self.explicit_mode && self.path_mode != PathMode::Walk {
+            self.fixed_mode = Some(FixedMode {
+                mode: self.path_mode,
+                edges: Vec::new(),
+                nodes: vec![from],
+                quantified: false,
+            });
+            if !self.explicit_mode_all {
+                // A path-mode keyword governs the first pattern only (the TS parser's reading).
+                self.explicit_mode = false;
+            }
+        }
+        let chained = self.extend_chain(seed, &mut scope, &mut slots, from);
+        let fixed = std::mem::replace(&mut self.fixed_mode, outer_fixed);
+        let mut plan = chained?;
+        if let Some(f) = fixed {
+            if let Some(pred) = f.distinctness() {
+                plan = plan.filter(pred);
+            }
+        }
         Ok((plan, scope, slots))
     }
 
@@ -3289,6 +3329,12 @@ impl Parser {
         mut from: usize,
     ) -> Result<Plan, String> {
         while starts_rel(self.peek()) || self.is_subpath_group_start() {
+            if self.is_subpath_group_start() {
+                // A subpath group is lowered by the walkers, which enforce the mode themselves (item 3700).
+                if let Some(f) = &mut self.fixed_mode {
+                    f.quantified = true;
+                }
+            }
             // A parenthesized subpath group `((x)-[e:R]->(y)){n,m} (t)`. A SINGLE-edge
             // group with no per-rep predicate and no downstream group-variable use is
             // exactly a variable-length hop (same edge-distinct/path-mode reachability
@@ -3440,8 +3486,21 @@ impl Parser {
             let (v2, v2_label, v2_props, v2_where, v2_le, v2_prop_exprs) = self.node()?;
             // A relationship variable, inline edge properties, or an inline edge
             // WHERE require binding the edge as a slot (edge at `slots`, node at
-            // `slots+1`) so `e.k` can resolve.
-            let bind = rel.var.is_some() || !rel.props.is_empty() || rel.where_range.is_some();
+            // `slots+1`) so `e.k` can resolve. So does an explicit TRAIL on a fixed
+            // pattern (item 3700), whose edge slots it compares.
+            let trail_edges = self
+                .fixed_mode
+                .as_ref()
+                .is_some_and(|f| f.mode == PathMode::Trail);
+            let bind = rel.var.is_some()
+                || !rel.props.is_empty()
+                || rel.where_range.is_some()
+                || trail_edges;
+            if quant.is_some() {
+                if let Some(f) = &mut self.fixed_mode {
+                    f.quantified = true;
+                }
+            }
             if let Some((min, max)) = quant {
                 let node_slot = *slots;
                 // A landing variable ALREADY in scope is a repeated pattern variable
@@ -3551,6 +3610,10 @@ impl Parser {
                     scope.insert(rv.clone(), edge_slot);
                 }
                 let node_slot = *slots + 1;
+                if let Some(f) = &mut self.fixed_mode {
+                    f.edges.push(edge_slot);
+                    f.nodes.push(node_slot);
+                }
                 // A landing variable already in scope is a repeated pattern variable
                 // (a self-loop `(u)-[r]->(u)`) — an equality join, not a rebind.
                 let repeat_eq = match &v2 {
@@ -3599,6 +3662,9 @@ impl Parser {
                 }
             } else {
                 let node_slot = *slots;
+                if let Some(f) = &mut self.fixed_mode {
+                    f.nodes.push(node_slot);
+                }
                 let repeat_eq = match &v2 {
                     Some(v) => match scope.get(v) {
                         Some(&existing) => Some(existing),
@@ -7436,3 +7502,48 @@ fn default_name(e: &Expr, idx: usize) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// Item 3700: a fixed-length pattern lowered under a WRITTEN restrictive path mode (owner ruling 2026-12-09), and the
+/// slots its distinctness predicate compares. A plain `MATCH` counts walks on a fixed-length pattern; `TRAIL`
+/// forbids a repeated edge, `ACYCLIC` a repeated node, `SIMPLE` a repeated node except a closing `start == end`.
+struct FixedMode {
+    mode: PathMode,
+    edges: Vec<usize>,
+    nodes: Vec<usize>,
+    quantified: bool,
+}
+
+impl FixedMode {
+    /// The pairwise `<>` conjunction the mode needs, or `None` when there is nothing to enforce (a quantified
+    /// pattern, whose walker enforces it, or too few elements).
+    fn distinctness(&self) -> Option<Expr> {
+        if self.quantified {
+            return None;
+        }
+        let (slots, skip_closing) = match self.mode {
+            PathMode::Walk => return None,
+            PathMode::Trail => (&self.edges, false),
+            PathMode::Acyclic => (&self.nodes, false),
+            PathMode::Simple => (&self.nodes, true),
+        };
+        let last = slots.len().saturating_sub(1);
+        let mut pred: Option<Expr> = None;
+        for i in 0..slots.len() {
+            for j in (i + 1)..slots.len() {
+                if skip_closing && i == 0 && j == last {
+                    continue;
+                }
+                let ne = Expr::Compare {
+                    op: CompareOp::Ne,
+                    left: Box::new(Expr::Slot(slots[i])),
+                    right: Box::new(Expr::Slot(slots[j])),
+                };
+                pred = Some(match pred {
+                    None => ne,
+                    Some(p) => Expr::And(Box::new(p), Box::new(ne)),
+                });
+            }
+        }
+        pred
+    }
+}

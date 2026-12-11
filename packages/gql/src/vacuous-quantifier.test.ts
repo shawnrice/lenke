@@ -79,13 +79,15 @@ describe('a vacuous {1,1} quantifier', () => {
     expect(query(g, 'MATCH (x)-[:T]->{1,1}(y) RETURN count(*) AS c')).toEqual([{ c: 4 }]);
   });
 
-  test('ACYCLIC is NOT rewritten — it drops the self-loop the plain hop keeps', () => {
+  test('ACYCLIC is NOT rewritten, and since item 3700 the plain hop drops the self-loop too', () => {
     const g = build();
 
     // Measured, and the reason the mode gate exists: `acyclic` forbids any repeated NODE, and
-    // one repetition of a self-loop repeats one. Dropping the quantifier here would turn 3
-    // into 4.
-    expect(query(g, 'MATCH ACYCLIC (x)-[:T]->(y) RETURN count(*) AS c')).toEqual([{ c: 4 }]);
+    // one repetition of a self-loop repeats one. Before item 3700 the PLAIN hop ignored a written
+    // mode and answered 4, so dropping the quantifier turned 3 into 4. Since the owner ruled a
+    // written mode holds on a fixed pattern too (2026-12-09), both spellings answer 3; the gate
+    // stays, since the rewrite would still have to carry the mode across.
+    expect(query(g, 'MATCH ACYCLIC (x)-[:T]->(y) RETURN count(*) AS c')).toEqual([{ c: 3 }]);
     expect(query(g, 'MATCH ACYCLIC (x)-[:T]->{1,1}(y) RETURN count(*) AS c')).toEqual([{ c: 3 }]);
   });
 

@@ -134151,6 +134151,29 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3700: FIXED (owner ruling 2026-12-09 #3, refined; TS + Rust GQL) — a WRITTEN restrictive path mode holds on a fixed-length pattern; a plain `MATCH` still counts walks there (and keeps TRAIL on a variable-length one)
+
+THE RULING, as refined after the check (a plain variable-length `MATCH` already enforced TRAIL, and an unbounded WALK cannot terminate):
+
+- plain `MATCH`: WALK on a fixed-length pattern (every walk-counting rung stays valid), TRAIL on a variable-length one;
+- an explicit `TRAIL` / `DIFFERENT EDGES`: no repeated edge, everywhere;
+- explicit `WALK` / `REPEATABLE ELEMENTS`: walks everywhere.
+
+FOUND: both engines ignored EVERY mode on a fixed-length pattern. On one vertex with a self-loop, `MATCH TRAIL|ACYCLIC|SIMPLE (x)-[:E]->(y)-[:E]->(z)` answered 1 in each. All three are enforced now: the same "written but ignored" defect, and `ACYCLIC` / `SIMPLE` are as explicit as `TRAIL`.
+
+THE CHANGE.
+
+- TS: the parser marks a written mode (`modeExplicit`).
+- TS: a new FIRST rewrite pass (`enforceFixedPathMode`) applies to a fixed-length pattern (no quantifier, no subpath group, `walk` selector) under a written restrictive mode. It names each anonymous constrained element with a RESERVED variable (a `\u0001` prefix no identifier can produce) and adds pairwise `<>` conjuncts: TRAIL over edges, ACYCLIC over nodes, SIMPLE over nodes except the closing pair. Every route below, rung or general, sees an ordinary predicate and is correct by construction. `RETURN *` / `WITH *` skip reserved names.
+- Rust: `match_body` records a written mode. `pattern()` collects the fixed chain's node slots, and edge slots too under TRAIL: an anonymous edge is bound to a slot with no scope name, so it never reaches `*`. It then adds the same pairwise `Ne` filter. A quantified hop or subpath group leaves the walker's own enforcement in place.
+- A path-mode keyword governs the first pattern of the MATCH; a match mode governs all of them, as the TS parser reads it.
+
+TESTS MOVED, each to the mode-correct answer: `vacuous-quantifier` (plain `ACYCLIC` hop over a self-loop 4 -> 3, now equal to its `{1,1}` twin), `hop2-projection` (written `TRAIL` / `ACYCLIC` drop the reused loop c>c>c; `WALK` keeps it), `hop-projection` (written `ACYCLIC` drops a one-hop self-loop; `SIMPLE` keeps it as a closed path), `rewrite-passes` (48 passes).
+
+TEETH. `packages/native/src/fixed-path-mode-3700.test.ts` (new, 9 tests): a fixture with a self-loop, a parallel pair and a 2-cycle; each mode through both engines against a HAND-WRITTEN oracle (a `WALK` pattern with the `<>` conjuncts spelled out), non-vacuity, the plain walk count, rows, `RETURN *` columns, a named edge, a variable-length control. One mutant per engine (the pass off; the Rust filter off): 7 failures each.
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; `cargo clippy -D warnings` / `cargo fmt --check` 0; gql `bun test` 11826 / 0; `cargo test --release` 2339 / 0; native `bun test` 3087 / 0; `bun run fuzz` 57 / 0. Not covered: a mode written inside an `EXISTS { MATCH … }` subquery (the pass reads top-level clauses).
+
 ## Item 3699: BUILT (owner ruling 2026-12-09 #5; Rust GQL) — a `WHERE` on `OPTIONAL MATCH` NULL-PADS, in both engines: "An optional match is optional after all"
 
 THE RULING reverses item 2638. That item read the TS engine's null-padding as a WRONG answer ("`WHERE false` returns two rows") by three-valued reasoning, and pinned the row-dropping answers as `test.failing`. ISO's grammar nests the `<graph pattern where clause>` inside the `<optional operand>`, so the predicate belongs to the optional pattern. It decides which candidate matches survive, and an anchor left with none keeps its row with the optional variables null. The TS answers were right all along; native refused the clause (`E_NOT_IMPLEMENTED`).
@@ -141951,7 +141974,7 @@ exactly what `(b)<-[:E]-(a), (a)-[:F]->(c)` binds: the same node objects join th
 repeats its label or inline test on the same vertex, which changes nothing. A chain split into legs is not a star
 (its pairs share different variables), so `keyedCountOf` declines it, and a test pins that it keeps its answer.
 
-**This leans on the walk reading, and the owner's open TRAIL decision bears on it.** The parser marks the default and
+**This leans on the walk reading, ~~and the owner's open TRAIL decision bears on it~~ which the owner ruled for a plain MATCH (item 3700; a written TRAIL is rewritten into `<>` conjuncts before this rung sees it).** The parser marks the default and
 an explicit `MATCH TRAIL` alike (`mode: 'trail'`, `selector: 'walk'`, probed). The engine counts walks for both, as every
 fixed-length count rung does (items 2730, 3033, 3494, 3499). If TRAIL is ever enforced within a pattern, a TRAIL pattern
 must stay whole here, beside those rungs. The note is in the code.
@@ -152801,7 +152824,7 @@ The pass requires:
 
 The new node copies the original's correlation record (items 3296 / 3297).
 
-### TRAIL IS NOT ENFORCED ON A FIXED-LENGTH PATTERN — ITEM 3295'S CLAIM WAS WRONG
+### TRAIL IS NOT ENFORCED ON A FIXED-LENGTH PATTERN — ITEM 3295'S CLAIM WAS WRONG (SETTLED at item 3700: a plain MATCH counts walks there by owner ruling; a WRITTEN `TRAIL` / `ACYCLIC` / `SIMPLE` is now enforced)
 
 On one vertex with one self-loop, `MATCH TRAIL (a)-[:E]->(b)-[:E]->(c) RETURN count(*)` answers 1, the same as WALK.
 ISO TRAIL forbids the reused edge, so this may be a CONFORMANCE QUESTION for the owner, and it is surfaced as one.

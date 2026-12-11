@@ -283,6 +283,12 @@ export type PathPattern = {
   selector?: PathSelector;
   /** The repeated-element restrictor on a var-length walk; defaults to `trail`. */
   mode?: PathMode;
+  /**
+   * The mode was WRITTEN (a path-mode keyword, or a `REPEATABLE` / `DIFFERENT` match mode) rather than defaulted.
+   * Owner ruling 2026-12-09 (item 3700): a plain fixed-length pattern counts WALKS, while a written restrictive mode
+   * is enforced on a fixed-length pattern too (`enforceFixedPathMode`).
+   */
+  modeExplicit?: true;
 };
 
 /**

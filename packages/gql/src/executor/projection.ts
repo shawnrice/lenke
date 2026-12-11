@@ -39,11 +39,31 @@ import type {
   Params,
   Row,
 } from './core.js';
+import { isReservedName } from './enforce-fixed-path-mode.js';
 import { mapToRow } from './rows.js';
 import { mapToArray, projectRow, resolveCount, valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { compareSort, compareValues, isNullish } from './values.js';
 import { groupsOrDedupes, zeroGroupKeyBindings } from './zero-group-keys.js';
+
+/** `*`'s copy of a binding, without the reserved variables of an enforced fixed path mode (item 3700). */
+const starBinding = (b: Binding): Binding => {
+  for (const k of b.keys()) {
+    if (isReservedName(k)) {
+      const out = new Map(b);
+
+      for (const key of b.keys()) {
+        if (isReservedName(key)) {
+          out.delete(key);
+        }
+      }
+
+      return out;
+    }
+  }
+
+  return new Map(b);
+};
 
 export const COUNT_FOLD: AggFold = {
   init: () => 0,
@@ -159,7 +179,7 @@ export const projectBinding = (
   group?: readonly Binding[],
 ): Binding => {
   if (proj.star) {
-    return new Map(binding);
+    return starBinding(binding);
   }
 
   const env: EvalEnv = { binding, params, graph, group };
@@ -182,7 +202,7 @@ const projectorOf = (
   graph: Graph,
 ): ((b: Binding) => Binding) => {
   if (proj.star) {
-    return (b) => new Map(b);
+    return starBinding;
   }
 
   const env: { binding: Binding; params: Params; graph: Graph } = {

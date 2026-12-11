@@ -1164,7 +1164,10 @@ export const parse = (
       }
 
       const selector = parsePathSelector();
+      const modeAt = pos;
       const mode = parsePathMode();
+      // Item 3700: whether a path-mode keyword was consumed, as opposed to the default.
+      const modeExplicit = pos !== modeAt;
 
       // A pattern may BEGIN with a quantified subpath (no anchor node), e.g.
       // `p = ((x)-[e]->(y)){1,3} (t)`. Synthesize an anonymous start so the walk seeds
@@ -1241,6 +1244,7 @@ export const parse = (
         ...(pathVar !== undefined ? { pathVar } : {}),
         selector,
         mode,
+        ...(modeExplicit ? { modeExplicit: true as const } : {}),
       };
     });
 
@@ -1430,7 +1434,7 @@ export const parse = (
     }
 
     if (matchMode) {
-      patterns = patterns.map((p) => ({ ...p, mode: matchMode }));
+      patterns = patterns.map((p) => ({ ...p, mode: matchMode, modeExplicit: true as const }));
     }
 
     const where = checkKeyword('where') ? (advance(), parseExpr()) : undefined;
@@ -2954,7 +2958,7 @@ export const parse = (
       }
 
       if (matchMode) {
-        patterns = patterns.map((p) => ({ ...p, mode: matchMode }));
+        patterns = patterns.map((p) => ({ ...p, mode: matchMode, modeExplicit: true as const }));
       }
 
       const where = checkKeyword('where') ? (advance(), parseExpr()) : undefined;

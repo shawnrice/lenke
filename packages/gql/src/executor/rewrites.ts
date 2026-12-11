@@ -126,6 +126,7 @@ import { detectEdgePage } from './edge-page.js';
 import { detectEdgePairCompareCount } from './edge-pair-compare.js';
 import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
 import { detectChainEndSum } from './end-sum-distributed.js';
+import { enforceFixedPathMode } from './enforce-fixed-path-mode.js';
 import { detectExistsKeyGroupCount } from './exists-chain-count.js';
 import { normalizeExistsEdgeCount } from './exists-edge-count.js';
 import { expandWalkQuantifier } from './expand-walk-quantifier.js';
@@ -3767,6 +3768,9 @@ export const nameAnonymousHopEnds = (clauses: readonly Clause[]): readonly Claus
 };
 
 const PASSES: readonly ((clauses: readonly Clause[]) => readonly Clause[])[] = [
+  // Item 3700: a WRITTEN restrictive path mode on a fixed-length pattern becomes pairwise `<>` conjuncts, before any
+  // pass or rung reads the pattern (owner ruling 2026-12-09).
+  enforceFixedPathMode,
   // Item 3164: FIRST, so every pass and rung below sees `EXISTS { p }` where `COUNT { p } > 0` was written.
   normalizeCountSubqueryTest,
   // Item 3298: a nested one-hop EXISTS is one two-hop WALK EXISTS, before any EXISTS rung reads the shape.
