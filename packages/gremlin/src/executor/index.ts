@@ -179,6 +179,7 @@ import { startFilteredHopValues } from './start-filtered-hop-values.js';
 import { taggedHopValues } from './tagged-hop-values.js';
 import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
+import { twoHopPathCount } from './two-hop-path-count.js';
 import { unionCountSplit, unionSumSplit } from './union-count-split.js';
 import { normalizeValuesIsToHas } from './values-is-has.js';
 import { vertexOrderPage } from './vertex-order-page.js';
@@ -5224,6 +5225,8 @@ const scanResidualWalk = (
  */
 const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | undefined =>
   cyclicPathShortcut(planned, graph) ??
+  // Item 3702: a two-hop `simplePath()` / `cyclicPath()` under `count()`, in closed form (owner ruling 2026-12-09).
+  twoHopPathCount(planned, graph) ??
   unionCountSplit(planned, run, graph) ??
   // Item 3120: the same split for a terminal `sum()`.
   unionSumSplit(planned, run, graph) ??

@@ -55833,7 +55833,7 @@ swept. What remains is a short list, all of it either declined by the user or pr
 
 `bun run check` 0 (read unpiped). No code changed.
 
-### Item 1466 — DECLINED BY THE USER, and the measured evidence agrees: the `simplePath` fused walk is not worth the regression risk. **Do not re-raise it** — the file it would live in moves unrelated rows up to **16%** on any edit
+### Item 1466 — DECLINED BY THE USER, and the measured evidence agrees: the `simplePath` fused walk is not worth the regression risk. ~~**Do not re-raise it**~~ (REOPENED NARROWLY by the owner 2026-12-09: fixed-hop rungs in their own files; item 3702 took the two-hop count) — the file it would live in moves unrelated rows up to **16%** on any edit
 
 Item 1465 priced the path-predicate enumerating walk at **3.30x** against a hand floor and named its
 correctness surface. Put to the user, the answer was: _"A fused walk sounds like expensive house
@@ -134150,6 +134150,42 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3702: SHIPPED (owner ruling 2026-12-09 #10, ~5x, TS Gremlin) — a TWO-hop `simplePath()` / `cyclicPath()` under `count()` in closed form; item 1466's decline reopened NARROWLY
+
+THE RULING. Item 1466's decline of a fused path-predicate walk is reopened for narrow fixed-hop rungs in their own files, priced first and measured against controls. The original objection was that edits to the hop-walk files perturb hotter rows; this rung touches no walk. It answers the whole plan from `wholePlanShortcut`, beside item 1986's one-hop `cyclicPath`.
+
+THE ALGEBRA (`two-hop-path-count.ts`). Shape: `V()[.hasLabel(L)].<h1>.<h2>.simplePath()|cyclicPath().count()`, each hop a directed `out` / `in` with at most one type. A walk `a -> b -> c` is simple exactly when the three are pairwise distinct. So per first-hop edge `a -> b` with `b != a`, the simple continuations are:
+
+```
+deg2(b) − (second-hop edges b -> a) − (b's second-hop self-loops)
+```
+
+The two exclusions are disjoint because `a != b`. `cyclicPath` is every walk minus the simple ones. Parallel edges count once each, as the walk does. The back-edge counts are one Map per start, cleared; the self-loop counts are memoized per middle. An untyped hop over a graph with a multi-typed edge declines (item 2987: the unlabelled walk counts such an edge once, the buckets twice).
+
+MEASURED. 200,000 vertices / fanout 8, one in three a `Q`, with self-loops and back-edges; one shape per process, median of 5 warm reps, two rounds; the arm asserted by `grep -cF` (0 / 1):
+
+| Row                                                | PRE              | POST          |
+| -------------------------------------------------- | ---------------- | ------------- |
+| AP7 `hasLabel(Q).out().out().simplePath().count()` | 867.9 / 853.9 ms | 171.1 / 176.2 |
+| `….cyclicPath().count()`                           | 849.0 / 846.7    | 171.9 / 171.9 |
+| control `hasLabel(Q).out().out().count()`          | 5.9 / 5.2        | 5.3 / 5.2     |
+
+Identical answers (4,232,956 and 33,732; their sum is the control's 4,266,688). The remaining ~170 ms is the per-edge Map reads and the generator over each vertex's buckets. A typed-CSR version would go further, and is not built here.
+
+TEETH (`two-hop-path-count.test.ts`, new, 66 tests). Four hop kinds squared, from `V()` and `V().hasLabel(Q)`, for both tests, against the `identity()` oracle. The fixture has self-loops, a parallel self-loop, 2-cycles, parallel edges and two types; non-vacuity checks that simple plus cyclic equals walks; declines cover three hops, a step after, no `count`, and a multi-typed edge under an untyped hop.
+
+| Mutant                       | Failures |
+| ---------------------------- | -------- |
+| back-edge exclusion dropped  | 45       |
+| self-loop exclusion dropped  | 31       |
+| `a = b` not skipped          | 65       |
+| the reverse hop not reversed | 57       |
+| the multi-type guard off     | 1        |
+
+STILL HELD, for later rungs under the same narrow ruling: AX9 / V5 / Z2 (other `simplePath` / `cyclicPath` shapes, 8-24M objects) and anything beyond two hops.
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; gremlin `bun test` 12304 / 0; native `bun test` 3087 / 0; `bun run fuzz` 57 / 0.
 
 ## Item 3701: SHIPPED (owner ruling 2026-12-09 #1, up to 9.5x, TS Gremlin) — `groupCount()`'s key order is UNSPECIFIED, so an edge-hop `groupCount` scans the edge store; and ruling #6 recorded
 
