@@ -114,7 +114,8 @@ describe('1. the one-id route agrees with the general path', () => {
 
     expect(arity('a'), 'a has k').toBe(1);
     expect(arity('c'), 'c has a stored null').toBe(1);
-    expect(arity('e'), 'e has a stored undefined, still PRESENT').toBe(1);
+    // A written `undefined` is ABSENT (owner ruling 2026-12-09, item 3696): `e` stores no `k` at all.
+    expect(arity('e'), 'e was written k: undefined, so it LACKS k').toBe(0);
     expect(arity('d'), 'd LACKS k entirely').toBe(0);
     expect(arity('zz'), 'zz does not exist').toBe(0);
   });

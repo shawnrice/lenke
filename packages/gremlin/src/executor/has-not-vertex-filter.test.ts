@@ -120,10 +120,11 @@ describe('hasNot as a vertex filter in the fused rungs (item 3597)', () => {
     });
   }
 
-  test('not vacuous: the stored undefined and the stored null are dropped by hasNot', () => {
+  test('not vacuous: the stored null is dropped by hasNot, a key written as undefined is absent and kept', () => {
     const kept = toArray(traversal(V(), hasNot('k'), values('n')), g);
 
-    expect(kept).not.toContain(2);
+    // n = 2's vertex was written `k: undefined`, which is ABSENT since item 3696 (owner ruling 2026-12-09).
+    expect(kept).toContain(2);
     expect(kept).not.toContain(0);
     expect(kept).toContain(3);
   });

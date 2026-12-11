@@ -453,7 +453,12 @@ const isHop = (step: Step): boolean =>
  * and then find nothing to project.
  */
 export const isVertexFilterStep = (step: Step): boolean =>
-  step.kind === 'hasLabel' || step.kind === 'has';
+  step.kind === 'hasLabel' ||
+  step.kind === 'has' ||
+  // Item 2916's held fix, shipped at item 3696 once the owner ruled a stored `undefined` ABSENT: `has(k)` builds a
+  // single-key `hasKey`, which `collectVertexFilters` already converts to a presence gate. It missed this list, so
+  // `out().out().has(k).values(n).sum()` ran ~20x off its `has(k, gt(-1))` spelling.
+  (step.kind === 'hasKey' && step.keys.length === 1);
 
 export const survives = (v: Vertex, tests: readonly Gate[]): boolean => {
   for (const gate of tests) {

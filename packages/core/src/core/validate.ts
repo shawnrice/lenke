@@ -40,9 +40,10 @@ export const validatePropertyKey = (key: string): void => {
  * to a number, losing precision above 2^53). So a JS `bigint` is rejected at the
  * mutation boundary rather than silently downgraded — pass `Number(x)` for a
  * safe-range value, or a string. Recurses into list elements so a bigint can't
- * hide inside an array. (`NaN`/`Infinity`/`undefined` are *coerced* to null by
- * the codec layer, not rejected here — those are JS non-values with no exact
- * representation; a bigint is a deliberate, present value whose exactness matters.)
+ * hide inside an array. (`NaN`/`Infinity` are *coerced* to null by the codec layer,
+ * not rejected here — JS non-values with no exact representation; a bigint is a
+ * deliberate, present value whose exactness matters. `undefined` is not a value at
+ * all: it follows JSON, see `normalizeProperties`.)
  *
  * The param + FFI boundaries already reject bigint with the same code; this
  * closes the pure-JS in-process store, the one path that stored it raw. No Rust
@@ -153,7 +154,8 @@ export const normalizePropertyValue = (value: unknown): unknown => {
     let out: unknown[] | undefined;
 
     for (let i = 0; i < value.length; i++) {
-      const n = normalizePropertyValue(value[i]);
+      // JSON: an `undefined` list element serializes as `null` (owner ruling 2026-12-09, item 3696).
+      const n = value[i] === undefined ? null : normalizePropertyValue(value[i]);
 
       if (n !== value[i]) {
         out ??= [...value];
@@ -203,7 +205,12 @@ export const normalizePropertyValue = (value: unknown): unknown => {
     typeof value === 'object' &&
     Object.getPrototypeOf(value) === Object.prototype
   ) {
-    return LenkeRecord.from(Object.entries(value).map(([k, v]) => [k, normalizePropertyValue(v)]));
+    // JSON: a map field holding `undefined` is ABSENT (owner ruling 2026-12-09, item 3696).
+    return LenkeRecord.from(
+      Object.entries(value)
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => [k, normalizePropertyValue(v)]),
+    );
   }
 
   return value;
@@ -250,12 +257,24 @@ export const normalizeProperties = (bag: Record<string, unknown>): Record<string
   // It is on the hot write path. A single-property `SET` already pays an O(K) spread and an
   // O(K) freeze, so a third full pass is a third of the per-write cost on a wide element, and
   // nothing lifts a tagged temporal in the overwhelming majority of writes (audit item 147).
+  //
+  // A key holding `undefined` is DROPPED: a stored `undefined` is ABSENT, as JSON has it (owner ruling 2026-12-09,
+  // item 3696, closing item 2916's question). Before it, `addVertex({k: undefined})` left `k in bag` true with no
+  // value, which the generic `has(k)` counted present and every fused presence route counted absent.
   let out: Record<string, unknown> | undefined;
 
   for (const key of Object.keys(bag)) {
-    const v = normalizePropertyValue(bag[key]);
+    const raw = bag[key];
 
-    if (v !== bag[key]) {
+    if (raw === undefined) {
+      out ??= { ...bag };
+      delete out[key];
+      continue;
+    }
+
+    const v = normalizePropertyValue(raw);
+
+    if (v !== raw) {
       out ??= { ...bag };
       out[key] = v;
     }

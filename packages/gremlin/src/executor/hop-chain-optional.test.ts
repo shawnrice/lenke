@@ -76,14 +76,15 @@ describe('optional(values(key)) as a hop-chain projection (item 2917)', () => {
     });
   }
 
-  test('the fallback row is the vertex itself; stored null and undefined are emitted as values', () => {
+  test('the fallback row is the vertex itself; a stored null is a value, a written undefined is absent', () => {
     const rows = toArray(traversal(V(), ...hops(2), optional(values('z'))), g);
     const vertices = rows.filter((r) => r !== null && typeof r === 'object');
 
     expect(vertices.length).toBeGreaterThan(0);
     expect(vertices.every((v) => g.getVertexById((v as { id: string }).id) === v)).toBe(true);
     expect(rows).toContain(null);
-    expect(rows).toContain(undefined);
+    // A `z` written as `undefined` is ABSENT since item 3696 (owner ruling 2026-12-09): the vertex falls back to itself.
+    expect(rows).not.toContain(undefined);
   });
 
   test('THE ROUTE: only one single-key values', () => {

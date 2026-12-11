@@ -83,8 +83,8 @@ describe('multi-key values() as a hop-chain projection (item 2907)', () => {
       }
 
       expect(checked).toBeGreaterThan(0);
-      // The stored-undefined n is PRESENT, so it is emitted (as undefined), like the generic step.
-      expect(rows).toContain(undefined);
+      // An `n` written as `undefined` is ABSENT since item 3696 (owner ruling 2026-12-09): nothing undefined is emitted.
+      expect(rows).not.toContain(undefined);
     });
   }
 

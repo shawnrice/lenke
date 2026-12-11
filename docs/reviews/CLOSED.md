@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3696: FIXED + SHIPPED (owner ruling 2026-12-09 #2; TS core + TS Gremlin) — a property written as `undefined` is ABSENT, as JSON has it; and item 2916's held fix ships: `has(k)` is a far filter of the hop-chain values walk (~11x on the row-emitting form)
+
+THE RULING closes item 2916's question ("what is a stored `undefined`?"): it is absent, for JSON compatibility. Before it, `addVertex({k: undefined})`, `setProperty(k, undefined)`, an overwrite with `undefined` and `addEdge({w: undefined})` all left `k in bag === true` with value `undefined`: present to the generic `has(k)` (`k in bag`), absent to every fused presence route (`value !== undefined`) and to native (values cross as JSON, which drops the key). The `present` predicate's comment claimed the core already coerced it; it did not.
+
+THE CHANGE (core).
+
+- `normalizeProperties` drops a key holding `undefined`, so `addVertex` / `addEdge` / the `properties` setter never store one.
+- `setProperty(k, undefined)` REMOVES `k` (a `…PropertyRemoved` event when it was present, nothing when absent).
+- `setProperties` splits into its sets and its removals. Every check runs before anything is written: the removals' required-key checks first, then the sets' own. A required key written as `undefined` raises and leaves the element untouched.
+- Inside a value, JSON's rules: an `undefined` list element becomes `null`, an `undefined` map field is dropped.
+
+THE HELD FIX (Gremlin). `isVertexFilterStep` admits a single-key `hasKey`, which `collectVertexFilters` already converted to a presence gate; `has(k)` builds one. The `sum()` form item 2916 measured has since been taken by another rung (1.8-2.4 ms in both arms), so the win is on the walk's own, row-emitting form. 50,000 vertices, fanout 4, 1 in 4 lacking `k`, one shape per process, median of 5 warm reps, two rounds:
+
+| Row                                        | PRE              | POST        |
+| ------------------------------------------ | ---------------- | ----------- |
+| `out()x2.has(k).values(n)` (3,028 rows)    | 115.4 / 114.2 ms | 10.4 / 10.7 |
+| `out()x3.has(k).values(n)` (11,611 rows)   | 445.4 / 432.4    | 36.5 / 38.5 |
+| control `out()x2.has(k, gt(-1)).values(n)` | 10.7 / 9.7       | 9.7 / 10.8  |
+
+Identical answers in both arms; the arm asserted by `grep -cF` (0 / 1).
+
+TESTS MOVED, each re-pinned to the ruling rather than deleted: `eager-one-id` (a key written `undefined` now has arity 0), `values-dedupe-count` (two distinct values, not three), `has-not-vertex-filter` (`hasNot(k)` now KEEPS the vertex written `k: undefined`), `hop-chain-optional` and `hop-chain-multi-values` (no `undefined` row is emitted).
+
+TEETH. `packages/core/src/undefined-is-absent.test.ts` (new, 7 tests) and `packages/gremlin/src/executor/has-key-far-filter.test.ts` (new, 5 tests: the gate, 1-3 hops against the generic path with `sum` and `count`, a labelled variant; non-vacuous: a stored null keeps its vertex, a written `undefined` drops it).
+
+| Mutant                                | Failures |
+| ------------------------------------- | -------- |
+| the bag keeps an `undefined` key      | 1        |
+| `setProperty(k, undefined)` stores it | 1        |
+| an `undefined` list element kept      | 1        |
+| an `undefined` map field kept         | 1        |
+| `hasKey` not a far filter             | 4        |
+| a multi-key `hasKey` admitted         | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; core `bun test` 563 / 0; gql 11798 / 0; gremlin 12227 / 0; native `bun test` 3072 / 0; `bun run fuzz` 57 / 0, no divergence logged. No Rust change: native already read a JSON-dropped key as absent.
+
 ## Item 3695: FIXED (owner ruling 2026-12-09 #9; TS core + Rust store) — a write that changes nothing emits NO event and records NO change, in both engines: "It's CDC, and a no-op is not a change"
 
 THE RULING settles item 3353's open convention question. Before it the TS core was inconsistent: a same-value `setProperty`, a no-op vertex label add or remove, a `setProperties` of unchanged values and a `removeProperties` of absent keys each EMITTED, while `addLabelToEdge` / `removeLabelFromEdge` of a no-op returned early. The Rust store already skipped no-op LABEL writes but recorded a `Change` for every property write.
@@ -172082,7 +172118,7 @@ Mutants against the whole gremlin suite, under the 16G cap, all caught:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 3205 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2916: HELD, AND A SEMANTICS QUESTION FOR THE OWNER — `has(k)` then another key's projection after a hop chain is ~20x off its own value-predicate spelling, and the one-line fix (admit a single-key `hasKey` in `isVertexFilterStep`) is NOT shipped, because every fused presence route treats a STORED `undefined` as ABSENT while the generic `has(k)` treats it as PRESENT. Item 2896, shipped earlier the same day, extended that divergence to 3-hop counts
+## Item 2916: ~~HELD, AND A SEMANTICS QUESTION FOR THE OWNER~~ SETTLED AND SHIPPED at item 3696 (owner ruling 2026-12-09: a written `undefined` is ABSENT; the fix measured ~11x on the row form) — `has(k)` then another key's projection after a hop chain is ~20x off its own value-predicate spelling, and the one-line fix (admit a single-key `hasKey` in `isVertexFilterStep`) is NOT shipped, because every fused presence route treats a STORED `undefined` as ABSENT while the generic `has(k)` treats it as PRESENT. Item 2896, shipped earlier the same day, extended that divergence to 3-hop counts
 
 ### THE SPELLING GAP (TS Gremlin, 50,000 nodes, 1 in 4 lacking `k`, fanout 4, median of 5)
 
@@ -173252,7 +173288,7 @@ standing as item 1983's (the cold-ask table above is its measurement).
 GATES. `bun run fmt:check` / `lint` / `check` 0; gremlin `bun test` 2979 / 0; gql 5866 / 0; `bun run fuzz` 57 / 0;
 native `bun test` 1478 / 0. No Rust change.
 
-## Item 2896: SHIPPED (SPELLING GAP, 280-410x) — **CAVEAT found at item 2916: like every `asHasFilter` presence route, it counts a STORED `undefined` as absent where the generic `has(k)` counts it present; owner question open** — `reversedTrailChain` was the SEVENTH raw-kind `has` detector item 1283 missed: Gremlin `V().out().out().out().has(k).count()` read 1120-1181 ms against 4.0 for `has(k, gt(-1))`, the same rows. `values(k).count()` (rewritten to `hasKey`) and two presence filters likewise. All now 2.8-4.2 ms
+## Item 2896: SHIPPED (SPELLING GAP, 280-410x) — ~~**CAVEAT found at item 2916: like every `asHasFilter` presence route, it counts a STORED `undefined` as absent where the generic `has(k)` counts it present; owner question open**~~ (settled at item 3696: a written `undefined` is absent, so the routes agree) — `reversedTrailChain` was the SEVENTH raw-kind `has` detector item 1283 missed: Gremlin `V().out().out().out().has(k).count()` read 1120-1181 ms against 4.0 for `has(k, gt(-1))`, the same rows. `values(k).count()` (rewritten to `hasKey`) and two presence filters likewise. All now 2.8-4.2 ms
 
 ### HOW IT WAS FOUND: a residual census after a 3-hop `values(k)` (TS Gremlin, 50,000 nodes, fanout 4)
 

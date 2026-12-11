@@ -72,7 +72,7 @@ describe('the values-dedupe count fusion (item 2169)', () => {
       expect(distinct(graphOf([undefined, undefined]))).toBe(0);
     });
 
-    test('a property HOLDING `undefined` is distinct from one holding `null`', () => {
+    test('a property WRITTEN as `undefined` is absent, so it adds no value (item 3696)', () => {
       /*
        * THE CASE THAT CAUGHT A WRONG ANSWER, found by chasing a surviving mutant rather than by
        * design. A property can hold `undefined` (`{k: undefined}` → `in-map: true, value: undefined`),
@@ -82,6 +82,10 @@ describe('the values-dedupe count fusion (item 2169)', () => {
        * It does not: the UNFUSED `values(k).dedupe()` returns all THREE rows, because the dedupe keys
        * on the raw value where `undefined` and `null` differ. **The fused count must agree with that**,
        * and a version that coalesced `undefined` to `null` first answered 2.
+       *
+       * ~~A property can hold `undefined`~~ SINCE ITEM 3696 IT CANNOT: a written `undefined` is ABSENT (owner
+       * ruling 2026-12-09, as JSON has it), so `u` stores no `k` and contributes nothing. The fused count must still
+       * agree with the unfused spelling, the oracle below: 1 and null, two values.
        */
       const g2 = new Graph();
 
@@ -94,7 +98,7 @@ describe('the values-dedupe count fusion (item 2169)', () => {
       const unfused = toArray(traversal(V(), values('k'), dedupe()), g2).length;
 
       expect(distinct(g2)).toBe(unfused);
-      expect(distinct(g2)).toBe(3);
+      expect(distinct(g2)).toBe(2);
     });
 
     test('an empty graph, and a graph with no such key', () => {

@@ -392,6 +392,15 @@ export class Edge {
 
   setProperty(key: string, value: unknown): void {
     validatePropertyKey(key);
+
+    // Writing `undefined` REMOVES the key: a stored `undefined` is absent, as in JSON (owner ruling 2026-12-09,
+    // item 3696). It used to store `k: undefined`, present to `k in bag` and absent to every `!== undefined` test.
+    if (value === undefined) {
+      this.removeProperty(key);
+
+      return;
+    }
+
     validatePropertyValue(value);
 
     // A write of the value already stored changes nothing: no event, no undo entry, no re-commit (owner ruling
@@ -432,7 +441,31 @@ export class Edge {
     this.#graph?.reindexEdgeProperty(this, key, previous[key], value);
   }
 
-  setProperties(given: Record<string, unknown>): void {
+  setProperties(asked: Record<string, unknown>): void {
+    // A key written as `undefined` is REMOVED (owner ruling 2026-12-09, item 3696): the call splits into its sets and
+    // its removals. Every check runs before anything is written (the removals' required-key checks here, the sets'
+    // checks below), so a violation leaves the element untouched.
+    const removals = Object.keys(asked).filter((key) => asked[key] === undefined);
+    let given = asked;
+
+    if (removals.length > 0) {
+      for (const key of removals) {
+        if (key in this.properties) {
+          this.#graph?.assertEdgeRequiredOnRemove(this, key);
+        }
+      }
+
+      given = Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== undefined));
+      this.#setDefined(given);
+      this.removeProperties(removals);
+
+      return;
+    }
+
+    this.#setDefined(given);
+  }
+
+  #setDefined(given: Record<string, unknown>): void {
     // Only the keys whose value CHANGES are written, recorded and announced; a key written with the value it already
     // holds is a no-op (owner ruling 2026-12-09), and a call that changes nothing emits nothing.
     const props = this.#graph ? changedEntries(this.properties, given) : given;
