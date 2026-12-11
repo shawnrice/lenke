@@ -155,6 +155,7 @@ pub fn parse(query: &str) -> Result<Plan, String> {
         pending_insert: None,
         pending_step_write: None,
         current_is_map: false,
+        map_is_definite: false,
         current_is_element: false,
         current_is_path: false,
         current_is_scalar: false,
@@ -1037,6 +1038,12 @@ struct Parser {
     /// traverser drops. Frontier-preserving steps (`filter`/`order`/`dedup`/…) leave it
     /// unchanged; every other step resets it, and the Map producers set it true.
     current_is_map: bool,
+    /// True when the current frontier is DEFINITELY a Map from one of the five producers the pure-TS
+    /// engine's `MAP_STEPS` names (`elementMap`/`valueMap`/`propertyMap`/`project`/`groupCount`), and kept only by
+    /// the same frontier-preserving steps as `current_is_map`. An element projection (`values`/`id`/`label`/…) on
+    /// it faults statically (owner ruling 2026-12-09, item 3171), as TinkerPop throws a ClassCastException.
+    /// Narrower than `current_is_map` on purpose: a multi-label `select` is not in the TS set.
+    map_is_definite: bool,
     /// True when the current frontier holds graph ELEMENTS (vertices or edges) rather
     /// than scalars/collections — known statically from the step chain. Set true by the
     /// frontier-move steps (V/E/out/in/both/*V/*E/addV/addE), false by every scalar/
@@ -1221,8 +1228,13 @@ impl Parser {
     /// element property and PROPERTY_EXISTS is the right absence test. FALSE on a MAP frontier
     /// (a `project()`/`group()` row — `by('k')` is a field read) or a definite SCALAR frontier
     /// (a Prop read there is not an element-property presence test), leaving those unchanged.
-    fn by_absent_gates(&self) -> bool {
-        !self.current_is_map && !self.current_is_scalar
+    ///
+    /// `incoming_is_map` is the frontier AT THE STEP'S INPUT. Reading `self.current_is_map` here was wrong for every
+    /// step outside the frontier-preserving list (`group`/`groupCount`/`select`): the common reset had already
+    /// cleared it, so a Map row's `by('k')` got the element presence gate and every row dropped
+    /// (`elementMap().groupCount().by('k')` answered `{}`; item 3171's family).
+    fn by_absent_gates(&self, incoming_is_map: bool) -> bool {
+        !incoming_is_map && !self.current_is_scalar
     }
 
     fn order_by_body(&mut self, current: usize) -> Result<(Expr, bool), String> {
@@ -2039,6 +2051,16 @@ impl Parser {
                 // Projections read a property/id/label off an ELEMENT.
                 "values" | "value" | "id" | "label" | "properties" | "propertymap" | "valuemap"
                 | "elementmap" | "key"
+                    if self.map_is_definite =>
+                {
+                    return Err(format!(
+                        "{lname}() reads from a graph element, but the frontier is a map \
+                         (elementMap()/valueMap()/propertyMap()/project()/groupCount()); read a map \
+                         entry with select(key)"
+                    ));
+                }
+                "values" | "value" | "id" | "label" | "properties" | "propertymap" | "valuemap"
+                | "elementmap" | "key"
                     if on_scalar_frontier =>
                 {
                     return Err(format!(
@@ -2104,6 +2126,7 @@ impl Parser {
                 | "profile"
         ) {
             self.current_is_map = false;
+            self.map_is_definite = false;
         }
         // Only a pure vertex-hop chain keeps `path()` answerable; every other step
         // taints it (`path()` and the element filters are path-preserving). The repeat
@@ -3830,6 +3853,7 @@ impl Parser {
                 self.current = 0;
                 self.slots = 1;
                 self.current_is_map = true;
+                self.map_is_definite = true;
                 p
             }
             "valuemap" | "propertymap" => {
@@ -3880,6 +3904,7 @@ impl Parser {
                 self.current = 0;
                 self.slots = 1;
                 self.current_is_map = true;
+                self.map_is_definite = true;
                 p
             }
             "properties" => {
@@ -4291,7 +4316,7 @@ impl Parser {
                     // the traverser — dedup().by('age') drops elements without `age` rather
                     // than deduping them under one null key. Gate BEFORE the distinct, and
                     // only on an element/unknown frontier (a Map/scalar `by('k')` is a field read).
-                    if self.by_absent_gates() {
+                    if self.by_absent_gates(incoming_is_map) {
                         let refs: Vec<&Expr> = by_exprs.iter().collect();
                         if let Some(g) = key_present_gate(&refs) {
                             p = p.filter(g);
@@ -4559,7 +4584,7 @@ impl Parser {
                     // Element frontier only: a `by('k')` over a Map/scalar row (e.g.
                     // `project(...).order().by('k')`) is a field read, not an element property.
                     let key_refs: Vec<&Expr> = keys.iter().map(|k| &k.expr).collect();
-                    let gate = if self.by_absent_gates() {
+                    let gate = if self.by_absent_gates(incoming_is_map) {
                         key_present_gate(&key_refs)
                     } else {
                         None
@@ -4851,7 +4876,7 @@ impl Parser {
                     // the traverser — `select('a').by('age')` drops a selected element with
                     // no `age`. Gate on PROPERTY_EXISTS before projecting.
                     let v = val_of(0, &labels[0])?;
-                    let gate = if self.by_absent_gates() {
+                    let gate = if self.by_absent_gates(incoming_is_map) {
                         key_present_gate(&[&v])
                     } else {
                         None
@@ -4870,7 +4895,7 @@ impl Parser {
                         .collect::<Result<Vec<_>, String>>()?;
                     // A no-value by() on ANY selected label filters the whole traverser.
                     let refs: Vec<&Expr> = entries.iter().map(|(_, e)| e).collect();
-                    let gate = if self.by_absent_gates() {
+                    let gate = if self.by_absent_gates(incoming_is_map) {
                         key_present_gate(&refs)
                     } else {
                         None
@@ -4932,6 +4957,7 @@ impl Parser {
                 self.current = 0;
                 self.slots = 1;
                 self.current_is_map = true;
+                self.map_is_definite = true;
                 p
             }
             "groupcount" => {
@@ -4952,7 +4978,7 @@ impl Parser {
                 };
                 // An absent-property key-by filters the traverser out (no null bucket) —
                 // element frontier only (a Map/scalar `by('k')` is a field read).
-                let gate = if self.by_absent_gates() {
+                let gate = if self.by_absent_gates(incoming_is_map) {
                     key_present_gate(&[&key_expr.1])
                 } else {
                     None
@@ -4979,6 +5005,7 @@ impl Parser {
                 self.current = 0;
                 self.slots = 1; // one Map column
                 self.current_is_map = true;
+                self.map_is_definite = true;
                 p
             }
             "group" => {
@@ -5229,7 +5256,7 @@ impl Parser {
                 // traverser out of the grouping (no null bucket), matching TinkerPop. Only
                 // on an ELEMENT frontier — a `by('k')` over a Map/scalar row is a field
                 // read (PROPERTY_EXISTS does not apply there), so leave it ungated.
-                let gate = if self.by_absent_gates() {
+                let gate = if self.by_absent_gates(incoming_is_map) {
                     key_present_gate(&[&key_expr.1])
                 } else {
                     None
@@ -7146,6 +7173,7 @@ impl Parser {
         let saved_is_scalar = self.current_is_scalar;
         let saved_is_path = self.current_is_path;
         let saved_is_map = self.current_is_map;
+        let saved_map_definite = self.map_is_definite;
         let saved_edge_scope = self.edge_scope;
         // Each arm starts from the branch-input frontier, so a reducer in one arm must NOT leak
         // its path-reset into the NEXT arm's `path()` lowering: `union(count(), path())` left
@@ -7206,6 +7234,7 @@ impl Parser {
         self.current_is_scalar = saved_is_scalar;
         self.current_is_path = saved_is_path;
         self.current_is_map = saved_is_map;
+        self.map_is_definite = saved_map_definite;
         self.edge_scope = saved_edge_scope;
         self.frontier_from_reducer = saved_from_reducer;
         Ok((body, out_current, out_slots))

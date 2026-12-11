@@ -134151,6 +134151,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3694: FIXED (owner ruling 2026-12-09 #8; TS + Rust Gremlin) — an element projection on a Map frontier FAULTS in both engines, as TinkerPop does; and an `elementMap()` row is no longer mistaken for a vertex (three TS crashes / wrong answers, one native wrong answer)
+
+THE RULING. `values(k)` on a Map raises; a Map entry is read with `select(k)`. TinkerPop 3.7.3, verified in gremlin-console: `elementMap().values('name')`, `valueMap().values('name')`, `project('a').by('name').values('a')` and `constant(5).values('a')` each throw `ClassCastException` to `Element`; `elementMap().select('name')` answers `[marko]`.
+
+BEFORE, on `V().elementMap()` / `V().valueMap()` rows:
+
+| Shape                                                | TS                                              | native                |
+| ---------------------------------------------------- | ----------------------------------------------- | --------------------- |
+| `elementMap().values(k)`                             | raw `TypeError` (`'single' in props`)           | `[]`                  |
+| `valueMap().values(k)`                               | `[]`                                            | `[]`                  |
+| `elementMap().select(k)`                             | `[]` (WRONG: the row was taken for a vertex)    | the values            |
+| `elementMap().order().by(k)` / `.groupCount().by(k)` | raw `TypeError` (`Object.hasOwn(undefined, …)`) | values / `{}` (WRONG) |
+
+THE CAUSE, TWICE. An `elementMap()` row is an object literal carrying `id` and no `from`, so `isVertexShaped` calls it a vertex. Code that then read its `properties` bag found `undefined`. The native `{}` was a separate bug: `by_absent_gates()` read `current_is_map` AFTER the common per-step reset had cleared it, so every non-preserving step (`group`, `groupCount`, `select`) gave a Map row the element presence gate and dropped it.
+
+THE CHANGE.
+
+- A static `map` frontier in TS (`MAP_STEPS`: `elementMap`, `valueMap`, `propertyMap`, `project`, `groupCount`) and the same five in native (`map_is_definite`, set in exactly those arms, cleared by the same reset as `current_is_map`, saved and restored per branch arm). An element projection (`values`/`value`/`id`/`label`/`properties`/`propertyMap`/`valueMap`/`elementMap`/`key`) on it faults with the same message in both. `group` and a multi-label `select` stay unknown in both: a missed fault is safe.
+- `isStoredElement` (`runtime.ts`): shape AND a class prototype, used only where a Map row and an element take different arms: `evalBy`'s key arm, `selectStep`'s Map fallback, `projectValues`. The hot element paths keep their shape tests.
+- On an UNKNOWN frontier (a branch output), `values()` still skips a non-element, which is what native answers there.
+- Native `by_absent_gates(incoming_is_map)`: the step's INPUT frontier.
+
+NOT CHANGED, AND SURFACED FOR THE OWNER: `by('k')` on a SCALAR. TinkerPop raises (`The by("k") modulator can only be applied to a traverser that is an Element or a Map`, verified for `dedup`/`order` over strings and integers). Both engines answer instead, and differently: TS passes the scalar through for `dedup`/`order` and skips it for `groupCount`; native answers `[3]`, `["2"]`, `{"null":3}` on the shapes probed. Making it raise in TS alone broke six tests and diverged from native, so it was reverted.
+
+TEETH (`packages/native/src/values-on-map-3171.test.ts`, new, 12 tests: six faults, three Map-row reads, `select` on an `elementMap` row, an unknown-frontier control, an element control; both engines each time).
+
+| Mutant                             | Failures |
+| ---------------------------------- | -------- |
+| TS map fault removed               | 6        |
+| native map fault removed           | 6        |
+| TS `evalBy` back to the shape test | 2        |
+| TS `select` back to the shape test | 3        |
+| native gate reads the reset flag   | 1        |
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; `cargo clippy -D warnings` / `cargo fmt --check` 0; gremlin `bun test` 12222 / 0; `cargo test --release` 2337 / 0; native `bun test` 3072 / 0; `bun run fuzz` 57 / 0, no divergence logged.
+
 ## Item 3693: CLOSED AT THE FLOOR (docs only; TS Gremlin; census BDy1 / BDy2 / BDy3, the census-3680 time tier)
 
 Census 3680 read three edge-page rows at 100-139 ms with few objects. That is item 3689's method gap again, but for TIME: the census takes the median of 3 runs after ONE warm run. Re-measured warm (20 runs, then 5 timed, one shape per process), each against the shape-matched reduction over the SAME walk:
@@ -159196,7 +159232,7 @@ Same exclusions as 2958:
 - a multi-key `values`;
 - a modulated `groupCount`.
 
-FOUND IN PASSING, OPEN, not this item's: `elementMap().values('k')` crashes with a raw `TypeError`
+FOUND IN PASSING, ~~OPEN~~ FIXED at item 3694 (owner ruling: faults in both engines, as TinkerPop), not this item's: `elementMap().values('k')` crashes with a raw `TypeError`
 (`'single' in props`, `projection.ts:620`) instead of a `LenkeError`. TinkerPop rejects `values()` on a map too, so an
 error is right and its TYPE is not.
 

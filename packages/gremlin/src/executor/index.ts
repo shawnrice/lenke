@@ -233,7 +233,7 @@ import { weightedProjectedTopK } from './weighted-top-k.js';
  * map producers reset it to 'unknown', where nothing faults — a missed fault is safe, a false
  * one would break a valid query. Code is `E_SYNTAX`, matching the engine's parse-time fault.
  */
-type Frontier = 'vertex' | 'edge' | 'scalar' | 'path' | 'unknown';
+type Frontier = 'vertex' | 'edge' | 'scalar' | 'path' | 'map' | 'unknown';
 
 // path()/tree() produce a Path/Tree — not an Element. An element step applied to one throws
 // in TinkerPop (an ImmutablePath is not a Vertex/Edge), verified against gremlin-console:
@@ -310,6 +310,12 @@ const PROJECTION = new Set([
   'elementMap',
   'key',
 ]);
+// Steps whose output is DEFINITELY a Map, the same five the native engine marks (`current_is_map` set in its
+// `elementmap` / `valuemap` / `propertymap` / `project` / `groupcount` arms). An element projection after one
+// faults (owner ruling 2026-12-09, item 3171), as TinkerPop 3.7.3 throws (`ClassCastException` to `Element`).
+// `group` and a multi-label `select` also yield Maps but are left `unknown`: a missed fault is safe, and native
+// does not mark them definite either.
+const MAP_STEPS = new Set(['elementMap', 'valueMap', 'propertyMap', 'project', 'groupCount']);
 // Frontier-PRESERVING filters / barriers / side-effects / writes-that-pass-through.
 const PRESERVE_STEPS = new Set([
   'has',
@@ -366,6 +372,10 @@ const nextFrontier = (kind: Step['kind'], prev: Frontier): Frontier => {
 
   if (SCALAR_STEPS.has(kind)) {
     return 'scalar';
+  }
+
+  if (MAP_STEPS.has(kind)) {
+    return 'map';
   }
 
   return PRESERVE_STEPS.has(kind) ? prev : 'unknown';
@@ -467,6 +477,16 @@ const checkStep = (step: Step, f: Frontier, hasEdge: HasEdge, edgeHasOrigin: boo
 
   // Projections (values/id/label/properties/…) read off an ELEMENT. On a scalar frontier
   // (`V().id().values('x')`, `E().count().label()`) there is no element — TinkerPop throws.
+  // ... and on a Map (`elementMap().values('k')`, `project('a').by(n).values('a')`): a Map entry is read with
+  // `select(key)`. This used to crash with a raw TypeError (an elementMap row is vertex-SHAPED) or answer nothing.
+  if (PROJECTION.has(k) && f === 'map') {
+    throw new LenkeError(
+      `${k}() reads from a graph element, but the frontier is a map ` +
+        `(elementMap()/valueMap()/propertyMap()/project()/groupCount()); read a map entry with select(key)`,
+      { code: ErrorCode.Syntax },
+    );
+  }
+
   if (PROJECTION.has(k) && f === 'scalar') {
     throw new LenkeError(
       `${k}() reads from a graph element, but the frontier is a projected scalar ` +

@@ -199,6 +199,23 @@ export const isVertex = (x: unknown): x is Vertex => isVertexShaped(x);
 
 export const isEdge = (x: unknown): x is Edge => isEdgeShaped(x);
 
+/**
+ * A STORED vertex or edge, not merely an element-shaped row. An `elementMap()` row is a plain object carrying `id`
+ * (and an edge's carries `IN`/`OUT`, a vertex's no `from`), so the shape tests above call it a vertex, and code that
+ * then reads its `properties` bag found `undefined`: a raw TypeError in `by('k')`, and `select('k')` skipping the
+ * row's own entry (item 3171's family). Store elements are class instances; a projected row is an object literal.
+ * Used only where a Map row and an element take DIFFERENT arms, so the hot element paths keep their shape tests.
+ */
+export const isStoredElement = (x: unknown): x is Vertex | Edge => {
+  if (!isVertexShaped(x) && !isEdgeShaped(x)) {
+    return false;
+  }
+
+  const proto: unknown = Object.getPrototypeOf(x);
+
+  return proto !== Object.prototype && proto !== null;
+};
+
 // `firstLabel` LIVES IN THE LEAF `element-rows.ts` since item 2909, so that module can use it without
 // an import cycle; re-exported here for every existing importer.
 export { firstLabel };
@@ -635,7 +652,7 @@ export const evalBy = (by: By, value: unknown, graph: Graph, ctx: RunContext): u
       // `hasOwn`, not `k in props`: an absent key is NO_VALUE (so keying steps filter
       // it, matching TinkerPop), and an inherited name (`toString`) never leaks a
       // prototype function — parity with the HashMap-backed native engine.
-      if (isVertex(value) || isEdge(value)) {
+      if (isStoredElement(value)) {
         // Read the bag ONCE. `properties` is not a field — it is a getter doing a
         // string-keyed `Map.get` into the graph's whole property store, which costs
         // ~225ns at 200,000 vertices with the store cold. Reading it twice doubled
