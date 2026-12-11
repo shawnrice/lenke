@@ -48,6 +48,33 @@ export const validatePropertyKey = (key: string): void => {
  * closes the pure-JS in-process store, the one path that stored it raw. No Rust
  * mirror is needed — `bigint` is a JS-only type that cannot reach the engine.
  */
+/**
+ * Whether writing `next` over the stored `prev` would leave the property UNCHANGED: a no-op write, which emits no event
+ * (owner ruling 2026-12-09: "It's CDC, and a no-op is not a change").
+ *
+ * Deliberately CONSERVATIVE: `Object.is` on scalars (so `-0` over `0` IS a change, its bits differ, and `NaN` over
+ * `NaN` is not), and a list equal element by element under the same rule. Any other object (a map, a temporal) counts
+ * as a change even when equal: a missed suppression emits one redundant event, while a false one would drop a real
+ * change from the feed.
+ */
+export const isSameStoredValue = (prev: unknown, next: unknown): boolean => {
+  if (Object.is(prev, next)) {
+    return true;
+  }
+
+  if (!Array.isArray(prev) || !Array.isArray(next) || prev.length !== next.length) {
+    return false;
+  }
+
+  for (let i = 0; i < prev.length; i++) {
+    if (!isSameStoredValue(prev[i], next[i])) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
 export const validatePropertyValue = (value: unknown): void => {
   if (typeof value === 'bigint') {
     throw new LenkeError(

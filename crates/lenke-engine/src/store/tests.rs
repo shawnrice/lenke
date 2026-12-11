@@ -450,6 +450,71 @@ fn last_write_scope_json_renders_scopes_and_open_flag() {
     );
 }
 
+/// Owner ruling 2026-12-09 (item 3695): a write that changes nothing is not a change, so it records no [`Change`] —
+/// single and bulk, set and remove, node and edge. The pure-TS engine emits no event for the same writes.
+#[test]
+fn cdc_skips_no_op_writes() {
+    let mut st = Builder::default().build();
+    let a = st.add_node(
+        &["P"],
+        &[
+            ("k", n(1.0)),
+            ("z", n(0.0)),
+            ("l", Value::List(vec![n(1.0)])),
+        ],
+    );
+    let b = st.add_node(&["P"], &[("k", n(2.0))]);
+    let e = st.add_edge(a, b, "R");
+    st.set_edge_prop(e, "w", n(5.0));
+
+    st.begin();
+    st.set_prop(a, "k", n(1.0)); // same value
+    st.set_prop(a, "l", Value::List(vec![n(1.0)])); // equal list
+    st.set_props("k", vec![(a, n(1.0)), (b, n(2.0))]); // bulk, all same
+    st.remove_prop(a, "absent");
+    st.remove_props("absent", vec![a, b]);
+    st.set_edge_prop(e, "w", n(5.0));
+    st.set_edge_props("w", vec![(e, n(5.0))]);
+    st.remove_edge_prop(e, "absent");
+    st.remove_edge_props("absent", vec![e]);
+    st.commit();
+    assert_eq!(st.last_commit_changes(), &[] as &[Change]);
+
+    // Real changes still record, once each; `-0` over `0` is a change (its bits differ).
+    st.begin();
+    st.set_prop(a, "z", n(-0.0));
+    st.set_props("k", vec![(a, n(1.0)), (b, n(3.0))]);
+    st.remove_prop(a, "l");
+    st.set_edge_prop(e, "w", n(6.0));
+    st.remove_edge_props("w", vec![e]);
+    st.commit();
+    assert_eq!(
+        st.last_commit_changes(),
+        &[
+            Change::NodeProp {
+                node: a,
+                key: "z".into()
+            },
+            Change::NodeProp {
+                node: b,
+                key: "k".into()
+            },
+            Change::NodeProp {
+                node: a,
+                key: "l".into()
+            },
+            Change::EdgeProp {
+                eid: e,
+                key: "w".into()
+            },
+            Change::EdgeProp {
+                eid: e,
+                key: "w".into()
+            },
+        ]
+    );
+}
+
 #[test]
 fn cdc_reports_delete_as_one_node_deleted() {
     let mut st = Builder::default().build();
@@ -3511,7 +3576,9 @@ fn batched_removes_match_the_per_element_removes() {
         assert_eq!(a.epoch(key), b.epoch(key), "epoch {key}");
     }
     assert_eq!(a.last_commit_changes(), b.last_commit_changes());
-    assert_eq!(a.last_commit_changes().len(), 13); // 3 + 2 + 2 + 2 node removes, 3 + 1 edge removes
+    // 13 removes were asked; the 5 of an ABSENT key record no change (owner ruling 2026-12-09, item 3695), in both
+    // the batched and the per-element form.
+    assert_eq!(a.last_commit_changes().len(), 8);
     for st in [&a, &b] {
         let mut zero = st.index_lookup("ix", &n(0.0)).expect("indexed");
         zero.sort_unstable();

@@ -45683,7 +45683,15 @@ fn unique_check_on_touched_nodes_matches_the_label_scan() {
                 assert!(e.contains("E_UNIQUE"), "{name}: {e}");
             }
             assert_eq!(result.is_ok(), ok, "{name}, indexed={indexed}");
-            if indexed {
+            if indexed && name == "self" {
+                // A same-value SET records no change (owner ruling 2026-12-09, item 3695), so the deferred
+                // unique check has nothing touched to verify, and a write that changes nothing cannot violate it.
+                assert_eq!(
+                    Store::unique_indexed_checks(),
+                    before,
+                    "{name}: no check for a no-op write"
+                );
+            } else if indexed {
                 assert!(
                     Store::unique_indexed_checks() > before,
                     "{name}: indexed path taken"

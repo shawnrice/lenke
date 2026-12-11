@@ -134151,6 +134151,33 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3695: FIXED (owner ruling 2026-12-09 #9; TS core + Rust store) — a write that changes nothing emits NO event and records NO change, in both engines: "It's CDC, and a no-op is not a change"
+
+THE RULING settles item 3353's open convention question. Before it the TS core was inconsistent: a same-value `setProperty`, a no-op vertex label add or remove, a `setProperties` of unchanged values and a `removeProperties` of absent keys each EMITTED, while `addLabelToEdge` / `removeLabelFromEdge` of a no-op returned early. The Rust store already skipped no-op LABEL writes but recorded a `Change` for every property write.
+
+WHAT "UNCHANGED" MEANS (`isSameStoredValue` in TS, `Store::same_stored` in Rust, the same rule): `Object.is` / bit-identical numbers (`-0` over `0` IS a change; a NaN over a NaN is not), equal strings, booleans and nulls, and lists equal element by element under the same rule. Any other object (a map, a record, a temporal) counts as a change even when equal. A missed suppression is one redundant event; a false one would drop a real change from the feed.
+
+THE CHANGE.
+
+- TS core (`Vertex.ts`, `Edge.ts`): a same-value `setProperty` returns before the undo entry, the event, the re-commit and the reindex. `setProperties` writes and announces only the CHANGED keys (`changedEntries`; the payload's `next` / `previous` carry those keys only), and a call that changes nothing returns. `removeProperties` removes and announces only the PRESENT keys. A detached element still takes the full path, which is what raises for it. `Graph.ts`: the vertex label add / remove emit only on a real change.
+- Rust store: every property write site (single and bulk, set and remove, node and edge; eight sites) records a `Change` only on a real change. The comparison runs only while changes are collected (`self.changes.is_some()`), so a write outside a transaction pays nothing.
+
+A CONSEQUENCE, CHECKED: the deferred unique check reads the touched set, so a same-value `SET u.email = 'u3'` now runs no unique check at all (`unique_check_on_touched_nodes_matches_the_label_scan`'s "self" scenario). A write that changes nothing cannot create a violation, so the answer is unchanged; the pin now asserts that no check runs. `batched_removes_match_the_per_element_removes` counted 13 change records for 13 removes; 5 of them hit an absent key, so it is 8, the same in the batched and per-element forms.
+
+TEETH. `packages/core/src/property-noop-write.test.ts` (new, 9 tests: vertex and edge, single and multi-key, partial payloads, real changes still emit once each, `-0` / a new key / a longer list / a map count as changes, rollback, validation still raises). `label-noop-write.test.ts`'s two "STILL emits" tests now assert no event, and the real add / remove assert one each. Rust `cdc_skips_no_op_writes` (every write site, no-op and real).
+
+| Mutant                                      | Caught    |
+| ------------------------------------------- | --------- |
+| TS vertex `setProperty` guard off           | 1 failure |
+| TS edge `setProperty` guard off             | 1         |
+| TS `removeProperties` absent-key filter off | 2         |
+| TS vertex label add emits always            | 1         |
+| Rust `same_stored` never matches            | FAILED    |
+| Rust `-0` equal to `0`                      | FAILED    |
+| Rust `remove_prop` records an absent key    | FAILED    |
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; `cargo clippy -D warnings` / `cargo fmt --check` 0; core `bun test` 556 / 0; gql 11798 / 0; gremlin 12222 / 0; `cargo test --release` 2338 / 0; native `bun test` 3072 / 0; `bun run fuzz` 57 / 0, no divergence logged.
+
 ## Item 3694: FIXED (owner ruling 2026-12-09 #8; TS + Rust Gremlin) — an element projection on a Map frontier FAULTS in both engines, as TinkerPop does; and an `elementMap()` row is no longer mistaken for a vertex (three TS crashes / wrong answers, one native wrong answer)
 
 THE RULING. `values(k)` on a Map raises; a Map entry is read with `select(k)`. TinkerPop 3.7.3, verified in gremlin-console: `elementMap().values('name')`, `valueMap().values('name')`, `project('a').by('name').values('a')` and `constant(5).values('a')` each throw `ClassCastException` to `Element`; `elementMap().select('name')` answers `[marko]`.
@@ -149734,7 +149761,7 @@ The API floor is ~2.5 µs per edge. Profile of the GQL insert (6 runs):
 
 No code change.
 
-## Item 3353: SHIPPED (~1.9x min on a no-op label add, TS core) — `addLabelToVertex` / `removeLabelFromVertex` skip the label-set copy and re-commit when nothing changes, and a transactional label add takes item 2181's `hasDeferrableVertexChecks` guard: a repeated `MATCH (n:Q) SET n:R` over 66,667 vertices 75.8 / 73.4 ms -> 39.5 / 40.0 (min of 12, one shape per process), at 200,000 nodes. Census rows AR5 / AR6. AND AN OPEN CONVENTION QUESTION IS RECORDED, NOT ACTED ON
+## Item 3353: SHIPPED (~1.9x min on a no-op label add, TS core) — `addLabelToVertex` / `removeLabelFromVertex` skip the label-set copy and re-commit when nothing changes, and a transactional label add takes item 2181's `hasDeferrableVertexChecks` guard: a repeated `MATCH (n:Q) SET n:R` over 66,667 vertices 75.8 / 73.4 ms -> 39.5 / 40.0 (min of 12, one shape per process), at 200,000 nodes. Census rows AR5 / AR6. ~~AND AN OPEN CONVENTION QUESTION IS RECORDED, NOT ACTED ON~~ (the no-op EVENT question is SETTLED by the owner and fixed at item 3695: a no-op emits nothing)
 
 ### THE CHANGE
 

@@ -3,8 +3,8 @@
  * re-commits its label set, and an add inside a transaction records the vertex for the commit pass only when a vertex
  * constraint exists (item 2181's guard, at this call site). WHAT MUST NOT CHANGE is pinned here:
  *
- * - the EVENT is still emitted for a no-op add / remove (whether it should be is an open convention question: a
- *   same-value `setProperty` emits, `addLabelToEdge` returns early);
+ * - ~~the EVENT is still emitted for a no-op add / remove~~ A no-op add / remove emits NOTHING (owner ruling 2026-12-09,
+ *   item 3695: "It's CDC, and a no-op is not a change"), as `addLabelToEdge` already did;
  * - the INDEX write stays unconditional, so a redundant add still re-syncs an index entry the `labels` setter bypassed
  *   (item 1917, an open decision);
  * - rollback, and constraint enforcement inside a transaction.
@@ -23,7 +23,7 @@ const seed = (): Graph => {
 };
 
 describe('a no-op label write (item 3353)', () => {
-  test('a no-op add keeps the labels and the index, and STILL emits the event', () => {
+  test('a no-op add keeps the labels and the index, and emits NO event', () => {
     const g = seed();
     const a = g.getVertexById('a')!;
     const seen: string[] = [];
@@ -33,10 +33,10 @@ describe('a no-op label write (item 3353)', () => {
 
     expect([...a.labels].sort()).toEqual(['P', 'R']);
     expect(g.verticesByLabel.get('R')?.has(a)).toBe(true);
-    expect(seen).toEqual(['added']);
+    expect(seen).toEqual([]);
   });
 
-  test('a no-op remove keeps the labels, and STILL emits the event', () => {
+  test('a no-op remove keeps the labels, and emits NO event', () => {
     const g = seed();
     const b = g.getVertexById('b')!;
     const seen: string[] = [];
@@ -46,13 +46,16 @@ describe('a no-op label write (item 3353)', () => {
 
     expect([...b.labels]).toEqual(['P']);
     expect(g.verticesByLabel.get('R')?.has(b) ?? false).toBe(false);
-    expect(seen).toEqual(['removed']);
+    expect(seen).toEqual([]);
   });
 
-  test('a real add and remove still change the labels and the index', () => {
+  test('a real add and remove still change the labels and the index, and each emits once', () => {
     const g = seed();
     const b = g.getVertexById('b')!;
+    const seen: string[] = [];
 
+    g.on('@graph/LabelAddedToVertex', () => seen.push('added'));
+    g.on('@graph/LabelRemovedFromVertex', () => seen.push('removed'));
     g.addLabelToVertex('R', b);
     expect([...b.labels].sort()).toEqual(['P', 'R']);
     expect(g.verticesByLabel.get('R')?.has(b)).toBe(true);
@@ -60,6 +63,7 @@ describe('a no-op label write (item 3353)', () => {
     g.removeLabelFromVertex('R', b);
     expect([...b.labels]).toEqual(['P']);
     expect(g.verticesByLabel.get('R')?.has(b) ?? false).toBe(false);
+    expect(seen).toEqual(['added', 'removed']);
   });
 
   test('a no-op add inside an aborted transaction leaves the label (no undo entry removes it)', () => {

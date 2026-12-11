@@ -2069,10 +2069,11 @@ export class Graph {
       }
     }
 
-    // THE EVENT IS EMITTED EVEN WHEN THE LABEL WAS ALREADY PRESENT — unchanged by item 3353. Whether a no-op add should
-    // emit is an open convention question (a same-value `setProperty` emits; `addLabelToEdge` returns early and does
-    // not), so it is left exactly as it was.
-    this.emit(new EmitterEvent('@graph/LabelAddedToVertex', { label, vertex }));
+    // A NO-OP ADD EMITS NOTHING (owner ruling 2026-12-09: "It's CDC, and a no-op is not a change"). Item 3353 left it
+    // emitting while the convention was open; `addLabelToEdge` already returned early.
+    if (!hadLabel) {
+      this.emit(new EmitterEvent('@graph/LabelAddedToVertex', { label, vertex }));
+    }
 
     // The index write stays UNCONDITIONAL: the `labels` setter bypasses the index (item 1917, an open decision), and a
     // redundant add is what re-syncs a stale entry today. It is a no-op `Set.add` otherwise.
@@ -2109,8 +2110,10 @@ export class Graph {
     const current = this.labelSetIn(vertex.id);
     const hadLabel = current?.has(label) === true;
 
-    // The event is emitted for an absent label too — unchanged; see `addLabelToVertex` (item 3353).
-    this.emit(new EmitterEvent('@graph/LabelRemovedFromVertex', { label, vertex }));
+    // Removing a label the vertex does not carry is a no-op and emits nothing (owner ruling 2026-12-09).
+    if (hadLabel) {
+      this.emit(new EmitterEvent('@graph/LabelRemovedFromVertex', { label, vertex }));
+    }
 
     // The de-index stays UNCONDITIONAL, for the same item-1917 reason as `addLabelToVertex`'s index write.
     this.deIndexVertexLabel(label, vertex);

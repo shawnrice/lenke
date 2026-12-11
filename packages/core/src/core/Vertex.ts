@@ -17,6 +17,7 @@ import {
   normalizeProperties,
   normalizePropertyValue,
   validatePropertyKey,
+  isSameStoredValue,
   validatePropertyValue,
 } from './validate.js';
 
@@ -374,6 +375,17 @@ export class Vertex {
   setProperty(key: string, value: unknown): void {
     validatePropertyKey(key);
     validatePropertyValue(value);
+
+    // A write of the value already stored changes nothing: no event, no undo entry, no re-commit (owner ruling
+    // 2026-12-09). A detached vertex still takes the full path, which is what raises for it.
+    if (
+      this.#graph !== null &&
+      key in this.properties &&
+      isSameStoredValue(this.properties[key], value)
+    ) {
+      return;
+    }
+
     this.#graph?.assertRequiredOnSet(this, key, value);
     this.#graph?.assertTypeOnSet(this, key, value);
     this.#graph?.assertUniqueOnSet(this, key, value);
@@ -404,7 +416,16 @@ export class Vertex {
     this.#graph?.reindexVertexProperty(this, key, previous[key], value);
   }
 
-  setProperties(props: Record<string, unknown>): void {
+  setProperties(given: Record<string, unknown>): void {
+    // Only the keys whose value CHANGES are written, recorded and announced; a key written with the value it already
+    // holds is a no-op (owner ruling 2026-12-09), and a call that changes nothing emits nothing.
+    const props = this.#graph ? changedEntries(this.properties, given) : given;
+
+    // Every unchanged value equals a stored one, which was validated when it was written.
+    if (this.#graph && Object.keys(props).length === 0) {
+      return;
+    }
+
     for (const key of Object.keys(props)) {
       validatePropertyValue(props[key]);
       this.#graph?.assertRequiredOnSet(this, key, props[key]);
@@ -486,7 +507,14 @@ export class Vertex {
     this.#graph?.reindexVertexProperty(this, key, previous[key], undefined);
   }
 
-  removeProperties(keys: string[]): void {
+  removeProperties(asked: string[]): void {
+    // Removing an absent key is a no-op (owner ruling 2026-12-09): only the PRESENT keys are removed and announced.
+    const keys = asked.filter((key) => key in this.properties);
+
+    if (keys.length === 0) {
+      return;
+    }
+
     for (const key of keys) {
       if (key in this.properties) {
         this.#graph?.assertRequiredOnRemove(this, key);
@@ -598,3 +626,26 @@ export class Vertex {
     };
   }
 }
+
+/** The entries of `given` that differ from `stored` (a new key, or a value `isSameStoredValue` does not match). */
+const changedEntries = (
+  stored: Record<string, unknown>,
+  given: Record<string, unknown>,
+): Record<string, unknown> => {
+  let out: Record<string, unknown> | undefined;
+  const keys = Object.keys(given);
+
+  for (const key of keys) {
+    if (!(key in stored) || !isSameStoredValue(stored[key], given[key])) {
+      out ??= {};
+      out[key] = given[key];
+    }
+  }
+
+  if (out === undefined) {
+    return {};
+  }
+
+  // The common case, every key changing, keeps the caller's object (no copy).
+  return Object.keys(out).length === keys.length ? given : out;
+};

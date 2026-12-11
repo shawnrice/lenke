@@ -4768,6 +4768,26 @@ impl Store {
         }
     }
 
+    /// Owner ruling 2026-12-09 (item 3695): a write that leaves a property UNCHANGED is not a change, so it records no
+    /// [`Change`] (the CDC feed). The pure-TS engine's `isSameStoredValue` rule, exactly: bit-identical numbers (`-0`
+    /// over `0` IS a change; a NaN over a NaN is not), equal strings / booleans / nulls, and lists equal element-wise
+    /// under the same rule. Anything else (a map, a record, a temporal) counts as a change: a missed suppression is one
+    /// redundant record, a false one would drop a real change. Callers evaluate it only while changes are collected.
+    fn same_stored(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Null, Value::Null) => true,
+            (Value::Bool(x), Value::Bool(y)) => x == y,
+            (Value::Num(x), Value::Num(y)) => {
+                x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
+            }
+            (Value::Str(x), Value::Str(y)) => x == y,
+            (Value::List(x), Value::List(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(p, q)| Self::same_stored(p, q))
+            }
+            _ => false,
+        }
+    }
+
     /// Record a node-property change (only while a transaction is open), its key shared (item 2738).
     fn record_node_prop(&mut self, node: u32, key: &str) {
         if self.changes.is_some() {
@@ -4796,12 +4816,17 @@ impl Store {
     pub fn set_prop(&mut self, node: u32, key: &str, value: Value) {
         self.touch();
         self.bump_epoch(key);
+        let unchanged = self.changes.is_some()
+            && self.has_prop(node, key)
+            && Self::same_stored(&self.prop(node, key), &value);
         let rec = self.restore_cell(node, key);
         self.apply_set_prop(node, key, value);
         if let (Some(rec), Some(log)) = (rec, self.undo.as_mut()) {
             log.push(rec);
         }
-        self.record_node_prop(node, key);
+        if !unchanged {
+            self.record_node_prop(node, key);
+        }
     }
 
     /// Set `key` on each `(node, value)` in order — exactly [`set_prop`] per write (an undo record taken before
@@ -4843,11 +4868,13 @@ impl Store {
                     },
                 });
             }
+            let unchanged =
+                changes.is_some() && col.present_at(i) && Self::same_stored(&col.read(i), &value);
             if !col.accepts(&value) {
                 *col = col.to_gen();
             }
             col.set(i, value);
-            if let (Some(ch), Some(k)) = (changes.as_mut(), &karc) {
+            if let (Some(ch), Some(k), false) = (changes.as_mut(), &karc, unchanged) {
                 ch.push(Change::NodeProp {
                     node,
                     key: k.clone(),
@@ -4921,12 +4948,16 @@ impl Store {
     pub fn remove_prop(&mut self, node: u32, key: &str) {
         self.touch();
         self.bump_epoch(key);
+        // Removing an absent key is a no-op: no change record (owner ruling 2026-12-09, item 3695).
+        let present = self.changes.is_some() && self.has_prop(node, key);
         let rec = self.restore_cell(node, key);
         self.apply_remove_prop(node, key);
         if let (Some(rec), Some(log)) = (rec, self.undo.as_mut()) {
             log.push(rec);
         }
-        self.record_node_prop(node, key);
+        if present {
+            self.record_node_prop(node, key);
+        }
     }
 
     /// Remove `key` from each node in order — exactly [`remove_prop`] per node (an undo record of the prior cell,
@@ -4961,10 +4992,11 @@ impl Store {
                     },
                 });
             }
+            let present = col.as_ref().is_some_and(|c| c.present_at(i));
             if let Some(c) = col.as_mut() {
                 c.set_absent(i);
             }
-            if let (Some(ch), Some(k)) = (changes.as_mut(), &karc) {
+            if let (Some(ch), Some(k), true) = (changes.as_mut(), &karc, present) {
                 ch.push(Change::NodeProp {
                     node,
                     key: k.clone(),
@@ -5007,6 +5039,7 @@ impl Store {
                     prev: map.as_ref().and_then(|m| m.get(&eid)).cloned(),
                 });
             }
+            let was_present = map.as_ref().is_some_and(|m| m.contains_key(&eid));
             if let Some(m) = map.as_mut() {
                 m.remove(&eid);
             }
@@ -5015,7 +5048,7 @@ impl Store {
                     *p = false;
                 }
             }
-            if let (Some(ch), Some(k)) = (changes.as_mut(), &karc) {
+            if let (Some(ch), Some(k), true) = (changes.as_mut(), &karc, was_present) {
                 ch.push(Change::EdgeProp {
                     eid,
                     key: k.clone(),
@@ -5311,11 +5344,15 @@ impl Store {
                     prev: map.get(&eid).cloned(),
                 });
             }
+            let unchanged = changes.is_some()
+                && map
+                    .get(&eid)
+                    .is_some_and(|old| Self::same_stored(old, &value));
             map.insert(eid, value);
             if fresh {
                 edge_num_step(edge_num, Some(map), key, eid, n);
             }
-            if let (Some(ch), Some(k)) = (changes.as_mut(), &karc) {
+            if let (Some(ch), Some(k), false) = (changes.as_mut(), &karc, unchanged) {
                 ch.push(Change::EdgeProp {
                     eid,
                     key: k.clone(),
@@ -5330,6 +5367,12 @@ impl Store {
         // query AND one declaring the key serving the old rows (item 2740).
         self.touch();
         self.bump_epoch(key);
+        let unchanged = self.changes.is_some()
+            && self
+                .edge_props
+                .get(key)
+                .and_then(|m| m.get(&eid))
+                .is_some_and(|old| Self::same_stored(old, &value));
         let rec = self.restore_edge_cell(eid, key);
         // Same as `apply_set_prop`: look the key up before paying to own it (item 331).
         if let Some(m) = self.edge_props.get_mut(key) {
@@ -5357,7 +5400,9 @@ impl Store {
                 self.reindex_node_interval(from);
             }
         }
-        self.record_edge_prop(eid, key);
+        if !unchanged {
+            self.record_edge_prop(eid, key);
+        }
     }
 
     // --- Property indexes ------------------------------------------------
@@ -6038,6 +6083,8 @@ impl Store {
     pub fn remove_edge_prop(&mut self, eid: u32, key: &str) {
         self.touch();
         self.bump_epoch(key);
+        // Removing an absent key is a no-op: no change record (owner ruling 2026-12-09, item 3695).
+        let present = self.changes.is_some() && self.has_edge_prop(eid, key);
         let rec = self.restore_edge_cell(eid, key);
         if let Some(m) = self.edge_props.get_mut(key) {
             m.remove(&eid);
@@ -6058,7 +6105,9 @@ impl Store {
                 self.reindex_node_interval(from);
             }
         }
-        self.record_edge_prop(eid, key);
+        if present {
+            self.record_edge_prop(eid, key);
+        }
     }
 
     /// Delete the edge identified by `eid` between endpoints `u` and `v`. The eid
