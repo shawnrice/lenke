@@ -55,13 +55,13 @@ suite('a trailing FILTER means the same in both engines (item 548)', () => {
       'MATCH (n:P) OPTIONAL MATCH (n)-[:T]->(x) FILTER x.n = 2 RETURN count(*) AS c',
       '["{\\"c\\":1}"]',
     );
-    // The `WHERE` half of that pair cannot be compared: native rejects a `WHERE` inside an
-    // `OPTIONAL MATCH` outright ("not supported yet"), so the spellings are not even both
-    // available there. In TS it answers 2 rather than 1 — which is exactly why the fold refuses
-    // an optional match, and the TS-side test pins both halves.
-    expect(() =>
-      nativeGraph.query('MATCH (n:P) OPTIONAL MATCH (n)-[:T]->(x) WHERE x.n = 2 RETURN 1 AS o'),
-    ).toThrow();
+    // The `WHERE` half of that pair answers 2 rather than 1: a `WHERE` on the OPTIONAL MATCH belongs to the optional
+    // pattern and null-pads instead of filtering (owner ruling 2026-12-09) — which is exactly why the fold refuses an
+    // optional match. Native rejected it outright until item 3699 built it; both engines now agree.
+    agree(
+      'MATCH (n:P) OPTIONAL MATCH (n)-[:T]->(x) WHERE x.n = 2 RETURN count(*) AS c',
+      '["{\\"c\\":2}"]',
+    );
   });
 
   test('a faulting FILTER raises on both engines', () => {

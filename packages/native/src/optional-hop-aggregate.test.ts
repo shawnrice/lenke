@@ -115,12 +115,12 @@ suite('an OPTIONAL hop under a null-blind aggregate (item 558)', () => {
   });
 
   test('a WHERE inside the OPTIONAL keeps its TS answer', () => {
-    // Native rejects a `WHERE` inside an `OPTIONAL MATCH` outright, so there is nothing to compare
-    // against — but the rewrite must not change what TS answers. Verified against the pristine
-    // build: 5 before and after.
+    // The rewrite must not change what TS answers (verified against the pristine build: 5 before and after). Native
+    // rejected a `WHERE` inside an `OPTIONAL MATCH` until item 3699 built it (it null-pads, by owner ruling), and it
+    // now answers the same.
     const q = 'MATCH (n:P) OPTIONAL MATCH (n)-[:T]->(x) WHERE x.n > 1 RETURN max(x.n) AS t';
 
     expect(JSON.stringify(tsQuery(tsGraph, q))).toBe('[{"t":5}]');
-    expect(() => nativeGraph.query(q)).toThrow();
+    expect(JSON.stringify(nativeGraph.query(q))).toBe('[{"t":5}]');
   });
 });

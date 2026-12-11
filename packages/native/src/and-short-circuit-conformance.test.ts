@@ -497,11 +497,14 @@ suite('AND short-circuit: the TS and native engines agree', () => {
   // an OPTIONAL MATCH is NOT IMPLEMENTED in the Rust engine, where the TS engine answers it. That
   // is not an evaluation-order difference at all — it is a missing feature, and it is recorded here
   // because the minimisation walked into it and nothing else pins it.
-  test('OPEN: a clause WHERE on an OPTIONAL MATCH is unimplemented in the Rust engine (item 1226)', () => {
+  // Item 3699 built the clause form natively (it null-pads, by owner ruling 2026-12-09), so this is no longer a
+  // missing feature: native now evaluates the raising conjunct TS short-circuits past, which is the accepted
+  // evaluation-order class (owner policy 2026-11-05; its fuzz seeds stay flagged by ruling 2026-12-09).
+  test('a clause WHERE on an OPTIONAL MATCH: native now evaluates it, and lands in the evaluation-order class (items 1226, 3699)', () => {
     const q =
       "MATCH (t:P) OPTIONAL MATCH (t)-[:E]->(x) WHERE ((x.m.absent > 'Infinity') AND (('a' - 100) IS UNKNOWN)) RETURN t.n AS a, x.n AS b ORDER BY a, b";
 
     expect(outcome('ts', q)).toBe('ok [{"a":1,"b":null}|{"a":2,"b":null}|{"a":3,"b":null}]');
-    expect(outcome('native', q)).toBe('ERR E_NOT_IMPLEMENTED');
+    expect(outcome('native', q)).toBe('ERR E_INVALID_VALUE');
   });
 });

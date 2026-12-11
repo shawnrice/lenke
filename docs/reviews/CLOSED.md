@@ -134151,6 +134151,22 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3699: BUILT (owner ruling 2026-12-09 #5; Rust GQL) — a `WHERE` on `OPTIONAL MATCH` NULL-PADS, in both engines: "An optional match is optional after all"
+
+THE RULING reverses item 2638. That item read the TS engine's null-padding as a WRONG answer ("`WHERE false` returns two rows") by three-valued reasoning, and pinned the row-dropping answers as `test.failing`. ISO's grammar nests the `<graph pattern where clause>` inside the `<optional operand>`, so the predicate belongs to the optional pattern. It decides which candidate matches survive, and an anchor left with none keeps its row with the optional variables null. The TS answers were right all along; native refused the clause (`E_NOT_IMPLEMENTED`).
+
+THE CHANGE (`gql.rs`, the OPTIONAL-hop lowering). A trailing `WHERE` is ANDed into the optional expand's landing predicate. That is the mechanism the inline landing `WHERE` already used, and its exec comment already said "so the inline and trailing spellings agree". The candidate batch carries the source columns, the bound edge and the landing node, so the predicate may read the anchor, the edge or the far node. Verified against TS on 8 predicates: far node passing / failing, `false`, anchor passing / failing, edge passing / failing. All identical.
+
+TESTS MOVED. `optional-clause-where-unimplemented.test.ts` is now `optional-clause-where.test.ts`, rewritten to the contract: 8 cases through both engines, `WHERE false` keeps every anchor, clause ≡ inline in both engines, the boolean-context rule in the clause form, and the plain-MATCH 3VL control. Three native tests pinned the refusal: `optional-hop-aggregate` (native now agrees, `t = 5`), `trailing-filter-fold-conformance` (both answer 2), and `and-short-circuit-conformance` (native now EVALUATES the clause and lands in the accepted evaluation-order class: TS short-circuits, native raises `E_INVALID_VALUE`). Rust: `unbuilt_constructs_…` drops the clause from its not-built list; new `optional_where_null_pads`.
+
+NOT DONE, OPEN AND NOW UNBLOCKED:
+
+- Item 3008's OPTIONAL two-hop `count(z)` with a far-only clause `WHERE` (155 ms, measured ~6 ms) was never committed and is not in the tree; it needs rebuilding.
+- The rungs that decline an OPTIONAL clause carrying a `WHERE` (items 3409-era optional rungs, 3430 `optionalChainPage`, the 2638 notes at 145622 / 147746 / 149032 / 152706) can now admit it, under null-pad semantics.
+- NOT added to the differential fuzzer: the clause form would double the exposure to the evaluation-order raise class that ruling #6 keeps flagged, the class that reddened CI run 48706008514 (seed 464686743, inline form, pre-existing).
+
+GATES. `bun run fmt:check` / `lint` / `typecheck` 0; `cargo clippy -D warnings` / `cargo fmt --check` 0; `cargo test --release` 2339 / 0; native `bun test` 3078 / 0; `bun run fuzz` 57 / 0. No TS engine change.
+
 ## Item 3698: FIXED (owner ruling 2026-12-09 #7; TS GQL) — a merged `-0` / `0` group key is ALWAYS `+0`, on every route
 
 THE RULING settles item 3162's question. `-0` and `0` are equal keys, so a grouping or `DISTINCT` merges them, and the group was labelled with whichever zero the walk met FIRST. Walk order is unspecified and differs between routes, so a key could print `-0` on one route and `0` on another.
@@ -185996,7 +186012,7 @@ comments on `thread_local!`), cargo test 1429 + 4 + 13 + 727 + 0 (was 1423), `re
 `LENKE_OPT_FUZZ_SEEDS=500000` 11 passed, `bun run fuzz` 57 pass / 0 fail (green this run), native
 `bun test` 1477 / 0, `bun run fmt` / `check` / `fmt:check` 0.
 
-## Item 2638: the test from 2637 was pinning a WRONG ANSWER as the contract — `WHERE false` returns two rows
+## Item 2638: ~~the test from 2637 was pinning a WRONG ANSWER as the contract — `WHERE false` returns two rows~~ REVERSED at item 3699: the owner ruled the clause null-pads (the TS answers were right; native now agrees)
 
 Reviewing item 2637's own test found a defect in **this** engine that the test had enshrined as
 correct. **A clause-level `WHERE` inside `OPTIONAL MATCH` is broken in BOTH engines, in two different

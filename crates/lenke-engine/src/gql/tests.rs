@@ -6214,16 +6214,14 @@ fn optional_over_a_match_block_says_not_implemented() {
 #[test]
 fn unbuilt_constructs_are_not_implemented_rather_than_syntax_errors() {
     // Valid ISO / valid Gremlin the engine recognizes and has not built.
-    for q in [
-        "MATCH (a:Person) OPTIONAL { MATCH (a)-[:KNOWS]->(x) } RETURN a.name AS n",
-        "MATCH (a:Person) OPTIONAL MATCH (a)-[:KNOWS]->(x) WHERE x.name = 'b' RETURN a.name AS n",
-    ] {
-        let err = super::parse(q).expect_err("not built");
-        assert!(
-            err.starts_with("E_NOT_IMPLEMENTED: "),
-            "expected NOT_IMPLEMENTED for {q}, got: {err}"
-        );
-    }
+    // (A trailing `WHERE` on `OPTIONAL MATCH` was one of these until item 3699 built it: it null-pads, by owner
+    // ruling 2026-12-09. `optional_where_null_pads` below pins it.)
+    let q = "MATCH (a:Person) OPTIONAL { MATCH (a)-[:KNOWS]->(x) } RETURN a.name AS n";
+    let err = super::parse(q).expect_err("not built");
+    assert!(
+        err.starts_with("E_NOT_IMPLEMENTED: "),
+        "expected NOT_IMPLEMENTED for {q}, got: {err}"
+    );
 
     // A genuine mistake stays a syntax error — the distinction is only useful if it
     // holds in both directions.
@@ -6237,6 +6235,41 @@ fn unbuilt_constructs_are_not_implemented_rather_than_syntax_errors() {
             "a real syntax error must not claim to be unimplemented: {q} -> {err}"
         );
     }
+}
+
+/// Owner ruling 2026-12-09 (item 3699): a trailing `WHERE` on `OPTIONAL MATCH` belongs to the optional pattern, so
+/// an anchor whose candidates all fail it keeps its row with the optional variables NULL; nothing is dropped.
+#[test]
+fn optional_where_null_pads() {
+    let mut st = Builder::default().build();
+    exec_gql(&mut st, "INSERT (a:T {n: 3})-[:E {w: 2}]->(b:T {n: 7})");
+    let rows = |st: &Store, sql: &str| -> Vec<Vec<Value>> {
+        let p = crate::opt::optimize_indexed(super::parse(sql).unwrap(), st);
+        run(&p, st)
+            .rows
+            .into_iter()
+            .map(<[Value]>::to_vec)
+            .collect()
+    };
+    let opt = |w: &str| {
+        format!("MATCH (t:T) OPTIONAL MATCH (t)-[r:E]->(n) WHERE {w} RETURN t.n AS x, n.n AS y")
+    };
+    // Every anchor survives whatever the predicate says.
+    for w in ["n.n = 7", "n.n = 999", "false", "t.n > 5", "r.w = 9"] {
+        assert_eq!(rows(&st, &opt(w)).len(), 2, "{w}");
+    }
+    // And the predicate does decide which candidate survives: a failing one leaves `n` NULL on both rows,
+    // a passing one keeps the match on the anchor that has it.
+    let ys = |w: &str| -> usize {
+        rows(&st, &opt(w))
+            .iter()
+            .filter(|r| !r[1].is_null())
+            .count()
+    };
+    assert_eq!(ys("false"), 0);
+    assert_eq!(ys("n.n = 999"), 0);
+    assert_eq!(ys("n.n = 7"), 1);
+    assert_eq!(ys("r.w = 2"), 1);
 }
 
 // ---------------------------------------------------------------------------

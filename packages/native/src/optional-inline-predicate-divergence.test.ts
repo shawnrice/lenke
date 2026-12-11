@@ -36,8 +36,9 @@
 //     settling conjunct is what creates the divergence and `OPTIONAL` is what hides it from the
 //     matcher.
 //
-// The clause-level `WHERE` form is a DIFFERENT and unrelated defect — native has not implemented it
-// at all — and lives in `optional-clause-where-unimplemented.test.ts`. Do not conflate them.
+// The clause-level `WHERE` form is a DIFFERENT and unrelated question — native did not implement it
+// until item 3699, which made both engines null-pad by owner ruling — and lives in
+// `optional-clause-where.test.ts`. Do not conflate them.
 //
 // IT IS NOT ITEM 2022's. Verified by replaying the same seed against `HEAD` with that item's
 // change absent: it fails identically. The merge helper cannot affect predicate evaluation order.

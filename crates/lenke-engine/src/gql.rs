@@ -4512,10 +4512,14 @@ impl Parser {
         if let Some(r) = v2_where {
             landing_pred = and(landing_pred, self.parse_captured_where(r)?);
         }
-        if self.peek_kw("WHERE") {
-            return Err(
-                "E_NOT_IMPLEMENTED: WHERE inside OPTIONAL MATCH is not supported yet".into(),
-            );
+        // A trailing `WHERE` on the OPTIONAL MATCH belongs to the optional pattern (ISO nests the
+        // `<graph pattern where clause>` inside `<optional operand>`): it decides which candidate
+        // matches survive, and an anchor with none NULL-PADS, exactly as an inline landing `WHERE`
+        // does. Owner ruling 2026-12-09 (item 3699); this used to raise E_NOT_IMPLEMENTED. The
+        // candidate batch carries the source columns, the bound edge and the landing node, so the
+        // predicate may read any of them.
+        if self.eat_kw("WHERE") {
+            landing_pred = and(landing_pred, self.bool_pred()?);
         }
         Ok(Plan::OptionalExpand {
             input: Box::new(plan),
