@@ -78592,7 +78592,7 @@ measuring the step — so the shares are the steps' own cost. Unpriced.
 `bun run check` 0 read through `${pipestatus[1]}`. No engine source changed — the only edit is the
 probe's shape list plus its comment.
 
-### Item 1736 — **`Object.assign` BEATS `copyProps`' `Object.keys` LOOP BY 1.26x AT WIDTH 3, 1.63x AT 8 AND 2.42x AT 24, with a working control flat.** **NOT SHIPPED: it is the one copy form that excludes symbol keys, and a symbol-keyed property DOES reach a stored bag (measured). The function's own comment says a perf item is not the place to change settled key semantics — so this is an owner decision, not a judgment call**
+### Item 1736 — **`Object.assign` BEATS `copyProps`' `Object.keys` LOOP BY 1.26x AT WIDTH 3, 1.63x AT 8 AND 2.42x AT 24, with a working control flat.** **NOT SHIPPED: it is the one copy form that excludes symbol keys, and a symbol-keyed property DOES reach a stored bag (measured). The function's own comment says a perf item is not the place to change settled key semantics — ~~so this is an owner decision, not a judgment call~~** **DECIDED 2026-12-13 (owner): KEEP THE LOOP; no symbol-key change. The 42% argued for not building maps under `count()` at all, not for copying faster: owner direction is to drop 1:1 steps such as `valueMap()`/`elementMap()` before a global `count()`, as `dropCountedProjection` already does for `id()`/`label()` (item 2170). Not yet built.**
 
 Item 1735 left `copyProps` at **42.0%** of `V().valueMap().count()`, the largest share on any real
 Gremlin step it measured and unpriced. Its no-keys arm is
