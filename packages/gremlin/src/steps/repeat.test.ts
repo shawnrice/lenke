@@ -77,7 +77,8 @@ describe('repeat tests', () => {
     const r = arr(
       run(traversal(V('1'), repeat(out()).times(2).emit(), values('name')), tinkerGraph),
     );
-    expect(r).toEqual(['vadas', 'josh', 'lop', 'ripple', 'lop']);
+    // A MULTISET: repeat walks depth first (owner ruling 2026-12-13), and emit order is walk order, not contracted.
+    expect((r as string[]).sort()).toEqual(['josh', 'lop', 'lop', 'ripple', 'vadas']);
   });
 
   // doc: g.V(1).repeat(out()).times(2).emit(has('lang')).path().by('name')
@@ -88,7 +89,7 @@ describe('repeat tests', () => {
         tinkerGraph,
       ),
     );
-    expect(r).toEqual(['lop', 'ripple', 'lop']);
+    expect((r as string[]).sort()).toEqual(['lop', 'lop', 'ripple']);
   });
 
   // doc: g.V(1).emit().repeat(out()).times(2) — pre-form via .emitBefore():

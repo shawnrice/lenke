@@ -251,7 +251,380 @@ export const chooseStep = function* (
 
 // --- Repeat -------------------------------------------------------------
 
-export const repeatStep = function* (
+/*
+ * DEPTH-FIRST `repeat()` (owner ruling 2026-12-13, item 2476's question).
+ *
+ * The breadth-first loop below collects one WHOLE level before running the next, so its live set is the widest
+ * level — b^depth traversers, exactly what holding every output row costs (item 2476). Nothing in `repeat`'s
+ * semantics needs the level whole: `until`, `emit`, `times`, `loops()` and the work budget are all per traverser
+ * or a running total. The only thing level order buys is EMIT ORDER, and walk order is not contracted
+ * (decided 2026-11-22).
+ *
+ * BATCHED, so the body's generator chain is built once per `DFS_BATCH` traversers rather than once per
+ * traverser. The stack holds one suspended body generator per level, each fed at most `DFS_BATCH` inputs, so
+ * the live set is O(depth x DFS_BATCH) whatever the branching.
+ *
+ * ONLY WHEN IT CANNOT CHANGE THE ANSWER. A body that holds state ACROSS its input stream sees a whole level
+ * breadth-first and a batch depth-first: `repeat(out().dedup())` dedups per level today and would dedup per
+ * batch, and `repeat(out().where(without('x')).store('x'))` prunes by what has been visited, which depends on
+ * visit order. So the body must be per-traverser at stream level (no barrier, no global-scope slice or
+ * reducer), and nothing anywhere in body, `until` or `emit` may touch side-effect state, run a host lambda,
+ * mutate, or sample. `depthFirstSafe` decides that once per step; anything it refuses keeps the
+ * breadth-first loop.
+ */
+const DFS_BATCH = 256;
+
+/** The A/B switch. Off reproduces the breadth-first loop exactly; kept so a regression can be bisected. */
+const REPEAT_DEPTH_FIRST = true;
+
+/** Per-traverser at STREAM level: each input's outputs depend on that input alone. */
+const STREAM_SAFE: ReadonlySet<string> = new Set([
+  'out',
+  'in',
+  'both',
+  'outE',
+  'inE',
+  'bothE',
+  'outV',
+  'inV',
+  'bothV',
+  'otherV',
+  'has',
+  'hasLabel',
+  'hasId',
+  'hasKey',
+  'hasNot',
+  'hasLabelAnd',
+  'hasValue',
+  'simplePath',
+  'cyclicPath',
+  'is',
+  'identity',
+  'none',
+  'values',
+  'valueMap',
+  'elementMap',
+  'propertyMap',
+  'properties',
+  'value',
+  'id',
+  'label',
+  'path',
+  'constant',
+  'loops',
+  'as',
+  'select',
+  'selectColumn',
+  'project',
+  'math',
+  'where',
+  'and',
+  'or',
+  'not',
+  'filter',
+  'optional',
+  'coalesce',
+  'choose',
+  'local',
+  'map',
+  'flatMap',
+  'branch',
+  'unfold',
+  'fail',
+]);
+
+/** Reducers and slices that are per-traverser ONLY in local scope. */
+const LOCAL_SCOPE_SAFE: ReadonlySet<string> = new Set([
+  'take',
+  'skip',
+  'range',
+  'tail',
+  'count',
+  'sum',
+  'min',
+  'max',
+  'mean',
+  'order',
+]);
+
+/** Order-sensitive anywhere, even inside a per-element sub-plan: shared state, host code, writes, randomness. */
+const NEVER_DEPTH_FIRST: ReadonlySet<string> = new Set([
+  'store',
+  'aggregate',
+  'sideEffect',
+  'sideEffectFn',
+  'mapFn',
+  'flatMapFn',
+  'filterFn',
+  'foldFn',
+  'cap',
+  'subgraph',
+  'sack',
+  'withSack',
+  'addV',
+  'addE',
+  'property',
+  'drop',
+  'sample',
+  'inject',
+  'match',
+  'shortestPath',
+  'pageRank',
+  'connectedComponent',
+  'peerPressure',
+]);
+
+const isPlanLike = (v: unknown): v is Plan =>
+  typeof v === 'object' && v !== null && Array.isArray((v as { steps?: unknown }).steps);
+
+/** Every sub-plan a step carries, read from the AST fields that hold one (never a generic walk: a `constant` can hold a Vertex). */
+const subPlans = (step: Step): Plan[] => {
+  const s = step as Record<string, unknown>;
+  const out: Plan[] = [];
+
+  for (const f of [
+    'plan',
+    'body',
+    'until',
+    'emit',
+    'test',
+    'thenPlan',
+    'elsePlan',
+    'default',
+    'target',
+  ]) {
+    if (isPlanLike(s[f])) {
+      out.push(s[f]);
+    }
+  }
+
+  for (const f of ['plans', 'patterns']) {
+    const arr = s[f];
+
+    if (Array.isArray(arr)) {
+      for (const p of arr) {
+        if (isPlanLike(p)) {
+          out.push(p);
+        }
+      }
+    }
+  }
+
+  for (const f of ['bys', 'options']) {
+    const arr = s[f];
+
+    if (Array.isArray(arr)) {
+      for (const b of arr) {
+        const p = (b as { plan?: unknown } | null)?.plan;
+
+        if (isPlanLike(p)) {
+          out.push(p);
+        }
+      }
+    }
+  }
+
+  return out;
+};
+
+/** Safe inside a PER-ELEMENT scope (a `where`/`local`/`by()` sub-plan, `until`, `emit`): no order-sensitive step anywhere. */
+const perElementSafe = (plan: Plan): boolean =>
+  plan.steps.every((st) => !NEVER_DEPTH_FIRST.has(st.kind) && subPlans(st).every(perElementSafe));
+
+/** Safe at STREAM level: per-traverser steps only, and every sub-plan safe in its own scope. */
+const streamSafe = (plan: Plan): boolean =>
+  plan.steps.every((st) => {
+    if (NEVER_DEPTH_FIRST.has(st.kind)) {
+      return false;
+    }
+
+    if (st.kind === 'union') {
+      // union runs each arm over the WHOLE incoming stream, so an arm is at stream level too.
+      return st.plans.every(streamSafe);
+    }
+
+    if (st.kind === 'repeat') {
+      return depthFirstSafe(st);
+    }
+
+    const scoped = (st as { scope?: string }).scope === 'local' && LOCAL_SCOPE_SAFE.has(st.kind);
+
+    return (STREAM_SAFE.has(st.kind) || scoped) && subPlans(st).every(perElementSafe);
+  });
+
+const depthFirstVerdict = new WeakMap<object, boolean>();
+
+const depthFirstSafe = (step: Extract<Step, { kind: 'repeat' }>): boolean => {
+  let v = depthFirstVerdict.get(step);
+
+  if (v === undefined) {
+    v =
+      streamSafe(step.body) &&
+      (step.until === undefined || perElementSafe(step.until)) &&
+      (step.emit === undefined || perElementSafe(step.emit));
+    depthFirstVerdict.set(step, v);
+  }
+
+  return v;
+};
+
+type TraverserTest = ((t: Traverser<unknown>) => boolean) | undefined;
+
+/**
+ * The breadth-first loop's stopping and emitting rules, as per-traverser tests. MIRRORS `repeatBreadthFirst`'s
+ * setup line for line — `times` (default 100), an empty `until` meaning none, an empty `emit` meaning all, and the
+ * two placement flags — and the wide-graph tests in `repeat-depth-first.test.ts` hold the two to the same answers.
+ */
+const depthFirstRules = (
+  step: Extract<Step, { kind: 'repeat' }>,
+  graph: Graph,
+  ctx: RunContext,
+): {
+  maxIterations: number;
+  emitBeforeTest: TraverserTest;
+  emitAfterTest: TraverserTest;
+  untilBeforeTest: TraverserTest;
+  untilAfterTest: TraverserTest;
+  yieldFinalFrontier: boolean;
+} => {
+  const hasUntil = step.until !== undefined && !isEmptyPlan(step.until);
+  const hasEmit = step.emit !== undefined;
+  const emitAll = hasEmit && step.emit !== undefined && isEmptyPlan(step.emit);
+  const emitBefore = step.emitBefore === true;
+  const untilBefore = hasUntil && step.untilBefore === true;
+  const matchesEmit = (t: Traverser<unknown>): boolean =>
+    emitAll || hasAny(applyPlanToStream(step.emit!, [t], graph, ctx));
+  const untilMatches = (t: Traverser<unknown>): boolean =>
+    hasAny(applyPlanToStream(step.until!, [t], graph, ctx));
+
+  return {
+    maxIterations: step.times ?? 100,
+    emitBeforeTest: hasEmit && emitBefore ? matchesEmit : undefined,
+    emitAfterTest: hasEmit && !emitBefore ? matchesEmit : undefined,
+    untilBeforeTest: untilBefore ? untilMatches : undefined,
+    untilAfterTest: hasUntil && !untilBefore ? untilMatches : undefined,
+    yieldFinalFrontier: !hasUntil && (!hasEmit || emitBefore),
+  };
+};
+
+type DfsFrame = {
+  readonly it: Iterator<Traverser<unknown>>;
+  /** The level an item from `it` ENTERS: 0 for the input, i + 1 for the body's output at level i. */
+  readonly level: number;
+  readonly fromBody: boolean;
+};
+
+/**
+ * The breadth-first loop's per-traverser rules, applied depth first. An item entering level `i` is, in order:
+ * yielded by the final-frontier rule if `i` reached the cap; pre-emitted; stopped by a pre-`until`; else fed to
+ * the body. A body output is, in order: counted against the budget; post-emitted; stopped by a post-`until`; else
+ * it enters level `i + 1`. These are the same tests the breadth-first loop makes on the same traversers, so the
+ * output is the same multiset and only its order differs.
+ */
+const repeatDepthFirst = function* (
+  stream: Iterable<Traverser<unknown>>,
+  step: Extract<Step, { kind: 'repeat' }>,
+  graph: Graph,
+  ctx: RunContext,
+): Iterable<Traverser<unknown>> {
+  const {
+    emitAfterTest,
+    emitBeforeTest,
+    maxIterations,
+    untilAfterTest,
+    untilBeforeTest,
+    yieldFinalFrontier,
+  } = depthFirstRules(step, graph, ctx);
+  const { body } = step;
+  // The input is materialized as the breadth-first loop does, so upstream steps run to completion first exactly as
+  // before; only the levels below it change walk order.
+  const input = [...stream].map(incLoops);
+  const stack: DfsFrame[] = [{ it: input[Symbol.iterator](), level: 0, fromBody: false }];
+  let work = 0;
+
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1];
+    const batch: Traverser<unknown>[] = [];
+    let exhausted = false;
+
+    while (batch.length < DFS_BATCH) {
+      const r = top.it.next();
+
+      if (r.done === true) {
+        exhausted = true;
+        break;
+      }
+
+      let t = r.value;
+
+      if (top.fromBody) {
+        work += 1;
+
+        if (work > REPEAT_BUDGET) {
+          throw new LenkeError(
+            'repeat() exceeded the traversal budget; add a tighter until()/times()',
+            { code: ErrorCode.ResourceExhausted },
+          );
+        }
+
+        t = incLoops(t);
+
+        if (emitAfterTest?.(t) === true) {
+          yield t;
+        }
+
+        if (untilAfterTest?.(t) === true) {
+          yield t;
+          continue;
+        }
+      }
+
+      if (top.level >= maxIterations) {
+        if (yieldFinalFrontier) {
+          yield t;
+        }
+
+        continue;
+      }
+
+      if (emitBeforeTest?.(t) === true) {
+        yield t;
+      }
+
+      if (untilBeforeTest?.(t) === true) {
+        yield t;
+        continue;
+      }
+
+      batch.push(t);
+    }
+
+    if (exhausted) {
+      stack.pop();
+    }
+
+    if (batch.length > 0) {
+      stack.push({
+        it: applyPlanToStream(body, batch, graph, ctx)[Symbol.iterator](),
+        level: top.level + 1,
+        fromBody: true,
+      });
+    }
+  }
+};
+
+/** `repeat()`: depth first when {@link depthFirstSafe} admits the step, else the breadth-first loop. */
+export const repeatStep = (
+  stream: Iterable<Traverser<unknown>>,
+  step: Extract<Step, { kind: 'repeat' }>,
+  graph: Graph,
+  ctx: RunContext,
+): Iterable<Traverser<unknown>> =>
+  REPEAT_DEPTH_FIRST && depthFirstSafe(step)
+    ? repeatDepthFirst(stream, step, graph, ctx)
+    : repeatBreadthFirst(stream, step, graph, ctx);
+
+const repeatBreadthFirst = function* (
   stream: Iterable<Traverser<unknown>>,
   step: Extract<Step, { kind: 'repeat' }>,
   graph: Graph,

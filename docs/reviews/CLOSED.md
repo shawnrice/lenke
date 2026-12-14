@@ -127893,7 +127893,7 @@ quantity more precisely.
 GATES. `bun run fmt` 0; `bun run lint` 0; `bun run fmt:check` 0; `bun run check` 0. No engine change —
 `peakmem-2419.mjs` gains `CAP_STEP` and the default preserves every prior reading.
 
-## Item 2476 — **THE MECHANISM IS CONVICTED AND THE FIX IS STRUCTURALLY SOUND: `repeatStep` is a BFS BY LEVELS, and its frontier costs EXACTLY WHAT HOLDING EVERY ROW COSTS — 29.76 MiB against a holding control's 29.60, where a DFS over the identical walk reads 0.00.** The prize is the whole OOM bound, not a constant factor. **NOT SHIPPED: it is a cross-engine WALK-ORDER change across 150 call sites in 25 test files, including TinkerPop conformance — an owner decision, not a slip-in**
+## Item 2476 — **SHIPPED AT ITEM 3703 (owner ruling 2026-12-13: depth first when the body cannot tell).** **THE MECHANISM IS CONVICTED AND THE FIX IS STRUCTURALLY SOUND: `repeatStep` is a BFS BY LEVELS, and its frontier costs EXACTLY WHAT HOLDING EVERY ROW COSTS — 29.76 MiB against a holding control's 29.60, where a DFS over the identical walk reads 0.00.** The prize is the whole OOM bound, not a constant factor. ~~**NOT SHIPPED: it is a cross-engine WALK-ORDER change across 150 call sites in 25 test files, including TinkerPop conformance — an owner decision, not a slip-in**~~ (decided and shipped, item 3703)
 
 ### THE SOURCE SAYS IT PLAINLY
 
@@ -134160,6 +134160,79 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3703: SHIPPED (owner ruling 2026-12-13, Q16; TS Gremlin) — `repeat()` walks DEPTH FIRST when its body cannot tell: live heap 39 MiB -> 2.7 at three hops, 77 -> 3.6 under `simplePath`, and 6-27% faster where the walk branches; item 2476's question closed
+
+The owner's ruling: "Test it. If it uses less memory and is either faster or about the same then go depth first." It
+does, so it ships.
+
+**THE MECHANISM.** `repeatStep` (`packages/gremlin/src/executor/iteration.ts`) now dispatches: `repeatDepthFirst` when
+`depthFirstSafe(step)` admits the step, else the untouched breadth-first loop, renamed `repeatBreadthFirst` and checked
+byte-identical to the old body. The depth-first walk keeps a stack of suspended body generators, one per level, each fed
+at most `DFS_BATCH` = 256 traversers, so the live set is O(depth x 256) whatever the branching. It applies the breadth-first
+loop's per-traverser rules in the same order (cap -> pre-emit -> pre-until -> body; budget -> post-emit -> post-until),
+so the output is the same MULTISET; only walk order moves, which is not contracted (2026-11-22). The input is still
+materialized first, as before, so upstream steps finish exactly as they did.
+
+**WHEN IT REFUSES.** A body holding state ACROSS its input stream would see a level breadth first and a batch depth
+first: `repeat(out().dedup())` dedups per level today and would dedup per batch. So the body must be per-traverser at
+stream level (an allowlist, `STREAM_SAFE`, plus local-scope slices and reducers; `union` arms checked as stream level;
+a nested `repeat` checked recursively), and no sub-plan anywhere, `until` and `emit` included, may hold an
+order-sensitive step (`NEVER_DEPTH_FIRST`: side effects, host lambdas, mutations, `sample`, `inject`, `match`, the
+graph algorithms). Anything refused keeps the breadth-first loop.
+
+#### Measured: one shape per process, 14 reps drop 3, median; three order-alternated rounds; xorshift fixture, out-degree 3, 18,998 distinct targets of 20,000
+
+Live heap is the max of `heapUsed` after a forced GC, sampled every N/4 rows during one run (peak RSS was tried first
+and rejected: it reads garbage awaiting collection, not the live set). Rows AND an order-insensitive checksum matched
+between arms on every run, and route counters confirmed each arm ran the walk it claims.
+
+```text
+  shape (N=20,000, F=3)                       live MiB bfs -> dfs     ms bfs (3 rounds)        ms dfs (3 rounds)        bfs/dfs
+  repeat(out()).times(3)                      39.13 -> 2.72           186.7 185.0 190.4        161.3 163.2 165.4        1.15
+  repeat(out()).emit().times(3)               39.15 -> 2.76           219.7 227.5 220.4        194.4 192.0 181.7        1.21
+  repeat(both().simplePath()).times(2)        76.54 -> 3.55           434.4 431.1 418.9        330.5 351.1 347.1        1.27
+  repeat(out()).until(loops()==4)             39.35 -> 2.84           329.7 328.9 324.7        324.6 305.0 314.3        1.07
+  repeat(out().has(k,5).out()).times(2)       (sparse output)         12.6  12.1  11.9         12.6  12.7  12.1         0.98
+  control: out().out().out() (no repeat)      1.07 -> 1.06            139.1 150.4 151.6        150.9 145.0 140.8        0.99
+```
+
+**WHERE IT COSTS, SAID PLAINLY.** Two shapes read slightly SLOWER, consistently: the sparse-output body at N=200,000
+(259-271 ms bfs against 266-272 dfs, ~3%; an earlier round read ~5%), and a NON-branching walk, N=300,000 at F=1
+(`times(3)` 777-857 against 797-927, ~2-4%). Both build one body chain per 256-traverser batch where breadth first
+builds one per level, and neither branches, so there is no frontier to save: at F=1 live heap is ~22 MiB in BOTH arms,
+because it is the materialized input, not a level. `emit3` at the same F=1 read 5% FASTER. Judged "about the same" under
+the ruling; recorded so nobody re-derives it. At N=200,000 F=3 the branching shapes exceed the 1M `repeat` work budget
+in BOTH arms, so the large-N rows are the budget-safe ones.
+
+**BATCH SIZE.** 256 against 1024 and 4096 on the same rows: 256 was best or tied on every branching shape
+(`times3` 1.19x / 1.14x / 1.10x over bfs; `untilLoops` 1.07 / 1.02 / 0.90), and the larger batches did not recover the
+sparse row (0.97 / 0.93 / 0.98). Live heap grows with the batch, 2.72 / 2.88 / 3.27 MiB.
+
+#### The existing suite could not see this change, and that was measured
+
+126 gremlin tests reach the depth-first route, and all passed. With `DFS_BATCH = 1`, a deliberately wrong-order walk,
+only TWO failed, both order pins with the same multiset (`steps/repeat.test.ts`, now compared sorted). The reason: every
+fixture was narrower than 256, so each batch WAS a whole level and the walk emitted breadth-first order exactly.
+`repeat-depth-first.test.ts` uses graphs WIDER than one batch (1,200 vertices; a 600-leaf hub) and checks every rule
+against an oracle that does not use `repeat` (explicit hop chains, unions of them), as multisets.
+
+**Mutants, each under `timeout 600` + the 16G cgroup cap, pristine restored before every one:** gate removed (the
+dedup and lambda tests catch it), cap `>=` -> `>`, post-until without its stop, post-emit dropped, final-frontier yield
+dropped, `incLoops` dropped, pre-until without its stop, pre-emit dropped — all KILLED; level not advanced — KILLED by
+timeout (124); budget check removed — KILLED by the memory cap (the runaway test allocates without bound). Dropping
+`filterFn` from `NEVER_DEPTH_FIRST` first SURVIVED: a top-level lambda is already refused by the allowlist, so the
+never-list only guards a lambda NESTED in a per-element sub-plan; a nested-lambda test now kills it. Dropping `store`
+survives and is expected to: nothing inside the loop reads a side effect except `cap` and lambdas, so `store` is listed
+for conservatism, not because a test can observe it.
+
+**NOT CHANGED.** Rust lowers `repeat()` to the IR's variable-length expand, not a frontier loop, so this is TS-only. And
+`property()` downstream is lazy, as it was under breadth-first `emit()`: a downstream write can interleave with the walk
+either way.
+
+**PRE-EXISTING, NOT MINE, NOTED.** `loops()` at a post-`until` reads one past the hop count (`until(loops().is(2))`
+stops after ONE hop): both walks agree, and the new test pins the depth, not the numbering. Whether that matches
+TinkerPop is unchecked.
 
 ## Item 3702: SHIPPED (owner ruling 2026-12-09 #10, ~5x, TS Gremlin) — a TWO-hop `simplePath()` / `cyclicPath()` under `count()` in closed form; item 1466's decline reopened NARROWLY
 
@@ -185317,7 +185390,7 @@ same and both are bounded** — which is the `ir::Plan` design's claim, measured
 
 The memory thread's curated targets are exhausted: the streamed fold (2639-2649) is done; the
 node-first grouped `sum` needs an exactness argument or an owner ruling; the write path is closed by
-design; `txEvents` is owner decision #8; the Gremlin `repeat` frontier is owner decision (item 2476).
+design; `txEvents` is owner decision #8; ~~the Gremlin `repeat` frontier is owner decision (item 2476)~~ (decided 2026-12-13, shipped at item 3703).
 Further allocation work needs DISCOVERY — sweeping the instruments over shapes they have not yet seen
 (DISTINCT and `count(DISTINCT)` over multi-hop chains, OPTIONAL chains, var-length) — rather than
 re-pricing a recorded lever.
