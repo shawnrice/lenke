@@ -353,8 +353,11 @@ fn arith_general(op: crate::ir::ArithOp, l: &Col, r: &Col) -> Result<Col, String
     let n = l.len().min(r.len());
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let a = l.value_at(i);
-        let b = r.value_at(i);
+        // ELEMENT-PRESERVING (item 3708): `value_at` reads a node/edge column as its dense id in `Num` form, so
+        // `n + 1` answered the internal id plus one where TS raises. `cell_value` keeps the element, which is not a
+        // number, so the arithmetic below raises on it. (`render::cell_value`'s store-free twin: this has no store.)
+        let a = element_value_at(l, i);
+        let b = element_value_at(r, i);
         let v = if matches!(a, Value::Temporal(_)) || matches!(b, Value::Temporal(_)) {
             if a.is_null() || b.is_null() {
                 Value::Null
@@ -380,7 +383,15 @@ fn arith_general(op: crate::ir::ArithOp, l: &Col, r: &Col) -> Result<Col, String
                 // implicitly coerces; use an explicit CAST (`CAST('1' AS INT) * n`). This
                 // is the TS engine's SQL-style rule (`'abc' + 1` throws; `1 + null` is null).
                 _ if a.is_null() || b.is_null() => Value::Null,
-                _ => return Err("arithmetic requires a number".into()),
+                // Names the offending operand's type, as TS does (item 3708, Q6's naming). The prefix is unchanged:
+                // `rewrite_fuzz`'s data-exception classifier matches on it.
+                _ => {
+                    let bad = if value::num_of(&a).is_none() { &a } else { &b };
+                    return Err(format!(
+                        "arithmetic requires a number, got {}",
+                        super::scalar::type_name(bad)
+                    ));
+                }
             }
         };
         out.push(v);
@@ -2133,7 +2144,8 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
 
                         v = match c {
                             Col::Gen(vals) => std::mem::replace(&mut vals[i], Value::Null),
-                            typed => typed.value_at(i),
+                            // Element-preserving (item 3708): `coalesce(n, 1)` answered n's dense id as a NUMBER.
+                            typed => super::render::cell_value(typed, i, store),
                         };
                         break;
                     }
@@ -2319,8 +2331,14 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
                     if vals.len() == n {
                         let mut out: Vec<Value> = Vec::with_capacity(n);
 
+                        let to_string = is_to_string(name);
                         for v in vals {
-                            out.push(call_scalar_checked(name, std::slice::from_ref(v))?);
+                            out.push(match v {
+                                Value::Node(_) | Value::Edge(_) if to_string => {
+                                    element_string(store, v)
+                                }
+                                _ => call_scalar_checked(name, std::slice::from_ref(v))?,
+                            });
                         }
 
                         return Ok(Col::Gen(out));
@@ -2332,10 +2350,16 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             // (concat, substring, replace, …), which otherwise paid `n` allocations.
             let mut buf: Vec<Value> = Vec::with_capacity(cols.len());
             let mut out: Vec<Value> = Vec::with_capacity(n);
+            let to_string = is_to_string(name);
             for i in 0..n {
                 buf.clear();
-                buf.extend(cols.iter().map(|c| c.value_at(i)));
-                out.push(call_scalar_checked(name, &buf)?);
+                // ELEMENT-PRESERVING (item 3708): a node/edge argument reaches the function AS an element, not as its
+                // dense id in `Num` form — `abs(n)` answered the id where TS raises "requires a number (got a node)".
+                buf.extend(cols.iter().map(|c| super::render::cell_value(c, i, store)));
+                out.push(match (to_string, buf.first()) {
+                    (true, Some(v @ (Value::Node(_) | Value::Edge(_)))) => element_string(store, v),
+                    _ => call_scalar_checked(name, &buf)?,
+                });
             }
             // Stays boxed here — a plain computed projection must not pay the typed-fold
             // cost for no benefit (measured: RETURN trim()/substring() regressed). The SORT
@@ -3425,4 +3449,30 @@ fn labeled_chain_count_subquery(
             })
             .collect(),
     )
+}
+
+/// `to_string` / `tostring`, the one scalar function that turns an ELEMENT into a value, and it needs the store
+/// to do it. `call_scalar` has no store, so the evaluator answers it for an element argument (item 3708).
+fn is_to_string(name: &str) -> bool {
+    matches!(name, "to_string" | "tostring")
+}
+
+/// An element's string form: its external id, which is what `element_id` returns and what the TS engine's
+/// `to_string` gives (item 3708). Natively it used to be the DENSE id as a number string ("0") or NULL.
+fn element_string(store: &Store, v: &Value) -> Value {
+    match v {
+        Value::Node(id) => store.node_ext_id(*id).map_or(Value::Null, Value::Str),
+        Value::Edge(e) => store.edge_ext_id(*e).map_or(Value::Null, Value::Str),
+        _ => Value::Null,
+    }
+}
+
+/// A cell as a value, keeping a node/edge as `Value::Node`/`Value::Edge` rather than `value_at`'s dense id in `Num`
+/// form (item 3708). The same mapping as `render::cell_value`, for a caller with no store at hand.
+pub(super) fn element_value_at(col: &Col, i: usize) -> Value {
+    match col {
+        Col::Nodes(ids) if ids[i] != u32::MAX => Value::Node(ids[i]),
+        Col::Edges(eids) if eids[i] != u32::MAX => Value::Edge(eids[i]),
+        _ => col.value_at(i),
+    }
 }

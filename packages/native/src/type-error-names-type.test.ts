@@ -42,11 +42,29 @@ const ROWS: Array<[string, string]> = [
   ["RETURN sqrt('x') AS x", 'sqrt() requires a number (got a string)'],
   ['RETURN abs([1]) AS x', 'abs() requires a number (got a list)'],
   ['RETURN size(1) AS x', 'size() requires a string or list (got a number)'],
+  // ELEMENTS (item 3708): natively an element used to reach a scalar function as its dense id, a NUMBER.
+  ['MATCH (t:T {n: 3}) RETURN upper(t) AS x', 'upper() requires a string (got a node)'],
+  ['MATCH ()-[e:E]->() RETURN upper(e) AS x', 'upper() requires a string (got an edge)'],
+  ['MATCH (t:T {n: 3}) RETURN abs(t) AS x', 'abs() requires a number (got a node)'],
+  ['MATCH (t:T {n: 3}) RETURN power(t, 2) AS x', 'power() requires a number (got a node)'],
+  ['MATCH ()-[e:E]->() RETURN sqrt(e) AS x', 'sqrt() requires a number (got an edge)'],
+  ['MATCH (t:T {n: 3}) RETURN t + 1 AS x', 'arithmetic requires a number, got a node'],
+  ['MATCH (t:T {n: 3}) RETURN 1 - t AS x', 'arithmetic requires a number, got a node'],
 ];
 
-// A NODE or EDGE argument is not here yet: natively an element reaches a scalar function as its dense id, a NUMBER
-// (`Col::value_at`), so `upper(n)` says "got a number" and `abs(n)` answers the id. That is a cross-engine wrong answer
-// found by this file, fixed separately (item 3708).
+/**
+ * [query, the rows both engines must return]. Item 3708: these ANSWERED natively with the element's internal dense
+ * id — `to_string(n)` was "0", `coalesce(n, 1)` was 0, `to_integer(n)` was 0 — where TS gives the element id, the
+ * element, and null. They are wrong answers, not messages, so they are compared as values.
+ */
+const VALUE_ROWS: Array<[string, Array<Record<string, unknown>>]> = [
+  ['MATCH (t:T {n: 3}) RETURN to_string(t) AS x', [{ x: '1' }]],
+  ['MATCH ()-[e:E]->() RETURN to_string(e) AS x', [{ x: 'e1' }]],
+  ['MATCH (t:T {n: 3}) RETURN element_id(coalesce(t, 1)) AS x', [{ x: '1' }]],
+  ['MATCH (t:T {n: 3}) RETURN element_id(coalesce(null, t)) AS x', [{ x: '1' }]],
+  ['MATCH (t:T {n: 3}) RETURN to_integer(t) AS x', [{ x: null }]],
+  ['MATCH (t:T {n: 3}) RETURN to_float(t) AS x', [{ x: null }]],
+];
 
 const suite = nativeReady ? describe : describe.skip;
 
@@ -71,6 +89,18 @@ suite('a type error names the actual type, identically in both engines (Q6)', ()
 
       expect(ts).toContain(message);
       expect(native).toContain(message);
+    });
+  }
+});
+
+suite('an element passed to a scalar function is an element, in both engines (item 3708)', () => {
+  const nativeGraph = graphFromNdjson(nativeBackend(), NDJSON);
+  const tsGraph = tsDeserialize(NDJSON, 'ndjson', new Graph());
+
+  for (const [text, rows] of VALUE_ROWS) {
+    test(text, () => {
+      expect(tsQuery(tsGraph, text)).toEqual(rows);
+      expect(nativeGraph.query(text)).toEqual(rows);
     });
   }
 });

@@ -1106,7 +1106,7 @@ pub(super) fn eval_unary_num(f: fn(f64) -> f64, name: &str, c: Col) -> Result<Co
         //
         // The error is not re-spelled: the one row that needs it calls `call_scalar_checked`, so
         // the message and the condition stay defined in one place.
-        let v = c.value_at(i);
+        let v = super::evaluator::element_value_at(&c, i);
 
         match value::num_of(&v) {
             // THROUGH `num_of`, NOT the raw `f64` (item 460). It collapses -0.0 to +0.0,
@@ -1435,8 +1435,8 @@ pub(super) fn eval_binary_num(
     }
 
     for i in 0..n {
-        let x = a.value_at(i);
-        let y = b.value_at(i);
+        let x = super::evaluator::element_value_at(&a, i);
+        let y = super::evaluator::element_value_at(&b, i);
 
         match (value::num_of(&x), value::num_of(&y)) {
             (Some(p), Some(q)) => out.push(Value::Num(f(p, q))),
@@ -1538,7 +1538,7 @@ pub(super) fn eval_unary_str(f: fn(&str) -> Value, name: &str, c: Col) -> Result
     }
 
     for i in 0..n {
-        let v = c.value_at(i);
+        let v = super::evaluator::element_value_at(&c, i);
 
         match &v {
             Value::Str(s) => out.push(f(s)),
@@ -1611,8 +1611,8 @@ pub(super) fn eval_nullif(a: Col, b: Col) -> Result<Col, String> {
     // Any other column kind keeps `call_scalar_checked` as the single definition — `nullif` is
     // polymorphic (it works on strings, lists, temporals) and only the numeric case is lifted.
     for i in 0..n {
-        let x = a.value_at(i);
-        let y = b.value_at(i);
+        let x = super::evaluator::element_value_at(&a, i);
+        let y = super::evaluator::element_value_at(&b, i);
         out.push(call_scalar_checked("nullif", &[x, y])?);
     }
 
@@ -1660,8 +1660,8 @@ pub(super) fn eval_binary_str_pred(
     let mut out: Vec<Value> = Vec::with_capacity(n);
 
     for i in 0..n {
-        let x = a.value_at(i);
-        let y = b.value_at(i);
+        let x = super::evaluator::element_value_at(&a, i);
+        let y = super::evaluator::element_value_at(&b, i);
 
         match (&x, &y) {
             (Value::Str(s), Value::Str(sub)) => out.push(Value::Bool(f(s, sub))),

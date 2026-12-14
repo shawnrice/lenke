@@ -27006,9 +27006,9 @@ fn coalesce_still_raises_for_a_faulting_later_argument() {
 /// OPTIONAL-miss sentinel — so the identity would skip the fallback for exactly the rows that
 /// need it. Mutation found this uncovered: admitting `Nodes` left every other test green.
 ///
-/// What this pins is the FALLBACK, not the rendering. Native renders a node in this position as
-/// its raw id where the TS engine renders the element; that divergence is pre-existing (verified
-/// against the commit before this arm) and recorded in `CLOSED.md` separately.
+/// What this pins is the FALLBACK. (Native used to render a node in this position as its raw dense
+/// id where the TS engine renders the element; item 3708 fixed that, so the element spelling now
+/// reads the chosen element's identity through `element_id`.)
 #[test]
 fn coalesce_does_not_take_the_identity_on_a_node_column() {
     use crate::value::Value;
@@ -27047,8 +27047,8 @@ fn coalesce_does_not_take_the_identity_on_a_node_column() {
     // The ELEMENT spelling, which is the one the identity shortcut would break: the missed row
     // must still fall back to `a` rather than yielding the sentinel.
     assert_eq!(
-        one("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z) RETURN coalesce(z, a) AS v"),
-        "Num(2.0),Num(1.0)"
+        one("MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z) RETURN element_id(coalesce(z, a)) AS v"),
+        "Str(\"2\"),Str(\"1\")"
     );
 }
 

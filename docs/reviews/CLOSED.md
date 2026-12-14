@@ -5576,7 +5576,7 @@ Three things to not re-derive:
 - **An empty env var still satisfies `is_ok()`**, so `EXP458= cargo run` left the experimental arm
   ON and the first A/B compared it against itself. Use `env -u`.
 
-OPEN, pre-existing, found here: **`coalesce` over a NODE column renders raw ids natively** where
+~~OPEN~~ **FIXED at item 3708**, pre-existing, found here: **`coalesce` over a NODE column renders raw ids natively** where
 TS renders the element (`coalesce(z, a)` -> `[2, 1]`). Verified against the previous commit. The
 fallback itself is correct in both engines.
 
@@ -134160,6 +134160,53 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3708: FIXED (Rust GQL, cross-engine WRONG ANSWERS found by item 3707) — a node or edge passed to a scalar function or arithmetic reached native AS ITS DENSE ID, A NUMBER: `abs(n)`, `n + 1`, `coalesce(n, 1)`, `to_integer(n)` ANSWERED with the internal id, `to_string(n)` gave "0". Now an element is an element, matching TS
+
+**THE DEFECT.** `Col::value_at` (`lenke-engine-core/src/batch.rs`) reads a `Nodes`/`Edges` column as `Value::Num(id)`.
+Its comment still says "there is no distinct Value::Node yet", which has been stale since `Value::Node`/`Value::Edge`
+were added. Every boxed value read that met an element column handed the dense id on as a number. Measured on a
+2-node / 1-edge graph, before:
+
+```text
+                                  TS                               native
+    to_string(t)                  "a", "b"                         "0", "1"
+    to_string(e)                  "e1"                             "0"
+    coalesce(t, 1)                the node                         0, 1
+    abs(t) / round(t) / power(t,2) / sign(e)   raises "requires a number"   0, 1
+    to_integer(t) / to_float(t)   null                             0, 1
+    t + 1                         raises                           1, 2
+    upper(t)                      "requires a string (got a node)" "... (got a number)"
+```
+
+Silent wrong answers built from internal ids. No fuzzer generates an element in a scalar argument position, which is why
+none caught it.
+
+**WHY NOT FIX `value_at`.** It was tried first, and it failed ~40 Rust tests. Plenty of internal code reads node ids
+through `value_at` on purpose (joins, grouping, frontier bookkeeping, test helpers). So the fix is at the VALUE-FLOW
+sites, where a value enters a scalar function or arithmetic:
+
+- `evaluator.rs`'s generic scalar loop and `coalesce` merge read through `render::cell_value`, which already existed for
+  heterogeneous columns.
+- The boxed arithmetic loop and the six specialized unary / binary paths in `scalar.rs` read through a new store-free
+  twin, `element_value_at`.
+- `to_string` of an element is answered in the evaluator with the store's external id, which is what `element_id`
+  returns and what TS gives, because `call_scalar` has no store.
+- Native arithmetic now names the operand's type ("arithmetic requires a number, got a node"), as TS does. The prefix is
+  unchanged, because `rewrite_fuzz`'s data-exception classifier matches it.
+
+**TESTS.** `type-error-names-type.test.ts` gains seven element ERROR rows (node / edge into string, numeric, binary
+numeric, arithmetic on either side) and a VALUE suite (`to_string` of a node and an edge, `coalesce` both ways via
+`element_id`, `to_integer` / `to_float` null), on both engines. 28 rows. The Rust test that PINNED the old native
+rendering (`coalesce_does_not_take_the_identity_on_a_node_column`, "Num(2.0),Num(1.0)") now asserts the chosen element
+through `element_id`. Item 458's note recording the `coalesce` divergence as OPEN is marked fixed.
+
+**Mutants** (each rebuilds the `.so`, then runs the cross-engine file): the generic loop back to `value_at`; arithmetic
+left; arithmetic right; the `coalesce` merge; `to_string` not special-cased; the unary numeric path; `element_value_at`
+mapping a node to a number; and `type_name` naming a node "a number". All 8 KILLED.
+
+GATES. `cargo test --release` 1597 + 727 + 13 + 4; `LENKE_OPT_FUZZ_SEEDS=200000 rewrite_fuzz` ok; clippy / `cargo fmt`
+0; `fmt:check` / `lint` / `typecheck` 0; native 3115, gql 11826, 0 fail; `bun run fuzz` 57 / 0.
 
 ## Item 3707: FIXED (owner ruling 2026-12-13, Q6; TS + Rust GQL) — a type error NAMES THE ARGUMENT'S ACTUAL TYPE, identically in both engines: `upper([1])` now says "requires a string (got a list)", not "a number is not coerced". And it FOUND a cross-engine wrong answer, item 3708
 
