@@ -352,10 +352,16 @@ const SINGLE: Readonly<Record<string, TokenType>> = {
 const startsMulti = (c: string): boolean =>
   c === '/' || c === '-' || c === '<' || c === '>' || c === '~' || c === '|';
 
+/**
+ * `ends`, when given, receives each token's END offset (exclusive) at the same index as the token:
+ * the parser names an unaliased computed column by its exact source text (owner ruling Q4, item
+ * 3712), and a token's start alone cannot say where it stops before trailing whitespace or a
+ * comment. An out-parameter rather than a field, so the token object keeps its one shape (item 888).
+ */
 // A hand-written scanner: one long switch over source characters. Splitting it
 // would scatter the token rules and hurt readability more than the length costs.
 // eslint-disable-next-line complexity, max-statements
-export const tokenize = (src: string): Token[] => {
+export const tokenize = (src: string, ends?: number[]): Token[] => {
   const tokens: Token[] = [];
   let i = 0;
 
@@ -371,6 +377,12 @@ export const tokenize = (src: string): Token[] => {
   };
 
   while (i < src.length) {
+    // Every token arm advances `i` past its token and `continue`s, so at the top of the loop `i` is
+    // the end of the token just pushed.
+    if (ends !== undefined && ends.length < tokens.length) {
+      ends.push(i);
+    }
+
     const c = src[i];
 
     // Whitespace.
@@ -647,7 +659,15 @@ export const tokenize = (src: string): Token[] => {
     throw new GqlSyntaxError(`Unexpected character '${c}'`, i);
   }
 
+  if (ends !== undefined && ends.length < tokens.length) {
+    ends.push(i);
+  }
+
   push('eof', '', src.length);
+
+  if (ends !== undefined) {
+    ends.push(src.length);
+  }
 
   return tokens;
 };

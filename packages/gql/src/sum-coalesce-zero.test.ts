@@ -90,9 +90,9 @@ describe('sum(coalesce(e, 0)) is sum(e) (item 3160)', () => {
     const got = query(g, text);
 
     expect(normalized(text)).toBe(true);
-    // Without the alias the pass installs, the rewritten item would be named after `sum(z.n)`.
-    expect(Object.keys(got[0])).toEqual(Object.keys(query(g, oracleOf(text))[0]));
-    expect(JSON.stringify(got)).toBe(JSON.stringify(query(g, oracleOf(text))));
+    // Named by its source text (owner ruling Q4, item 3712), not after the rewritten `sum(z.n)`.
+    expect(Object.keys(got[0])).toEqual(['sum(coalesce(z.n, 0))']);
+    expect(Object.values(got[0])).toEqual(Object.values(query(g, oracleOf(text))[0]));
   });
 
   test('NOT normalized: a non-zero default, DISTINCT, three arguments, another aggregate', () => {

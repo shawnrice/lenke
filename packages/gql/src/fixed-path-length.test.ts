@@ -51,7 +51,6 @@ const CASES: readonly string[] = [
 const DECLINED: readonly string[] = [
   'MATCH (x:Q) OPTIONAL MATCH p = (x)-[:E]->(b:Q) RETURN sum(path_length(p)) AS s',
   'MATCH p = (a:Q)-[:E]->{1,3}(b) RETURN sum(path_length(p)) AS s',
-  'MATCH p = (a:Q)-[:E]->(b) RETURN path_length(p)',
   'MATCH p = (a:Q)-[:E]->(b) WITH p RETURN sum(path_length(p)) AS s',
 ];
 

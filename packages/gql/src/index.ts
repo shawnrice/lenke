@@ -9,7 +9,7 @@ export { normalizeLiterals } from './auto-param.js';
 import { compile, execute } from './executor/compile.js';
 import { compileValidator, type Plan, type Row } from './executor/core.js';
 import { freePredicateVars } from './executor/expr-analysis.js';
-import { parse, parsePredicate } from './parser.js';
+import { namesASyntheticParam, parse, parsePredicate } from './parser.js';
 
 export type {
   Query,
@@ -545,24 +545,29 @@ export const query = <R extends Row = Row>(
     try {
       const stmt = parseCached(lifted.text, chain);
 
-      // Only AFTER the lifted text has parsed. A lift whose text does not parse falls through
-      // below, and remembering it would commit every later call of that text to the same wasted
-      // parse.
-      if (memoed === undefined) {
-        liftSlotTexts[liftSlotNext] = text;
-        liftSlotValues[liftSlotNext] = lifted;
-        liftSlotNext = (liftSlotNext + 1) % LIFT_SLOTS;
-        liftSlotStores += 1;
-      }
+      // A column NAMED by a lifted literal's text (owner ruling Q4, item 3712) must be named by the
+      // original literal, so such a query skips the lift and falls through to the original text,
+      // whose parse is then cached under that text and hit directly by `parseCacheHit` next call.
+      if (!namesASyntheticParam(stmt)) {
+        // Only AFTER the lifted text has parsed. A lift whose text does not parse falls through
+        // below, and remembering it would commit every later call of that text to the same wasted
+        // parse.
+        if (memoed === undefined) {
+          liftSlotTexts[liftSlotNext] = text;
+          liftSlotValues[liftSlotNext] = lifted;
+          liftSlotNext = (liftSlotNext + 1) % LIFT_SLOTS;
+          liftSlotStores += 1;
+        }
 
-      return execute<R>(
-        stmt,
-        graph,
-        withClock(
+        return execute<R>(
+          stmt,
           graph,
-          params === undefined ? { ...lifted.params } : { ...lifted.params, ...params },
-        ),
-      );
+          withClock(
+            graph,
+            params === undefined ? { ...lifted.params } : { ...lifted.params, ...params },
+          ),
+        );
+      }
     } catch {
       // Fall through to the original text, whose parse will raise the caller's real error if there
       // is one. Nothing has executed at this point.

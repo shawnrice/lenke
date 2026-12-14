@@ -8413,3 +8413,37 @@ fn a_merge_write_list_applies_every_assignment() {
         "the edge update arm must write both"
     );
 }
+
+/// Owner ruling Q4 (item 3712): an unaliased COMPUTED item is named by its source text as written
+/// (`col<i>` before), a variable and a property keep `n` / `n.k`, and two items with one name raise.
+#[test]
+fn unaliased_computed_columns_are_named_by_source_text() {
+    let named = |q: &str, want: &str| {
+        let plan = format!("{:?}", super::parse(q).unwrap());
+        assert!(
+            plan.contains(&format!("{want:?}")),
+            "{q}: expected a column named {want:?} in {plan}"
+        );
+    };
+    named("RETURN 1 + 2", "1 + 2");
+    named("RETURN 1+2", "1+2");
+    named("MATCH (n:P) RETURN count(*)", "count(*)");
+    named("MATCH (n:P) RETURN count(*) + 1", "count(*) + 1");
+    named("MATCH (n:P) RETURN upper( n.s ) -- c\n", "upper( n.s )");
+    named("MATCH (n:P) RETURN n.k /* c */", "n.k");
+    named("MATCH (n:P) RETURN abs(n.k) /* c */", "abs(n.k)");
+    named("MATCH (n:P) RETURN n.k AS x, n.k + 1", "n.k + 1");
+    for (q, name) in [
+        ("RETURN 1, 1", "1"),
+        ("MATCH (n:P) RETURN n.k, n.k", "n.k"),
+        ("MATCH (n:P) RETURN n.k AS a, n.s AS a", "a"),
+        ("MATCH (n:P) RETURN count(*), count(*)", "count(*)"),
+    ] {
+        let err = super::parse(q).unwrap_err();
+        assert_eq!(
+            err,
+            format!("Multiple result columns named '{name}'; rename one with AS"),
+            "{q}"
+        );
+    }
+}

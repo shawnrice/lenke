@@ -93,11 +93,11 @@ describe('a far-only WHERE as a per-vertex gate in the level fold (item 2918)', 
   }
 
   test('not vacuous: the gates keep some paths and drop others', () => {
-    const [all] = run(`${MATCH3}RETURN count(*)`) as [{ expr: number }];
-    const [kept] = run(`${MATCH3}WHERE z.k > 50 RETURN count(z.n)`) as [{ expr: number }];
+    const [all] = run(`${MATCH3}RETURN count(*) AS c`) as [{ c: number }];
+    const [kept] = run(`${MATCH3}WHERE z.k > 50 RETURN count(z.n) AS c`) as [{ c: number }];
 
-    expect(kept.expr).toBeGreaterThan(0);
-    expect(kept.expr).toBeLessThan(all.expr);
+    expect(kept.c).toBeGreaterThan(0);
+    expect(kept.c).toBeLessThan(all.c);
   });
 
   test('a WHERE reading another variable still answers (the general path)', () => {

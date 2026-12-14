@@ -118,6 +118,9 @@ export type Normalized = { text: string; params: Record<string, unknown> };
  */
 const NAME_PREFIX = '__ap';
 
+/** How a lifted literal reads in the rewritten text; the parser checks generated column names for it. */
+export const SYNTHETIC_PARAM_MARK = `$${NAME_PREFIX}`;
+
 /**
  * Was this parameter name minted by {@link normalizeLiterals}, rather than supplied by the caller?
  *

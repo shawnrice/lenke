@@ -233,20 +233,9 @@ describe('ORDER BY over a grouped count', () => {
       ]);
     });
 
-    test('two items sharing ONE output name are ambiguous and decline', () => {
-      // Both items are named `x`, so the row carries one `x` and a sort key `x` cannot say
-      // which column it means. Refused rather than guessed.
-      const rows = query(g, 'MATCH (n:P) RETURN n.k AS x, count(*) AS x ORDER BY x');
-
-      expect(Object.keys(rows[0])).toEqual(['x']);
-      // The ORDER is what distinguishes a decline from a guess, and asserting only the keys and
-      // the length let a mutant accepting the ambiguity survive. The general path sorts by the
-      // output column `x` resolved to the KEY (a, b, c, d → counts 1, 3, 2, 2); a tally reading
-      // `row.x` would find the COUNT there, since the second item overwrites the first, and
-      // answer 1, 2, 2, 3.
-      expect(rows).toEqual([{ x: 1 }, { x: 3 }, { x: 2 }, { x: 2 }]);
-      expect(rows).toEqual(
-        query(g, 'MATCH (n:P) LET _z = 1 RETURN n.k AS x, count(*) AS x ORDER BY x'),
+    test('two items sharing ONE output name raise (owner ruling Q4, item 3712); they used to decline', () => {
+      expect(() => query(g, 'MATCH (n:P) RETURN n.k AS x, count(*) AS x ORDER BY x')).toThrow(
+        "Multiple result columns named 'x'",
       );
     });
 

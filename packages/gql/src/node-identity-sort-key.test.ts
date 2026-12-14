@@ -73,8 +73,7 @@ describe('a sort key reading the identity output column (item 3158)', () => {
     for (const text of [
       'MATCH (a:P) RETURN a.k AS a ORDER BY a.n LIMIT 5',
       'MATCH (a:P) RETURN a.k AS a, a AS b ORDER BY a.n LIMIT 5',
-      // A DUPLICATE name: the identity column AND a shadowing one, which the general path accepts.
-      'MATCH (a:P) RETURN a, a.k AS a ORDER BY a.n LIMIT 5',
+      // (A DUPLICATE name, `RETURN a, a.k AS a`, raises since owner ruling Q4, item 3712.)
     ]) {
       expect(rung(text)).toBeNull();
       expect(JSON.stringify(query(g, text))).toBe(JSON.stringify(query(g, oracle(text))));

@@ -59,7 +59,6 @@ const DECLINED: readonly string[] = [
   'MATCH (a:Q)-[r:E]->{1,2}(b) RETURN count(r) AS x',
   'MATCH p = (a:Q)-[:E]->(b) RETURN count(p) AS x',
   'MATCH (a:Q)-[r:E]->(b) RETURN count(DISTINCT b) AS x',
-  'MATCH (a:Q)-[r:E]->(b) RETURN count(r)',
 ];
 
 describe('count(<bound element>) is count(*) (item 3246)', () => {

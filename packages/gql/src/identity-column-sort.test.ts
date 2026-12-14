@@ -105,19 +105,14 @@ describe('a sort key reading an identity output column (item 3159)', () => {
     expect(needsOutput('MATCH (a:P) RETURN a ORDER BY a.n')).toBe(false);
     expect(needsOutput('MATCH (a:P) RETURN a AS a ORDER BY a.n')).toBe(false);
     expect(needsOutput('MATCH (m:P) RETURN m AS a ORDER BY a.n')).toBe(true);
-    expect(needsOutput('MATCH (a:P) RETURN a, a.k AS a ORDER BY a.n')).toBe(true);
     expect(needsOutput('MATCH (a:P) RETURN a.k AS a ORDER BY a.n')).toBe(true);
     // The variable `a` is returned under ANOTHER name while `a` names a number: not an identity.
     expect(needsOutput('MATCH (a:P) RETURN a AS b, a.k AS a ORDER BY a.n')).toBe(true);
   });
 
-  test('a duplicate name keeps the overlay, answering as the general path does', () => {
-    const text = 'MATCH (a:P)-[:E]->(z) RETURN a, a.k AS a ORDER BY a.n LIMIT 5';
-
-    expect(JSON.stringify(query(g, text))).toBe(
-      JSON.stringify(
-        query(g, 'MATCH (m:P)-[:E]->(z) RETURN m AS a, m.k AS a ORDER BY a.n LIMIT 5'),
-      ),
+  test('a duplicate name raises (owner ruling Q4, item 3712); it used to keep the overlay', () => {
+    expect(() => query(g, 'MATCH (a:P)-[:E]->(z) RETURN a, a.k AS a ORDER BY a.n LIMIT 5')).toThrow(
+      "Multiple result columns named 'a'",
     );
   });
 });

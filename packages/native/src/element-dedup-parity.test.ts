@@ -113,15 +113,14 @@ suite('dedup over elements: TS vs native', () => {
     expect(nativeGraph.query('MATCH ()-[e:E]->() RETURN DISTINCT e')).toHaveLength(5);
   });
 
-  // 2. A COLUMN NAME divergence on an UNALIASED expression projection: TS names the column `expr`
-  //    and native names it `col0`. Column naming is part of the bytes a caller sees, so this is a
-  //    real divergence and not a nicety — but it is about naming, not dedup, and an explicit
-  //    `AS x` makes the two agree (the aliased form is in the list above).
-  test.failing('an unaliased list projection is named expr in TS and col0 in native', () => {
+  // 2. A COLUMN NAME divergence on an UNALIASED expression projection: TS named the column `expr`
+  //    and native `col0`. CLOSED by owner ruling Q4 (item 3712): both name it by its source text.
+  test('an unaliased list projection is named by its source text in both engines', () => {
     const q = 'MATCH (a:P)-[:E]->(b) RETURN DISTINCT [a, b]';
     const ts = tsQuery(tsGraph, q) as Array<Record<string, unknown>>;
     const nat = nativeGraph.query(q) as Array<Record<string, unknown>>;
 
     expect(columnOrderOf(JSON.stringify(ts))).toEqual(columnOrderOf(JSON.stringify(nat)));
+    expect(Object.keys(ts[0] ?? {})).toEqual(['[a, b]']);
   });
 });

@@ -117,12 +117,8 @@ describe('item 2610: inlineAggregateCall', () => {
   });
 
   test('every other body shape refuses, and each for its own reason', () => {
-    // No alias: nothing for the outer query to read the scalar as.
-    expect(
-      after(
-        'MATCH (n:P) CALL (n) { MATCH (n)-[:KNOWS]->(x) RETURN count(*) } RETURN count(*) AS r',
-      ),
-    ).toBe(CALL_KEPT);
+    // (An unaliased body item used to refuse here for want of a name; since owner ruling Q4, item 3712 it is named by
+    // its source text, `count(*)`, like any other column.)
     // A pass-through body yields BINDINGS, not a value — `inlineCorrelatedCall`'s shape.
     expect(
       after('MATCH (n:P) CALL (n) { MATCH (n)-[:KNOWS]->(x) RETURN x } RETURN count(*) AS r'),

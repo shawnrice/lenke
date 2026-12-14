@@ -709,9 +709,11 @@ fn parse_internal(
     prepared: bool,
     max_depth: usize,
 ) -> Result<Plan, String> {
-    let toks = lex(query)?;
+    let (toks, spans, chars) = lex(query)?;
     let mut p = Parser {
         toks,
+        spans,
+        chars,
         pos: 0,
         scope: HashMap::new(),
         slots: 0,
@@ -821,7 +823,11 @@ enum Tok {
     Param(String),
 }
 
-fn lex(s: &str) -> Result<Vec<Tok>, String> {
+/// The token stream plus each token's `[start, end)` CHAR span in the source (owner ruling Q4,
+/// item 3712: an unaliased computed column is named by its exact source text) and the chars.
+type Lexed = (Vec<Tok>, Vec<(usize, usize)>, Vec<char>);
+
+fn lex(s: &str) -> Result<Lexed, String> {
     // Both vectors are sized up front because both were measured GROWING: audit item 317 counted
     // the allocations of one `parse` and found the char pre-pass reallocating 3 times and the
     // token vector 4 times, 7 of the 19 allocations the lexer makes. `s.len()` is bytes and so an
@@ -833,7 +839,15 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
     b.extend(s.chars());
     let mut i = 0;
     let mut out = Vec::with_capacity(s.len() / 4 + 8);
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(s.len() / 4 + 8);
+    // Every token arm advances `i` past its token and `continue`s, so at the loop head `i` is the
+    // END of whatever was just pushed and `tok_start` its start. An arm pushing two tokens gives
+    // both the same span, which only widens a column name, never shortens one.
+    let mut tok_start = 0;
     while i < b.len() {
+        while spans.len() < out.len() {
+            spans.push((tok_start, i));
+        }
         let c = b[i];
         if c.is_whitespace() {
             i += 1;
@@ -860,6 +874,7 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
             i += 2; // past the closing `*/`
             continue;
         }
+        tok_start = i;
         match c {
             '(' => out.push(Tok::LParen),
             ')' => out.push(Tok::RParen),
@@ -1074,7 +1089,10 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
         }
         i += 1;
     }
-    Ok(out)
+    while spans.len() < out.len() {
+        spans.push((tok_start, i));
+    }
+    Ok((out, spans, b))
 }
 
 // --- parser ------------------------------------------------------------------
@@ -1100,6 +1118,10 @@ struct SubpathGroup {
 
 struct Parser {
     toks: Vec<Tok>,
+    /// Each token's `[start, end)` char span, parallel to `toks` (see `lex`).
+    spans: Vec<(usize, usize)>,
+    /// The query's chars, which `spans` index.
+    chars: Vec<char>,
     pos: usize,
     /// variable name -> slot index.
     scope: HashMap<String, usize>,
@@ -5610,7 +5632,7 @@ impl Parser {
                 }
                 continue;
             }
-            let idx = items.len();
+            let first = self.pos;
             let item = if let Some(func) = self.peek_agg() {
                 let save = self.pos;
                 let (agg_arg, distinct, frac) = self.aggregate_call()?;
@@ -5626,14 +5648,14 @@ impl Parser {
                     let name = if self.eat_kw("AS") {
                         self.ident()?
                     } else {
-                        self.item_name(&expr, idx)
+                        self.item_name(&expr, first)
                     };
                     RetItem::AggExpr { name, expr, aggs }
                 } else {
                     let name = if self.eat_kw("AS") {
                         self.ident()?
                     } else {
-                        format!("col{idx}")
+                        self.source_text(first)
                     };
                     RetItem::Agg(crate::ir::Agg {
                         func,
@@ -5666,7 +5688,7 @@ impl Parser {
                 let name = if self.eat_kw("AS") {
                     self.ident()?
                 } else {
-                    self.item_name(&e, idx)
+                    self.item_name(&e, first)
                 };
 
                 if aggs.is_empty() {
@@ -5684,7 +5706,29 @@ impl Parser {
                 break;
             }
         }
+        // Owner ruling Q4 (item 3712): two items may not share a column name. It used to keep one
+        // and drop the other silently. Same message as the TS engine.
+        let mut seen: HashSet<String> = HashSet::with_capacity(items.len());
+        for it in &items {
+            let name = it.name();
+            if !seen.insert(name.clone()) {
+                return Err(format!(
+                    "Multiple result columns named '{name}'; rename one with AS"
+                ));
+            }
+        }
         Ok(items)
+    }
+
+    /// The exact source text of the tokens from `first` up to (not including) the cursor.
+    fn source_text(&self, first: usize) -> String {
+        let start = self.spans.get(first).map_or(0, |s| s.0);
+        let end = self
+            .pos
+            .checked_sub(1)
+            .and_then(|last| self.spans.get(last))
+            .map_or(start, |s| s.1);
+        self.chars[start..end.max(start)].iter().collect()
     }
 
     /// If the next tokens are `aggName (` return the aggregate function.
@@ -7388,7 +7432,7 @@ fn apply_items(plan: Plan, items: &[RetItem]) -> (Plan, Vec<String>) {
 /// carries the column under `a`, not `col0`. Falls back to `default_name` for
 /// anything not tied to a single bound name.
 impl Parser {
-    fn item_name(&self, e: &Expr, idx: usize) -> String {
+    fn item_name(&self, e: &Expr, first: usize) -> String {
         if let Expr::Slot(n) = e {
             if let Some((name, _)) = self.scope.iter().find(|(_, &slot)| slot == *n) {
                 return name.clone();
@@ -7409,7 +7453,9 @@ impl Parser {
                 return name.clone();
             }
         }
-        default_name(e, idx)
+        // Owner ruling Q4 (item 3712): any other unaliased item is named by its source text as
+        // written (`z.k + 1`, `count(*)`), as in TS, not `col<i>`.
+        self.source_text(first)
     }
 }
 
@@ -7483,14 +7529,6 @@ fn path_part(name: &str) -> Option<PathPart> {
         "elements" => PathPart::Elements,
         _ => return None,
     })
-}
-
-/// A default output-column name for an un-aliased item.
-fn default_name(e: &Expr, idx: usize) -> String {
-    match e {
-        Expr::Prop { key, .. } => key.clone(),
-        _ => format!("col{idx}"),
-    }
 }
 
 #[cfg(test)]

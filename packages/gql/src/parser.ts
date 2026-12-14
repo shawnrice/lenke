@@ -76,6 +76,7 @@ import type {
   ForClause,
 } from './ast.js';
 import { AGGREGATES, isTxControl } from './ast.js';
+import { SYNTHETIC_PARAM_MARK } from './auto-param.js';
 import { GqlSyntaxError, isReserved, type Token, type TokenType, tokenize } from './lexer.js';
 
 /**
@@ -473,6 +474,76 @@ const isWrite = (c: Clause): boolean =>
   c.kind === 'remove' ||
   c.kind === 'delete';
 
+/**
+ * The source text from `start` up to the next token at `next`, without the whitespace and comments
+ * that sit between the last token and `next`. Re-tokenizes ONLY this slice, and only for an
+ * unaliased computed item (owner ruling Q4, item 3712): recording every token's end in the main
+ * lexer pass measured +7-9% on an uncached parse, for a name most queries never need.
+ */
+const sourceText = (src: string, start: number, next: number): string => {
+  const slice = src.slice(start, next);
+
+  // Between the last token and `next` there is only whitespace and comments, so with no comment
+  // marker anywhere in the slice a trim is exact. A marker inside a string literal merely takes the
+  // exact path below.
+  if (!slice.includes('--') && !slice.includes('//') && !slice.includes('/*')) {
+    return slice.trimEnd();
+  }
+
+  const ends: number[] = [];
+  const toks = tokenize(slice, ends);
+
+  // The last token is `eof`; the one before it is the item's last real token.
+  return slice.slice(0, ends[toks.length - 2] ?? slice.length);
+};
+
+/** A projection item's column name: its alias (generated or written), else `n` or `n.k`. */
+const itemColumnName = (item: ReturnItem): string => {
+  if (item.alias !== undefined) {
+    return item.alias;
+  }
+
+  const e = item.expr;
+
+  if (e.kind === 'var') {
+    return e.name;
+  }
+
+  return e.kind === 'prop' ? `${e.variable}.${e.key}` : 'expr';
+};
+
+/**
+ * Owner ruling Q4 (item 3712): two items of one projection may not share a column name. Pairwise
+ * rather than a `Set`: a projection has a handful of items, and a one-item projection (the common
+ * case) does no work at all.
+ */
+const assertDistinctColumns = (items: readonly ReturnItem[], at: number): void => {
+  if (items.length < 2) {
+    return;
+  }
+
+  const names = items.map(itemColumnName);
+
+  for (let i = 1; i < names.length; i += 1) {
+    if (names.indexOf(names[i]) < i) {
+      throw new GqlSyntaxError(
+        `Multiple result columns named '${names[i]}'; rename one with AS`,
+        at,
+      );
+    }
+  }
+};
+
+/**
+ * Statements whose source-text column name (owner ruling Q4, item 3712) quotes a literal that
+ * auto-parameterization lifted out of the text (`CASE WHEN z.k > $__ap0 …`). Such a name is wrong,
+ * and shared by every literal value the lifted text stands for, so `query` parses the ORIGINAL text
+ * instead. A user alias cannot contain `$`, so only a generated name can match.
+ */
+const NAMES_A_SYNTHETIC_PARAM = new WeakSet<Statement>();
+
+export const namesASyntheticParam = (stmt: Statement): boolean => NAMES_A_SYNTHETIC_PARAM.has(stmt);
+
 // eslint-disable-next-line max-statements -- recursive-descent parser: the body is a suite of stateful closures over the token cursor; splitting them would only thread that state through parameters
 export const parse = (
   src: string,
@@ -480,6 +551,8 @@ export const parse = (
 ): Statement => {
   const tokens = tokenize(src);
   let pos = 0;
+  // Set when a generated column name quotes an auto-parameterized literal (see below).
+  let namesSynthetic = false;
   // `lenke` (default) recognizes sigil extensions like `_MERGE`; `iso-strict`
   // treats them as ordinary identifiers, so an extension clause is a syntax
   // error — the ISO surface stays provably self-contained.
@@ -2540,12 +2613,23 @@ export const parse = (
   // --- return ----------------------------------------------------------------
 
   const parseReturnItem = (): ReturnItem => {
+    const first = pos;
     const expr = parseExpr();
     let alias: string | undefined;
 
     if (checkKeyword('as')) {
       advance();
       alias = bindName('an alias name');
+    } else if (expr.kind !== 'var' && expr.kind !== 'prop') {
+      // Owner ruling Q4 (item 3712): an unaliased COMPUTED item is named by its source text as
+      // written (`z.k + 1` and `z.k+1` are different names), not `expr`. A variable and a property
+      // keep their `n` / `n.k` names. Set here, as the alias, so every rung's `alias ?? columnName`
+      // reads the same name the general path writes.
+      alias = sourceText(src, tokens[first].pos, tokens[pos].pos);
+
+      if (alias.includes(SYNTHETIC_PARAM_MARK)) {
+        namesSynthetic = true;
+      }
     }
 
     return { expr, alias };
@@ -2590,6 +2674,7 @@ export const parse = (
 
     let star = false;
     const items: ReturnItem[] = [];
+    const itemsAt = peek().pos;
 
     if (check('star')) {
       advance();
@@ -2601,6 +2686,8 @@ export const parse = (
         advance();
         items.push(parseReturnItem());
       }
+
+      assertDistinctColumns(items, itemsAt);
     }
 
     // ISO `GROUP BY <grouping element list>` — after the items, before ORDER BY.
@@ -2916,6 +3003,7 @@ export const parse = (
 
     let star = false;
     const items: ReturnItem[] = [];
+    const itemsAt = peek().pos;
 
     if (check('star')) {
       advance();
@@ -2927,6 +3015,8 @@ export const parse = (
         advance();
         items.push(parseReturnItem());
       }
+
+      assertDistinctColumns(items, itemsAt);
     }
 
     // `FROM [<graph>] MATCH pattern[, …] [WHERE c]`. The body is optional
@@ -3281,6 +3371,10 @@ export const parse = (
   }
 
   validateBoolContexts(query);
+
+  if (namesSynthetic) {
+    NAMES_A_SYNTHETIC_PARAM.add(query);
+  }
 
   return query;
 };

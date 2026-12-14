@@ -89,9 +89,8 @@ describe('a one-hop edge-filtered EXISTS under count(*) (item 3193)', () => {
     });
   });
 
-  test('left alone: no alias, NOT EXISTS, no inner WHERE, two hops, a labelled inner start, another conjunct, uncorrelated', () => {
+  test('left alone: NOT EXISTS, no inner WHERE, two hops, a labelled inner start, another conjunct, uncorrelated', () => {
     for (const text of [
-      'MATCH (a:P) WHERE EXISTS { (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*)',
       'MATCH (a:P) WHERE NOT EXISTS { (a)-[r:E]->() WHERE r.w > 2 } RETURN count(*) AS c',
       'MATCH (a:P) WHERE EXISTS { (a)-[r:E]->() } RETURN count(*) AS c',
       'MATCH (a:P) WHERE EXISTS { (a)-[r:E]->()-[s:E]->() WHERE r.w > 2 } RETURN count(*) AS c',

@@ -23,6 +23,7 @@ import { bumpExecEpoch, withCompileScope } from './compile-state.js';
 import type { CLinear, Params, Plan, Row } from './core.js';
 import { checkLinearScope } from './core.js';
 import { compileLinear } from './rewrites.js';
+import { columnName } from './rows.js';
 import { isWithColumnParam } from './with-column-param.js';
 
 // --- compile & execute -------------------------------------------------------
@@ -252,6 +253,7 @@ export const compile = <R extends Row = Row>(query: Query): Plan<R> => {
   const countParams = new Set<string>();
   // The `memo` flag: a WRITE anywhere in the query can change an uncorrelated subquery's answer
   // between rows, so the whole query opts out rather than trying to reason about clause order.
+  const armNames = query.ops.length === 0 ? [] : query.parts.map(returnedNames);
   const compiled: CQuery = withCompileScope(
     referenced,
     unknownFns,
@@ -347,13 +349,66 @@ export const compile = <R extends Row = Row>(query: Query): Plan<R> => {
 
     let rows = runLinear(compiled.parts[0], graph, params);
     compiled.ops.forEach((op, i) => {
-      rows = combineRows(op, rows, runLinear(compiled.parts[i + 1], graph, params));
+      rows = combineRows(
+        op,
+        rows,
+        renameToFirstArm(runLinear(compiled.parts[i + 1], graph, params), armNames, i + 1),
+      );
     });
 
     return rows;
   };
 
   return plan as Plan<R>;
+};
+
+/**
+ * The column names an arm's final RETURN declares, in order, or `undefined` when they are not
+ * static (`RETURN *`, or an arm not ending in RETURN).
+ */
+const returnedNames = (part: LinearQuery): readonly string[] | undefined => {
+  const last = part.clauses.at(-1);
+
+  if (last?.kind !== 'return' || last.projection.star) {
+    return undefined;
+  }
+
+  return last.projection.items.map((it) => it.alias ?? columnName(it.expr));
+};
+
+/**
+ * A set operation's result takes the FIRST arm's column names, positionally, as the native engine's
+ * `Plan::Combine` does (item 3712). TS used to keep each arm's own keys, so `RETURN 1 AS a UNION
+ * RETURN 2 AS b` answered `[{a: 1}, {b: 2}]` where native answered `[{a: 1}, {a: 2}]`. Owner ruling
+ * Q4 made that common: before it every unaliased computed column was `expr`, so differently written
+ * arms happened to share a name.
+ */
+const renameToFirstArm = (
+  rows: readonly Row[],
+  armNames: readonly (readonly string[] | undefined)[],
+  arm: number,
+): readonly Row[] => {
+  const [want] = armNames;
+  const have = armNames[arm];
+
+  if (
+    want === undefined ||
+    have === undefined ||
+    want.length !== have.length ||
+    want.every((n, j) => n === have[j])
+  ) {
+    return rows;
+  }
+
+  return rows.map((row) => {
+    const out: Row = {};
+
+    for (let j = 0; j < want.length; j += 1) {
+      out[want[j]] = row[have[j]];
+    }
+
+    return out;
+  });
 };
 
 /**

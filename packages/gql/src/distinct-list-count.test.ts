@@ -50,7 +50,10 @@ const build = (): Graph => {
   return g;
 };
 
-const run = (g: Graph, text: string): string => JSON.stringify([...query(g, text)]);
+// VALUES only: the oracle spelling `[..] || []` is a different source text, so an unaliased item's
+// column NAME differs by construction (owner ruling Q4, item 3712).
+const run = (g: Graph, text: string): string =>
+  JSON.stringify([...query(g, text)].map((r) => Object.values(r)));
 
 describe('count(DISTINCT [..]) is the WITH DISTINCT spelling (item 3026)', () => {
   const g = build();

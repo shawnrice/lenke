@@ -173,6 +173,7 @@ _decides_ something independently, not another unspelled form.
 | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **The var-length trail budget's shape**                                                                                  | `limits.trail` drives **two** quantities (a per-source hop budget and a global emitted-row cap) and the lean count walker enforces **neither**. Budget EXISTS and stays (user, 2026-10-08); its SHAPE is what is open — context written up in [`../design/trail-budget.md`](../design/trail-budget.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ~~**`{k: null}`**~~ **DECIDED 2026-12-12 (owner): it matches NOTHING, as `= null`. ~~Not yet built~~ BUILT, item 3711.** | **BOTH engines, verified 2026-10-08 — not native-only.** Each returns 2 rows (stored-null **and** absent-key) where `WHERE n.k = null` returns 0 in each. The free ISO artifacts prove it is **not** implementation-defined or -dependent, so one of the two behaviours is wrong; the reduction rule is paywalled prose. Items 180, 210, 257, and the matrix below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| **A set operation's column names when its arms name them differently**                                                   | **OPEN, for the owner (item 3712).** Both engines now take the FIRST arm's names positionally (`RETURN 1 AS a UNION RETURN 2 AS b` gives `[{a:1},{a:2}]`), as SQL does; TS used to keep each arm's keys. Neo4j raises instead ('All sub queries in an UNION must have the same return column names'). It matters more since Q4: `RETURN 1 + 1 UNION RETURN 3` has two differently named arms.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | **`FALSE AND <data exception>`**                                                                                         | **SETTLED AND SHIPPED 2026-10-08 — item 258.** See §2. The FILTER half followed on 2026-10-09 — item 259, also in §2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | **Does the static boolean-context check cover INLINE PATTERN predicates?**                                               | Today: TS **no**, the engine **partly** — it applies to whatever lowers to a `Plan::Filter`, which an inline predicate on a quantified-path endpoint (`->*(n WHERE …)`, `ANY SHORTEST`) does and one on a plain node pattern does not. That asymmetry is the registry's only remaining entry (~1 per 120,000 generated queries, `E_INVALID_VALUE` vs an EMPTY result). **Extending TS's walk to cover them was tried and measured WORSE** (1 divergence a run → 7, because the engine answers rows for `(n WHERE CAST(x AS STRING))`). Covering them in BOTH engines would reject queries that answer today, so it is a conformance decision. Item 259. **ITEM 279 WIDENS THE QUESTION:** the same asymmetry also reaches `E_INVALID_VALUE` against a **NON-EMPTY** result — `MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE (n.x AND …))` has TS reject and native answer six rows, every one padded with `y: null` because native matched no endpoint. The registry refuses that direction ON PURPOSE (an error against non-empty is the `CALL`-body laziness class), so the fuzzer FAILS rather than declaring it, intermittently: 12 pass / 1 fail on a random seed, `FUZZ_SEED=3668867883`, replaying on HEAD. So the decision also governs whether `bun run fuzz` can be green. Items 259, **279**. |
 
@@ -66754,7 +66755,7 @@ the change and one without**.
   to `count(DISTINCT <edge>)` and rules out the match. Naming the ends changes nothing. **11th open
   divergence.**
 - **A COLUMN NAME divergence.** An UNALIASED list projection is `expr` in TS and `col0` in native;
-  `AS x` makes them agree. Column naming is part of the bytes a caller sees. **12th.** **WORSE THAN THIS SAYS (item 2919): TWO unaliased items in one `RETURN` both become `expr` in TS, and one column is SILENTLY DROPPED.**
+  `AS x` makes them agree. Column naming is part of the bytes a caller sees. ~~**12th.**~~ **CLOSED by item 3712 (owner ruling Q4): both name it by its source text.** **WORSE THAN THIS SAYS (item 2919): TWO unaliased items in one `RETURN` both become `expr` in TS, and one column is SILENTLY DROPPED.** ~~(dropped)~~ Since item 3712 that raises.
 
 Neither is registered: `divergence-registry` refuses a `value` axis on purpose. Both are `test.failing`
 expected failures, which turn red when fixed rather than going quiet like a skip.
@@ -134160,6 +134161,70 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3712: FIXED (owner ruling 2026-12-12, Q4; TS + Rust GQL) — an unaliased COMPUTED projection item is named by its source text as written in both engines (TS said `expr`, native `col<i>`), and two items with one name RAISE (both silently kept one column); set operations take the first arm's names in TS too
+
+**BEFORE.** `RETURN z.k + 1` gave `{expr: 2}` in TS and `{col0: 2}` in native (item 2919's 12th
+divergence). Worse, duplicate names collapsed SILENTLY in both: `RETURN z.k, z.k`,
+`RETURN count(*), count(z)` (TS: both `expr`), `RETURN 1, 1` (TS) and `RETURN z.k AS a, z.s AS a`
+(both) each returned ONE column.
+
+**THE RULE (both engines).** A variable is named `n` and a property `n.k`, as before. Anything else
+without `AS` is named by its exact source text: `z.k + 1` and `z.k+1` are different names, and inner
+whitespace and newlines are kept. Trailing whitespace and comments are not part of the name. Two
+items of one projection (RETURN, SELECT or WITH) with the same name raise
+`Multiple result columns named 'x'; rename one with AS` (same text in both engines).
+
+- **TS:** `parseReturnItem` sets the generated name as the item's `alias`, so every rung's
+  `alias ?? columnName(expr)` reads the name the general path writes. `sourceText` trims the slice up
+  to the next token, re-tokenizing it only when it contains a comment marker. `assertDistinctColumns`
+  checks each projection.
+- **Native:** `lex` returns each token's char span. `item_name` and the bare-aggregate arm call
+  `source_text(first)`, and `default_name` is gone. `return_items` checks duplicates.
+- **AUTO-PARAMETERIZATION (TS).** `query` rewrites literals in the TEXT (`> 1` becomes
+  `> $__ap0`) and shares one parse across literal values, so a name built from that text read
+  `$__ap0` and would have been the same for `> 1` and `> 2`. The parser marks a statement whose
+  generated name contains the synthetic mark (`namesASyntheticParam`), and `query` then parses the
+  original text, which the parse cache serves directly on later calls. Literals outside generated
+  names still lift.
+- **SET OPERATIONS (TS), and what is still open.** TS kept each arm's own keys, so
+  `RETURN 1 AS a UNION RETURN 2 AS b` answered `[{a:1},{b:2}]` where native answered
+  `[{a:1},{a:2}]`. Before Q4 this was rare, because unaliased arms were all `expr`/`col0`. Now
+  `RETURN 1 + 1 UNION RETURN 3` would have diverged, so TS takes the FIRST arm's names
+  positionally (`renameToFirstArm`), as native and SQL do. Neo4j raises on mismatched arm names
+  instead. That choice is §4's open question.
+
+**PERF.** Recording every token's end in the main lexer pass cost **+7-9%** on an uncached TS parse
+(5.2 -> 5.6 us), so that was rejected for the lazy slice. Median of 11 after 3 warm-ups, 20,000
+parses a rep, three alternated rounds:
+
+| statement                            | OLD ns         | NEW ns         |
+| ------------------------------------ | -------------- | -------------- |
+| aliased items only (a typical query) | 5300 5380 5422 | 5322 5292 5533 |
+| three unaliased computed items       | 3288 3322 3482 | 3555 3626 3737 |
+
+The second row's +8% (~270 ns) is building three names, and only an uncached parse pays it.
+Native parse (`parseplan_883`) went 0.636-0.641 -> 0.651-0.659 us (+2-3%, the spans vector).
+
+**TESTS.** New `native/src/column-names-source-text-q4.test.ts` covers both engines: 25 naming rows,
+duplicates raising in both with the same message, and set-operation names. New
+`gql/src/column-names-q4.test.ts` covers auto-param (three literal values, repeated, and
+named correctly each time), trailing whitespace and comments, a comment marker inside a string,
+UNION naming, and the lexer's `ends`. New Rust `unaliased_computed_columns_are_named_by_source_text`.
+`element-dedup-parity.test.ts`'s `test.failing` for item 2919 is promoted. Re-pinned: four
+"declines" rows whose ONLY reason was a missing alias (`count(r)`, `sum(2)`, `path_length(p)`, an
+unaliased EXISTS count; those rewrites now apply and keep the name), one CALL-body refusal for the
+same reason, three tests that compared an unaliased item against a differently-written oracle (now
+compare values), and five that pinned duplicate names (now raise).
+
+**MUTANTS (11, under timeout + cgroup cap):** all killed. Three TS mutants SURVIVED at first because
+only the native test covered them, and mutating `src` does not reach a built dist: dropping
+`trimEnd`, taking the whole slice on the re-tokenize path, and removing the UNION rename. The TS
+cases above were added for them.
+
+GATES. `cargo fmt` 0; clippy 0; engine 1598 + 4 + 13 + 727; gql 11893/0; native 3188/0; gremlin
+12320/0; core 566/0; react 25; emitter 15; `bun run fmt`/`lint`/`typecheck`/`fmt:check` 0;
+`bun run fuzz` 57/0.
 
 ## Item 3711: FIXED (owner ruling 2026-12-12, Q7; TS + Rust GQL) — an inline `{k: null}` matches NOTHING in both engines, exactly like `WHERE n.k = null`; it was `IS NULL` (stored null AND absent key). Also closes a TS/native divergence on an inline value that EVALUATES to null
 

@@ -73,17 +73,13 @@ describe('output column order follows the RETURN clause', () => {
     expect(colsOf(g, `MATCH (a:T)-[:E]->(b:T) RETURN *`)).toEqual(['a', 'b']);
   });
 
-  // A name that appears twice keeps its FIRST position with its LAST value — the behaviour a
-  // `Map` and a plain object happen to share, which is what makes the two projection routes
-  // interchangeable. Pinned so a future rewrite of either cannot drift.
-  test('a repeated column name keeps its first position', () => {
+  // A name that appears twice used to keep its FIRST position with its LAST value, silently
+  // dropping a column. Since owner ruling Q4, item 3712 it raises.
+  test('a repeated column name raises', () => {
     const g = build();
-    const q = `MATCH (n:T) RETURN n.z AS dup, n.n AS other, n.s AS dup`;
 
-    expect(colsOf(g, q)).toEqual(['dup', 'other']);
-    expect(query(g, `${q} ORDER BY other`).map((r) => Object.keys(r))).toEqual([
-      ['dup', 'other'],
-      ['dup', 'other'],
-    ]);
+    expect(() => query(g, `MATCH (n:T) RETURN n.z AS dup, n.n AS other, n.s AS dup`)).toThrow(
+      "Multiple result columns named 'dup'",
+    );
   });
 });

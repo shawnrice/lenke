@@ -92,8 +92,9 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
       unknown
     >[];
 
-    // The engine's own name for an un-aliased expression (`columnName`), the same before and after the split.
-    expect(Object.keys(row)).toEqual(Object.keys(want));
+    // An un-aliased expression is named by its source text (owner ruling Q4, item 3712), the same before and after the
+    // split; the padded oracle is a different text, so only its VALUES are comparable.
+    expect(Object.keys(row)).toEqual(['sum(a.n) / count(*)']);
     expect(Object.values(row)).toEqual(Object.values(want));
   });
 
@@ -121,7 +122,7 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
     ] as Record<string, unknown>[];
 
     expect(splitAggregateExpressions(clausesOf(text))).not.toBe(clausesOf(text));
-    expect(Object.keys(row)).toEqual(Object.keys(want));
+    expect(Object.keys(row)).toEqual(['count(*)', 'sum(a.n) / count(*)']);
     expect(Object.values(row)).toEqual(Object.values(want));
   });
 
@@ -315,8 +316,10 @@ describe('an ungrouped RETURN of expressions over aggregates (item 3210)', () =>
   });
 
   test('item 3549: a LONE wrapped aggregate UNDER A GROUP KEY on a node scan is split, and answers the same', () => {
+    // VALUES only: an unaliased item is named by its source text (owner ruling Q4, item 3712), so the padded oracle's
+    // column has a different name by construction.
     const bag = (text: string): string[] =>
-      [...query(g, text)].map((r) => JSON.stringify(r)).sort();
+      [...query(g, text)].map((r) => JSON.stringify(Object.values(r))).sort();
 
     for (const [text, oracle] of [
       [

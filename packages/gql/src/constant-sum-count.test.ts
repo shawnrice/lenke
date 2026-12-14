@@ -67,7 +67,6 @@ const DECLINED: readonly string[] = [
   'MATCH (a:P) RETURN sum(0.5) AS s',
   'MATCH (a:P) RETURN sum(-0.0) AS s',
   'MATCH (a:P) RETURN sum(DISTINCT 2) AS s',
-  'MATCH (a:P) RETURN sum(2)',
   'MATCH (a:P) RETURN sum(4194304) AS s',
 ];
 
