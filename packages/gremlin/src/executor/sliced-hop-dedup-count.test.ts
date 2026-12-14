@@ -31,7 +31,7 @@ for (let i = 0; i < N; i += 1) {
   g.addVertex({ id: `v${i}`, labels: i % 3 === 0 ? ['P', 'Q'] : ['P'], properties: { k: i % 4 } });
 }
 
-g.getVertexById('v1')!.labels = ['P', 'Q'];
+g.setVertexLabels(g.getVertexById('v1')!, ['P', 'Q']);
 
 for (let e = 0; e < 140; e += 1) {
   const from = (e * 7) % N;

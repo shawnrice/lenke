@@ -108,7 +108,7 @@ describe('the three-segment topology memo (item 2135)', () => {
 
       // Give every vertex `Mid` without touching the topology.
       for (const v of g.verticesById.values()) {
-        v.labels = new Set(['P', 'Mid']);
+        g.setVertexLabels(v, ['P', 'Mid']);
       }
 
       expect(g.topologyVersion).toBe(tv);
@@ -169,7 +169,7 @@ describe('the three-segment topology memo (item 2135)', () => {
     const tv = g.topologyVersion;
 
     // Drop only `Q`, from one vertex: `P` stays universal so the START label is still vacuous.
-    g.getVertexById('v0')!.labels = new Set(['P']);
+    g.setVertexLabels(g.getVertexById('v0')!, new Set(['P']));
 
     expect(g.topologyVersion).toBe(tv);
 

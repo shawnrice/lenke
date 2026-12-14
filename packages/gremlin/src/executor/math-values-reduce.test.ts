@@ -50,7 +50,7 @@ const build = (odd: boolean): Graph => {
     g.addVertex({ id: `v${i}`, labels: i % 2 === 0 ? ['P', 'Q'] : ['P'], properties });
   }
 
-  g.getVertexById('v1')!.labels = ['P', 'Q'];
+  g.setVertexLabels(g.getVertexById('v1')!, ['P', 'Q']);
 
   return g;
 };

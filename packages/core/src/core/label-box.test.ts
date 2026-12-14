@@ -11,12 +11,10 @@ import { Vertex } from './Vertex.js';
 // This is the `prop-box.test.ts` suite's twin, and it carries everything that one does plus two
 // asymmetries the label path has and the property path does not:
 //
-//   - a DETACHED `Vertex` throws on `.labels` while a detached `Edge` reads empty. The two have
-//     never agreed, and a cached box could silently turn the throw into a successful read.
-//   - the returned `Set` is the graph's LIVE, UNFROZEN object (properties are frozen), and the
-//     write paths REPLACE it rather than mutate it — so a reference held across a write goes
-//     stale. That is the behaviour replacing the map entry used to give, and it is preserved by
-//     replacing `box.set` rather than mutating the set in place.
+//   - a DETACHED element reads as having no labels. Until item 3714 a detached `Vertex` threw a raw
+//     `TypeError` while an `Edge` read empty; owner ruling Q17 made them agree on the empty set.
+//   - the returned set is an interned `ReadOnlySet` (item 3714): `add`/`delete`/`clear` throw, and
+//     the write paths REPLACE `box.set` — so a reference held across a write goes stale, as it did.
 describe('a label write is visible through every instance of the element', () => {
   test('two Vertex instances for one id share the write', () => {
     // `new Vertex({ ..., graph })` outside `addVertex` is a real construction path — `Graph`'s
@@ -63,52 +61,24 @@ describe('a label write is visible through every instance of the element', () =>
     expect([...second.labels]).toEqual(['R']);
   });
 
-  test('the labels SETTER through one instance reaches the other', () => {
+  test('setVertexLabels through one instance reaches the other (it replaced the labels SETTER, item 3714)', () => {
     const g = new Graph();
     const first = g.addVertex({ id: 'v', labels: ['P'], properties: {} });
     const second = new Vertex({ id: 'v', labels: ['P'], graph: g, properties: {} });
 
-    expect([...second.labels]).toEqual(['P']);
-    first.labels = ['Z'];
-
-    expect([...second.labels]).toEqual(['Z']);
-    expect([...first.labels]).toEqual(['Z']);
-  });
-
-  test('the SETTER reaches the other instance when the writer has already cached its box', () => {
-    // The setter skips the map when it is already holding the box. That shortcut is only sound
-    // because the box is SHARED, so mutating it through the writer's own reference is the same
-    // write — assigning a fresh box there instead would strand the other instance.
-    const g = new Graph();
-    const first = g.addVertex({ id: 'v', labels: ['P'], properties: {} });
-    const second = new Vertex({ id: 'v', labels: ['P'], graph: g, properties: {} });
-
-    // Both read, so both hold the box and the writer takes the shortcut.
+    // Both read, so both hold the box.
     expect([...first.labels]).toEqual(['P']);
     expect([...second.labels]).toEqual(['P']);
 
-    first.labels = ['Z'];
+    g.setVertexLabels(first, ['Z']);
 
     expect([...second.labels]).toEqual(['Z']);
-
-    // My expectation here was WRONG and the test said so: I assumed the write would drop `v`
-    // from the `P` bucket. The raw `labels` SETTER has never maintained `verticesByLabel` —
-    // only `addLabelToVertex`/`removeLabelFromVertex` index — so the stale bucket entry is
-    // pre-existing behaviour, unchanged by the box. Pinned as-is rather than quietly fixed:
-    // that is a separate question from this item.
-    expect([...g.getVerticesByLabel('P')].map((x) => x.id)).toEqual(['v']);
-  });
-
-  test('the setter shortcut still writes through to the graph map', () => {
-    // A write that never reached `elementLabels` would be invisible to anything reading the
-    // graph rather than the element — the box must be the SAME object the map holds.
-    const g = new Graph();
-    const v = g.addVertex({ id: 'v', labels: ['P'], properties: {} });
-
-    expect([...v.labels]).toEqual(['P']);
-    v.labels = ['Q'];
-
-    expect([...(g.elementLabels.get('v')?.set ?? [])]).toEqual(['Q']);
+    expect([...first.labels]).toEqual(['Z']);
+    // Unlike the setter it replaced, it maintains the index.
+    expect([...g.getVerticesByLabel('P')].map((x) => x.id)).toEqual([]);
+    expect([...g.getVerticesByLabel('Z')].map((x) => x.id)).toEqual(['v']);
+    // And it writes through to the graph map, which is what anything reading the graph sees.
+    expect([...(g.elementLabels.get('v')?.set ?? [])]).toEqual(['Z']);
   });
 
   test('two Edge instances for one id share the write', () => {
@@ -175,28 +145,26 @@ describe('moving an element to another graph drops the cached label box', () => 
   });
 });
 
-describe('a detached element: the Vertex throws and the Edge reads empty', () => {
-  test('an evicted Vertex still THROWS on .labels', () => {
-    // `Vertex.labels` dereferences `this.#graph!` where `Edge.labels` uses `?.`, so an evicted
-    // vertex has always thrown a raw TypeError here. The cached box must not turn that into a
-    // successful read — which is why `evict` clears it.
+describe('a detached element reads as having no labels, Vertex and Edge alike (item 3714)', () => {
+  test('an evicted Vertex reads empty, even after its box was cached', () => {
+    // It used to throw a raw TypeError (`this.#graph!`); owner ruling Q17 made it agree with Edge.
+    // The cached box must not resurrect the labels, which is why `evict` clears it.
     const g = new Graph();
     const v = g.addVertex({ id: 'v', labels: ['P'], properties: {} });
 
-    // Populate the cache first: that is the only way the box could resurrect the labels.
     expect([...v.labels]).toEqual(['P']);
     g.removeVertex(v);
 
-    expect(() => v.labels).toThrow(TypeError);
+    expect([...v.labels]).toEqual([]);
   });
 
-  test('an evicted Vertex that was NEVER read also throws', () => {
+  test('an evicted Vertex that was NEVER read also reads empty', () => {
     const g = new Graph();
     const v = g.addVertex({ id: 'v', labels: ['P'], properties: {} });
 
     g.removeVertex(v);
 
-    expect(() => v.labels).toThrow(TypeError);
+    expect([...v.labels]).toEqual([]);
   });
 
   test('an evicted Edge reads as an empty set', () => {
@@ -227,45 +195,40 @@ describe('the returned set is live, and a held reference goes stale as it always
     expect([...v.labels]).toEqual(['P', 'R']);
   });
 
-  test('a reference held across the SETTER does not see the new labels either', () => {
-    // The `addLabel` case above went through the graph's funnel; this one goes through the
-    // setter's own shortcut, which is a separate piece of code and was NOT covered — a mutant
-    // that made the shortcut mutate the set in place survived the whole 201-test suite until
-    // this test existed. Before the box the setter did `elementLabels.set(id, new Set(...))`,
-    // so a held reference went stale; it still must.
+  test('a reference held across setVertexLabels does not see the new labels either', () => {
     const g = new Graph();
     const v = g.addVertex({ id: 'v', labels: ['P'], properties: {} });
     const held = v.labels;
 
-    v.labels = ['Q'];
+    g.setVertexLabels(v, ['Q']);
 
     expect([...held]).toEqual(['P']);
     expect([...v.labels]).toEqual(['Q']);
   });
 
-  test('a reference held across an Edge setter write does not see the new labels', () => {
+  test('a reference held across setEdgeLabels does not see the new labels', () => {
     const g = new Graph();
     const a = g.addVertex({ id: 'a', labels: ['P'], properties: {} });
     const b = g.addVertex({ id: 'b', labels: ['P'], properties: {} });
     const e = g.addEdge({ id: 'e', from: a, to: b, labels: ['E'], properties: {} });
     const held = e.labels;
 
-    e.labels = ['F'];
+    g.setEdgeLabels(e, ['F']);
 
     expect([...held]).toEqual(['E']);
     expect([...e.labels]).toEqual(['F']);
   });
 
-  test('the getter hands back the graph live object, and a write through it is visible', () => {
-    // Labels are NOT frozen the way properties are, so this is reachable today. Pinned because
-    // it is the one place the box's identity is observable from outside.
+  test('the getter hands back the graph object, and a write THROUGH it throws (item 3714)', () => {
+    // Labels were the one unfrozen part of an element: `v.labels.add('X')` changed the graph with
+    // no index, event or undo entry. The set is a `ReadOnlySet` now.
     const g = new Graph();
     const v = g.addVertex({ id: 'v', labels: ['P'], properties: {} });
 
     expect(v.labels).toBe(v.labels);
-    v.labels.add('X');
+    expect(() => v.labels.add('X')).toThrow('read-only');
 
-    expect([...v.labels]).toEqual(['P', 'X']);
+    expect([...v.labels]).toEqual(['P']);
   });
 });
 

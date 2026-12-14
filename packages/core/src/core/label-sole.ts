@@ -1,3 +1,5 @@
+import { ErrorCode, LenkeError } from '@lenke/errors';
+
 /**
  * `LabelBox.sole`'s derivation, in its own module (item 2085).
  *
@@ -16,7 +18,7 @@
  * two-or-more case returns `undefined` rather than an arbitrary member: a reader that treated "some
  * label" as "the label" would answer a single-label test wrongly for a multi-labelled element.
  */
-export const soleLabelOf = (labels: Set<string>): string | undefined => {
+export const soleLabelOf = (labels: ReadonlySet<string>): string | undefined => {
   if (labels.size !== 1) {
     return undefined;
   }
@@ -26,27 +28,153 @@ export const soleLabelOf = (labels: Set<string>): string | undefined => {
   return one;
 };
 
+const READ_ONLY_MESSAGE =
+  'labels are read-only: use graph.addLabelToVertex / removeLabelFromVertex / setVertexLabels, ' +
+  'or addLabelToEdge / removeLabelFromEdge / setEdgeLabels';
+
 /**
- * A label box's `Set`, built ONCE from `sole` for a lazy single-label edge and cached in the box (item 2854). Lives
- * here, in the leaf module, so `Edge`/`Vertex` can call it without importing a value from `Graph` (a cycle).
+ * An element's label set: a real `Set` whose mutators THROW (owner rulings Q8 and Q17, item 3714).
+ *
+ * `v.labels` used to hand out the graph's own mutable `Set`, and the public `labels =` setter wrote
+ * it without touching `verticesByLabel`, events, constraints or the undo log, so every label elision
+ * could answer wrongly afterwards (items 1553, 1917). Labels now change only through the Graph
+ * methods, and what a caller reads is this: `has`, `size`, iteration, spread and `instanceof Set` all
+ * behave as a plain `Set`; `add`, `delete` and `clear` throw and name the methods to use instead.
+ *
+ * Instances are INTERNED ({@link internLabelSet}): every element with the same labels in the same
+ * order shares one, which is also what makes throwing mandatory rather than polite.
  */
-export const labelSetOf = (box: {
-  set: Set<string> | undefined;
-  readonly sole: string | undefined;
-}): Set<string> => (box.set ??= new Set(box.sole === undefined ? [] : [box.sole]));
+export class ReadOnlySet<T> extends Set<T> {
+  constructor(items?: Iterable<T>) {
+    super();
 
-const SOLE_SETS = new Map<string, ReadonlySet<string>>();
+    // `Set`'s own constructor calls `this.add`, which throws here, so the members go in through the
+    // base method directly.
+    for (const item of items ?? []) {
+      super.add(item);
+    }
+  }
 
-/** A shared, READ-ONLY one-label set — interned per label name, never mutated, never handed out as an element's own set. */
-export const soleLabelSet = (label: string): ReadonlySet<string> => {
-  let set = SOLE_SETS.get(label);
+  override add(_value: T): never {
+    throw new LenkeError(READ_ONLY_MESSAGE, { code: ErrorCode.InvalidGraphOp });
+  }
 
-  if (set === undefined) {
-    set = new Set([label]);
-    SOLE_SETS.set(label, set);
+  override delete(_value: T): never {
+    throw new LenkeError(READ_ONLY_MESSAGE, { code: ErrorCode.InvalidGraphOp });
+  }
+
+  override clear(): never {
+    throw new LenkeError(READ_ONLY_MESSAGE, { code: ErrorCode.InvalidGraphOp });
+  }
+}
+
+/**
+ * The central intern table: ONE `ReadOnlySet` per distinct label sequence (item 3714, owner ruling
+ * Q17). Keyed in INSERTION order, not sorted, so a set iterates exactly as the labels were written,
+ * as a fresh `Set` did. Module-level like the one-label table before it, so it is shared across
+ * graphs; capped, so a program minting unbounded label combinations stops interning past the cap
+ * rather than growing without bound (a set made past the cap is still a correct `ReadOnlySet`).
+ */
+const INTERNED = new Map<string, ReadOnlySet<string>>();
+const INTERN_CAP = 1 << 16;
+
+/**
+ * The shared `ReadOnlySet` for these labels, in first-occurrence order, a repeat ignored (as `new Set(labels)` would).
+ * Takes an ARRAY so a write builds no throwaway `Set` before interning: the first version took a `Set` and cost a
+ * two-label ingest 22% and a relabel 70% (item 3714). The key is built in one pass, with no spread or `join`.
+ */
+export const internLabelSet = (
+  labels: ReadonlySet<string> | readonly string[],
+): ReadOnlySet<string> => {
+  const list: readonly string[] = Array.isArray(labels) ? labels : [...labels];
+  // `[]` gets a key no non-empty sequence can produce: a member containing the separator is not interned at all.
+  let key = '\u0000';
+  let first = true;
+
+  for (let i = 0; i < list.length; i += 1) {
+    const label = list[i];
+
+    // A repeat: `indexOf` over a handful of labels beats building a `Set` to find it.
+    if (list.indexOf(label) < i) {
+      continue;
+    }
+
+    // A label CONTAINING the separator would make `['a\u0000b']` and `['a', 'b']` one key, so such a sequence is
+    // simply not interned.
+    if (label.includes('\u0000')) {
+      return new ReadOnlySet(list);
+    }
+
+    key = first ? label : `${key}\u0000${label}`;
+    first = false;
+  }
+
+  const hit = INTERNED.get(key);
+
+  if (hit !== undefined) {
+    return hit;
+  }
+
+  const set = new ReadOnlySet(list);
+
+  if (INTERNED.size < INTERN_CAP) {
+    INTERNED.set(key, set);
   }
 
   return set;
 };
 
-export const NO_LABELS: ReadonlySet<string> = new Set<string>();
+/**
+ * The transition memo: per interned set, the interned set reached by adding or removing one label. A relabel (`SET
+ * n:R` over many vertices) moves every element along the same few edges of this graph of sets, so after the first it
+ * is two map lookups and no key building: the keyed path alone left a 200,000-vertex relabel 17% slower than
+ * per-element `Set`s (item 3714). ONE memo serves both directions: an add needs the label absent and a remove needs it
+ * present, so from one set a label only ever leads one way. Weak, so a set that is dropped takes its memo with it.
+ */
+const STEPS = new WeakMap<ReadOnlySet<string>, Map<string, ReadOnlySet<string>>>();
+
+const step = (
+  from: ReadOnlySet<string>,
+  label: string,
+  build: () => readonly string[],
+): ReadOnlySet<string> => {
+  let edges = STEPS.get(from);
+
+  if (edges === undefined) {
+    edges = new Map();
+    STEPS.set(from, edges);
+  }
+
+  let to = edges.get(label);
+
+  if (to === undefined) {
+    to = internLabelSet(build());
+    edges.set(label, to);
+  }
+
+  return to;
+};
+
+/** `from` with `label` appended (the caller has checked it is absent), interned. */
+export const internWithLabel = (from: ReadOnlySet<string>, label: string): ReadOnlySet<string> =>
+  step(from, label, () => [...from, label]);
+
+/** `from` without `label` (the caller has checked it is present), interned. */
+export const internWithoutLabel = (from: ReadOnlySet<string>, label: string): ReadOnlySet<string> =>
+  step(from, label, () => [...from].filter((l) => l !== label));
+
+/** The shared one-label set: interned per label name (items 2854/2859), now a {@link ReadOnlySet}. */
+export const soleLabelSet = (label: string): ReadOnlySet<string> => internLabelSet([label]);
+
+export const NO_LABELS: ReadOnlySet<string> = internLabelSet([]);
+
+/**
+ * A label box's set, resolved ONCE from `sole` for a lazy single-label element and cached in the box
+ * (item 2854). Interned, so caching it costs a pointer and no `Set`. Lives here, in the leaf module,
+ * so `Edge`/`Vertex` can call it without importing a value from `Graph` (a cycle).
+ */
+export const labelSetOf = (box: {
+  set: ReadOnlySet<string> | undefined;
+  readonly sole: string | undefined;
+}): ReadOnlySet<string> =>
+  (box.set ??= box.sole === undefined ? NO_LABELS : soleLabelSet(box.sole));

@@ -346,6 +346,10 @@ export const labelsMatch = (labels: ReadonlySet<string>, expr: LabelExpr): boole
  *    NULL CONTROL         no test at all         0.34  0.34
  * ```
  *
+ * BLOCKER GONE (item 3714, owner ruling Q8): the public `labels` setter was removed, so
+ * `verticesByLabel` is always maintained. The reasoning below is history; re-price before relying
+ * on it.
+ *
  * So identity is **slower than hoisting the getter** and worth ~1.6 ns a candidate over what the
  * engine does today — 400 × 1.6 ns is ~5% of the query. **That refutes the lever AND removes a
  * reason to settle the owner decision it was blocked on**: memory's `label-index-vs-setter` records

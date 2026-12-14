@@ -463,6 +463,10 @@ const buildNodeCount = <T>(
      *      two-clause      36889 37414     -> 36374 38660      flat (CONTROL)
      * ```
      *
+     * BLOCKER GONE (item 3714, owner ruling Q8): the public `labels` setter was removed, so
+     * `verticesByLabel` is always maintained. The reasoning below is history; re-price before
+     * relying on it.
+     *
      * 5.6x, with the control a fixture the change COULD have reached and provably does not. And it
      * is reverted anyway, because of what it does to a graph written through the RAW `labels`
      * SETTER, which does not maintain `verticesByLabel` (memory's `label-index-vs-setter`, an OPEN

@@ -106,7 +106,7 @@ describe('item 1535 — a filtered start on a yielded hop', () => {
     expect(toArray(traversal(V(), hasLabel('Q'), out('E'), values('k')), j)).toEqual(['n2', 'n3']);
   });
 
-  test('the raw labels SETTER is honoured, though it leaves verticesByLabel stale', () => {
+  test('a whole relabel is honoured, and the label bucket follows it (item 3714)', () => {
     const h = new Graph();
     const a = h.addVertex({ id: 'a', labels: ['P'], properties: { k: 1 } });
     const b = h.addVertex({ id: 'b', labels: ['Q'], properties: { k: 2 } });
@@ -114,15 +114,14 @@ describe('item 1535 — a filtered start on a yielded hop', () => {
     h.addEdge({ id: 'x1', from: a, to: a, labels: ['E'], properties: {} });
     h.addEdge({ id: 'x2', from: b, to: b, labels: ['E'], properties: {} });
 
-    // `core`'s `label-box.test.ts` pins this: the setter does NOT reindex, so the bucket is now
-    // wrong in BOTH directions at once — it still lists `b` and does not list `a`.
-    a.labels = ['Q'];
-    b.labels = ['P'];
+    // This used the raw `labels` setter, which did NOT reindex, so the bucket went stale in both
+    // directions. The setter is gone (owner ruling Q8, item 3714); `setVertexLabels` reindexes.
+    h.setVertexLabels(a, ['Q']);
+    h.setVertexLabels(b, ['P']);
 
-    expect([...h.getVerticesByLabel('Q')].map((v) => v.id)).toEqual(['b']);
+    expect([...h.getVerticesByLabel('Q')].map((v) => v.id)).toEqual(['a']);
 
-    // `labels.has` is the truth, and it is what the general pipeline tests. A bucket-seeded walk
-    // would answer [2] here — the exact value this asserts against.
+    // A walk reading the old bucket would answer [2].
     expect(toArray(traversal(V(), hasLabel('Q'), out('E'), values('k')), h)).toEqual([1]);
   });
 

@@ -3,7 +3,7 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 import { rando, sortedByKey } from '@lenke/utils';
 
 import type { Graph, LabelBox, PropBox } from './Graph.js';
-import { labelSetOf, NO_LABELS, soleLabelOf, soleLabelSet } from './label-sole.js';
+import { labelSetOf, NO_LABELS, type ReadOnlySet, soleLabelSet } from './label-sole.js';
 
 /**
  * Bags wider than this memoize their key list on the {@link PropBox} (audit item 336). Below
@@ -59,7 +59,7 @@ export class Edge {
     const { id = rando(), from, graph, to, labels, properties } = params;
     this.#id = id;
     this.#graph = graph;
-    this.labels = labels;
+    this.#initLabels(labels);
     // The setter already defensively copies into the graph's element map;
     // spreading here as well would clone the properties a second time.
     this.properties = properties;
@@ -158,9 +158,9 @@ export class Edge {
   /**
    * The edge's labels for READ-ONLY membership tests and iteration (item 2856): the live `Set` when one exists, else a
    * shared interned one-label set — so `hasLabel`, a `WHERE r:T` test or `labels(r)` does not build a lazy edge's own
-   * `Set` (each of those materialized all 100,000 on a 100,000-edge graph). Never mutate it; use `labels` to write.
+   * `Set` (each of those materialized all 100,000 on a 100,000-edge graph). Read-only (item 3714); relabel through the Graph methods.
    */
-  get labelSet(): ReadonlySet<string> {
+  get labelSet(): ReadOnlySet<string> {
     this.#lbox ??= this.#graph?.elementLabels.get(this.id);
     const box = this.#lbox;
 
@@ -171,44 +171,33 @@ export class Edge {
     return box.set ?? (box.sole === undefined ? NO_LABELS : soleLabelSet(box.sole));
   }
 
-  get labels(): Set<string> {
+  /**
+   * The edge's labels: an interned {@link ReadOnlySet} (owner rulings Q8/Q17, item 3714), empty for a
+   * detached edge. Reads behave as a plain `Set`; `add`/`delete`/`clear` throw.
+   */
+  get labels(): ReadOnlySet<string> {
     // The label box, cached on first read exactly as `#box` is for properties (audit item 162).
-    // Unlike `Vertex`'s twin this tolerates a detached edge and reads as empty, which is what it
-    // has always done — the `?.` here is the whole difference between the two.
     this.#lbox ??= this.#graph?.elementLabels.get(this.id);
 
-    return this.#lbox === undefined ? new Set() : labelSetOf(this.#lbox);
+    return this.#lbox === undefined ? NO_LABELS : labelSetOf(this.#lbox);
   }
 
-  set labels(labels: string[] | Set<string>) {
-    const next = new Set(labels);
-
-    // Already holding the box? Then there is nothing to look up — see `Vertex`'s twin.
-    if (this.#lbox) {
-      this.#lbox.set = next;
-      /*
-       * **`sole` IS MAINTAINED HERE TOO, AND THIS SITE IS WHY IT NEARLY WENT STALE.**
-       * `commitElementLabels`'s own doc calls itself "the single funnel for every label write" — and
-       * that is true of the MAP ENTRY, not of the box's FIELDS: this branch writes the box directly
-       * whenever the element already holds it, which is the common case. A derived field maintained
-       * only in the funnel would be correct until the first re-write of an element that had already
-       * read its labels. That is the `verticesByLabel` failure exactly, one layer down.
-       */
-      this.#lbox.sole = soleLabelOf(next);
-
-      return;
-    }
-
-    // Otherwise through the graph's funnel, which mutates the box rather than replacing the map
-    // entry, so another instance for this id that has already cached the box sees the write.
-    // A NEW single-label edge stores only `sole` (item 2854); its own `Set` is built on first read.
-    const sole = next.size === 1 ? soleLabelOf(next) : undefined;
+  /**
+   * The construction-time label write: the graph's funnel, through which a NEW single-label element
+   * stores only `sole` (items 2854/2859). There is no public `labels` setter any more (owner rulings
+   * Q8/Q17, item 3714): it bypassed the label index, events, constraints and the undo log. Relabel
+   * through `Graph.addLabelTo*` / `removeLabelFrom*` / `set*Labels`.
+   */
+  #initLabels(labels: Iterable<string>): void {
+    const list = Array.isArray(labels) ? (labels as string[]) : [...labels];
+    // One label, possibly repeated: the lazy single-label path, with no set at all.
+    const sole = list.length > 0 && list.every((l) => l === list[0]) ? list[0] : undefined;
 
     if (sole !== undefined && this.#graph!.commitSoleLabel(this.id, sole)) {
       return;
     }
 
-    this.#graph!.commitElementLabels(this.id, next);
+    this.#graph!.commitElementLabels(this.id, list);
   }
   /**
    * This element's ONE label when it has exactly one, `undefined` for zero or many (item 2085).

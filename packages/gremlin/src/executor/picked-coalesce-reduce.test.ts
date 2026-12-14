@@ -52,7 +52,7 @@ const build = (withString: boolean): Graph => {
     g.addVertex({ id: `v${i}`, labels: i % 2 === 0 ? ['P', 'Q'] : ['P'], properties });
   }
 
-  g.getVertexById('v1')!.labels = ['P', 'Q'];
+  g.setVertexLabels(g.getVertexById('v1')!, ['P', 'Q']);
 
   return g;
 };
@@ -152,7 +152,7 @@ describe('coalesce(<one-step options>) folded into a terminal reducer (item 3627
 
     t.addVertex({ id: 'a', labels: ['P'], properties: { n: -0 } });
     t.addVertex({ id: 'b', labels: ['Q'], properties: { n: 0 } });
-    t.getVertexById('a')!.labels = ['Q'];
+    t.setVertexLabels(t.getVertexById('a')!, ['Q']);
 
     for (const reducer of [max, min, groupCount]) {
       check(

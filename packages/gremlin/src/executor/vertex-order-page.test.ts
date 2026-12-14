@@ -48,8 +48,8 @@ for (let i = 0; i < 80; i += 1) {
   g.addVertex({ id: `v${i}`, labels: i % 2 === 0 ? ['P', 'Q'] : ['P'], properties });
 }
 
-g.getVertexById('v1')!.labels = ['P', 'Q'];
-g.getVertexById('v3')!.labels = ['P', 'Q'];
+g.setVertexLabels(g.getVertexById('v1')!, ['P', 'Q']);
+g.setVertexLabels(g.getVertexById('v3')!, ['P', 'Q']);
 
 type Step = Parameters<typeof traversal>[number];
 

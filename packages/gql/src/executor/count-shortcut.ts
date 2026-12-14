@@ -8,6 +8,10 @@
  * had claimed, and the ratios were meaningless. In this engine a `count(*)` arm is a RUNG until
  * proven otherwise.
  *
+ * BLOCKER GONE (item 3714, owner ruling Q8): the public `labels` setter was removed, so
+ * `verticesByLabel` is always maintained. The reasoning below is history; re-price before relying
+ * on it.
+ *
  * AND IT IS WHY `verticesByLabel` MAINTENANCE IS A CORRECTNESS QUESTION, not a bookkeeping one.
  * The count is read from that index rather than counted, so an index the `v.labels =` setter failed
  * to maintain produces a WRONG ANSWER through the public API — a known open decision, recorded

@@ -11,6 +11,10 @@
  * `shortcuts.ts` while `shortcuts.ts` needed four symbols back from `matching.ts` — one of the four
  * mutual import pairs that made this package cyclic (item 1666). One symbol closed that cycle.
  *
+ * BLOCKER GONE (item 3714, owner ruling Q8): the public `labels` setter was removed, so
+ * `verticesByLabel` is always maintained. The reasoning below is history; re-price before relying
+ * on it.
+ *
  * `vacuousLabel` READS `graph.verticesByLabel` AND `graph.vertexCount`, which is why it is
  * graph-dependent rather than a property of the expression. A label is vacuous relative to the data
  * in the graph right now — and `verticesByLabel` is NOT maintained by the `v.labels =` setter, so an

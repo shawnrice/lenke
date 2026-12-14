@@ -138,11 +138,9 @@ describe('what it does and does NOT respond to', () => {
 
     // A vertex's labels feed `verticesByLabel`, which no adjacency structure is derived from.
     //
-    // BOTH THE SETTER AND THE METHODS, because they are DIFFERENT PATHS and only the methods
-    // reach `commitElementLabels` — `v.labels =` bypasses it (which is a known hazard of its own).
-    // A test that exercised only the setter scored a spurious bump on vertex-label commits as a
-    // SURVIVOR, since the setter never reaches the site the mutant touched.
-    a.labels = ['P', 'Q'];
+    // A whole replacement and a single add, both through `commitElementLabels`. (This used to
+    // exercise the `labels` setter too, which bypassed it; the setter is gone, item 3714.)
+    g.setVertexLabels(a, ['P', 'Q']);
     expect(g.topologyVersion).toBe(v);
 
     g.addLabelToVertex('R', a);

@@ -4,7 +4,15 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 import type { Clock } from '../temporal.js';
 import { Edge } from './Edge.js';
 import type { GraphEvent, GraphEvents, GraphEventType } from './GraphEvents.js';
-import { labelSetOf, soleLabelOf } from './label-sole.js';
+import {
+  internLabelSet,
+  internWithLabel,
+  internWithoutLabel,
+  labelSetOf,
+  NO_LABELS,
+  ReadOnlySet,
+  soleLabelOf,
+} from './label-sole.js';
 import { isRecord } from './LenkeRecord.js';
 import { PropertyIndex, type RangeBound } from './PropertyIndex.js';
 import { validateElementNames, validateLabel } from './validate.js';
@@ -61,18 +69,18 @@ export type PropBox = {
  */
 export type LabelBox = {
   /**
-   * The element's labels. `undefined` ONLY for a single-label EDGE whose labels nobody has read as a `Set` yet (item
-   * 2854): a one-element `Set` is 256 B of a 939 B edge, so such an edge stores just `sole` and builds its OWN set on
-   * first read ({@link labelSetOf}), caching it here. Nothing shares a set, so in-place mutation behaves exactly as it
-   * always has. Read it ONLY through `labelSetOf`.
+   * The element's labels: an INTERNED {@link ReadOnlySet}, shared by every element with the same labels in the same
+   * order (owner ruling Q17, item 3714), so it is a pointer, never a per-element `Set`. `undefined` for a
+   * single-label element whose labels nobody has read yet (items 2854/2859); `labelSetOf` resolves it to the interned
+   * one-label set on first read. Replaced on a write, never mutated: the set itself throws on `add`/`delete`/`clear`.
    */
-  set: Set<string> | undefined;
+  set: ReadOnlySet<string> | undefined;
   /**
    * The element's ONE label when it has exactly one, `undefined` for zero or many (item 2085).
    *
    * **MAINTAINED IN `commitElementLabels` AND NOWHERE ELSE**, which is the only reason this is
-   * safe to add: that function's own doc calls it "the single funnel for every label write — the two
-   * element setters and the four add/remove-label methods here", and nothing mutates `box.set` in
+   * safe to add: that function's own doc calls it "the single funnel for every label write — the
+   * element constructors and the label methods here", and nothing mutates `box.set` in
    * place (checked: the only in-place `Set.add`/`delete` calls on this codebase's label path are
    * `PropertyIndex`'s own buckets). A derived field with more than one writer is how
    * `verticesByLabel` came to disagree with `v.labels`.
@@ -1961,8 +1969,8 @@ export class Graph {
   };
 
   /**
-   * The single funnel for every label write — the two element setters and the four
-   * add/remove-label methods here.
+   * The single funnel for every label write — the element constructors and the add/remove/set-label methods here.
+   * There is no public `labels` setter any more (owner rulings Q8/Q17, item 3714). Interns `next`.
    *
    * It mutates the BOX rather than the map entry, so an element holding a cached reference to
    * its box (which is how `v.labels` avoids a lookup) sees the write. Two attached `Vertex`
@@ -1985,7 +1993,7 @@ export class Graph {
   };
 
   /** An element's label `Set` (materializing a lazy edge's), or `undefined` for an unknown id. */
-  labelSetIn = (id: string): Set<string> | undefined => {
+  labelSetIn = (id: string): ReadOnlySet<string> | undefined => {
     const box = this.elementLabels.get(id);
 
     return box === undefined ? undefined : labelSetOf(box);
@@ -2005,8 +2013,10 @@ export class Graph {
     return true;
   };
 
-  commitElementLabels = (id: string, next: Set<string>): void => {
+  commitElementLabels = (id: string, labels: ReadonlySet<string> | readonly string[]): void => {
     const box = this.elementLabels.get(id);
+    // A `ReadOnlySet` is already interned (the add/remove transitions hand one over); anything else is interned here.
+    const next = labels instanceof ReadOnlySet ? labels : internLabelSet(labels);
     // DERIVED HERE AND ONLY HERE — see `LabelBox.sole`. Computed once per WRITE, so the
     // `values().next()` iterator it costs is paid on a label change, never on a read.
     const sole = soleLabelOf(next);
@@ -2086,16 +2096,14 @@ export class Graph {
       this.emit(new EmitterEvent('@graph/LabelAddedToVertex', { label, vertex }));
     }
 
-    // The index write stays UNCONDITIONAL: the `labels` setter bypasses the index (item 1917, an open decision), and a
-    // redundant add is what re-syncs a stale entry today. It is a no-op `Set.add` otherwise.
+    // The index write stays UNCONDITIONAL. It used to be what re-synced an entry the public `labels` setter had left
+    // stale (item 1917); the setter is gone (item 3714), so this is now a no-op `Set.add` on a re-add.
     this.indexVertexLabel(label, vertex);
 
     // Item 3353: an add of a label the vertex already carries does not copy and re-commit the label set:
     // `MATCH (n:Q) SET n:R` repeated over 66,667 vertices read 81 ms against 58 for a property SET.
     if (!hadLabel) {
-      const next = new Set(current ?? []);
-      next.add(label);
-      this.commitElementLabels(vertex.id, next);
+      this.commitElementLabels(vertex.id, internWithLabel(current ?? NO_LABELS, label));
 
       // Re-resolve by id at replay — never capture the instance. A later write may
       // remove and (on rollback) re-create this element under a FRESH instance,
@@ -2131,9 +2139,7 @@ export class Graph {
 
     // Item 3353: removing a label the vertex does not carry does not copy and re-commit the label set.
     if (hadLabel) {
-      const next = new Set(current);
-      next.delete(label);
-      this.commitElementLabels(vertex.id, next);
+      this.commitElementLabels(vertex.id, internWithoutLabel(current, label));
 
       // Re-resolve by id at replay — never capture the instance. A later write may
       // remove and (on rollback) re-create this element under a FRESH instance,
@@ -2153,6 +2159,77 @@ export class Graph {
     }
 
     return vertex;
+  };
+
+  /**
+   * Replace a vertex's labels WHOLESALE (owner ruling Q8, item 3714): the supported form of what the removed
+   * `v.labels = [...]` setter did, with everything the setter skipped. It is the add and remove methods composed:
+   * each label to gain is ADDED first (constraint checks, `verticesByLabel`, an event, an undo entry), then each label
+   * to lose is REMOVED, so a vertex never passes through an intermediate set it was not asked for. The whole
+   * replacement runs as ONE transaction, so a constraint that rejects any part leaves the labels as they were.
+   * Labels already present are untouched and emit nothing. Returns the vertex.
+   */
+  public setVertexLabels = (vertex: Vertex, labels: Iterable<string>): Vertex => {
+    const want = new Set(labels);
+
+    for (const label of want) {
+      validateLabel(label);
+    }
+
+    const have = [...(this.labelSetIn(vertex.id) ?? [])];
+
+    this.transaction(() => {
+      for (const label of want) {
+        if (!have.includes(label)) {
+          this.addLabelToVertex(label, vertex);
+        }
+      }
+
+      for (const label of have) {
+        if (!want.has(label)) {
+          this.removeLabelFromVertex(label, vertex);
+        }
+      }
+    });
+
+    return vertex;
+  };
+
+  /**
+   * Replace an edge's labels wholesale (owner rulings Q8/Q17, item 3714): {@link setVertexLabels}'s twin, through
+   * `addLabelToEdge` / `removeLabelFromEdge`, added first and then removed, in one transaction. An edge must keep at
+   * least one label, so an empty `labels` is refused before anything changes.
+   */
+  public setEdgeLabels = (edge: Edge, labels: Iterable<string>): Edge => {
+    const want = new Set(labels);
+
+    if (want.size === 0) {
+      throw new LenkeError('an edge must keep at least one label', {
+        code: ErrorCode.InvalidGraphOp,
+      });
+    }
+
+    for (const label of want) {
+      validateLabel(label);
+    }
+
+    const have = [...edge.labelSet];
+
+    this.transaction(() => {
+      for (const label of want) {
+        if (!have.includes(label)) {
+          this.addLabelToEdge(label, edge);
+        }
+      }
+
+      for (const label of have) {
+        if (!want.has(label)) {
+          this.removeLabelFromEdge(label, edge);
+        }
+      }
+    });
+
+    return edge;
   };
 
   /**
@@ -2504,9 +2581,12 @@ export class Graph {
 
     this.emit(new EmitterEvent('@graph/LabelAddedToEdge', { label, edge }));
 
-    const next = new Set(this.labelSetIn(edge.id) ?? []);
-    next.add(label);
-    this.commitElementLabels(edge.id, next);
+    this.commitElementLabels(
+      edge.id,
+      internWithLabel(this.labelSetIn(edge.id) ?? NO_LABELS, label),
+    );
+
+    const next = this.labelSetIn(edge.id)!;
 
     // 1 → 2 types: this edge is now in two buckets, so the O(1) sum is no
     // longer safe anywhere in the process.
@@ -2542,9 +2622,12 @@ export class Graph {
 
     this.emit(new EmitterEvent('@graph/LabelRemovedFromEdge', { label, edge }));
 
-    const next = new Set(this.labelSetIn(edge.id) ?? []);
-    next.delete(label);
-    this.commitElementLabels(edge.id, next);
+    this.commitElementLabels(
+      edge.id,
+      internWithoutLabel(this.labelSetIn(edge.id) ?? NO_LABELS, label),
+    );
+
+    const next = this.labelSetIn(edge.id)!;
 
     // 2 → 1 types: this edge is back in a single bucket, re-arming the O(1) sum
     // once no other edge is multi-type.

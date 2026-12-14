@@ -10,6 +10,10 @@ import { query } from './index.js';
  * `shortcuts.ts` — `buildNodeCount`, the three `detectNodeProjection` walks, both
  * `detectNodeAggregate` walks and `detectMultiNodeAggregate`.
  *
+ * BLOCKER GONE (item 3714, owner ruling Q8): the public `labels` setter was removed, so
+ * `verticesByLabel` is always maintained. The reasoning below is history; re-price before relying
+ * on it.
+ *
  * UNIFORMITY IS THE WHOLE POINT, not thoroughness. Item 1608 built this at ONE site and reverted
  * it, because `verticesByLabel` is not maintained by the raw `v.labels =` setter — so after such a
  * write the elided site and the non-elided one answer differently:
@@ -116,44 +120,21 @@ describe('every seeded label test elides, so the spellings cannot disagree', () 
     }
   });
 
-  test('after a RAW setter write, all six still AGREE — item 1608 is why this exists', () => {
+  test("after a whole relabel, every spelling answers the TRUTH (item 3714 closed item 1608's gap)", () => {
     /**
-     * The raw `v.labels =` setter does not maintain `verticesByLabel` (memory's
-     * `label-index-vs-setter`, an open owner decision), so a vacuity check cannot see the write.
-     * That is pre-existing and shared with the ten hop sites, which were measured answering 9 for
-     * BOTH a hop count and a hop ROWS query after the same write.
-     *
-     * What this test pins is the property item 1608's single-site version broke: whatever the
-     * engine answers, every spelling of the question answers the SAME thing. A site left
-     * un-elided would show up here as one number out of six differing.
+     * This was two rows pinning a WRONG ANSWER: the raw `v.labels =` setter did not maintain
+     * `verticesByLabel`, so after relabelling one vertex the eliding shortcut shapes still answered
+     * 6 while the declining spellings answered the true 5 (items 1551/1552/1608). The setter is gone
+     * (owner ruling Q8); `setVertexLabels` keeps the index, so vacuity goes false and every site,
+     * eliding or declining, answers 5.
      */
     const g = build(() => ['P']);
 
-    g.getVertexById('u0')!.labels = ['Q'];
+    g.setVertexLabels(g.getVertexById('u0')!, ['Q']);
 
-    const answers = SHAPES.map(([name, text]) => [name, card(g, text)] as const);
-
-    expect(new Set(answers.map(([, c]) => c)).size, JSON.stringify(answers)).toBe(1);
-  });
-
-  test('a spelling that DECLINES its shortcut honours the label — pre-existing, same as hops', () => {
-    /**
-     * Not a wish, a record: `matchNode` does not elide, so a declining spelling sees the setter
-     * write. The hop family has behaved this way since items 1551/1552 (see `DECLINING`'s note).
-     * Pinned so the asymmetry is a documented state rather than a surprise, and so that making
-     * `matchNode` elide — which item 631 prices at 0.86x for the shapes it cannot help — would show
-     * up here as a failing test rather than as a silent answer change.
-     */
-    const g = build(() => ['P']);
-
-    g.getVertexById('u0')!.labels = ['Q'];
-
-    for (const [name, text] of DECLINING) {
+    for (const [name, text] of [...SHAPES, ...DECLINING]) {
       expect(card(g, text), name).toBe(5);
     }
-
-    // And the shortcut shapes do not, which is the asymmetry itself.
-    expect(card(g, SHAPES[0][1])).toBe(6);
   });
 
   test('and through the MAINTAINED api the answers follow the label', () => {

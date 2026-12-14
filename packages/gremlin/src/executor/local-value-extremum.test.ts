@@ -52,7 +52,7 @@ const build = (withStrings: boolean): Graph => {
   }
 
   // v1 joins Q late: the label index lists it after v3, v6, ...
-  g.getVertexById('v1')!.labels = ['P', 'Q'];
+  g.setVertexLabels(g.getVertexById('v1')!, ['P', 'Q']);
 
   for (let e = 0; e < 900; e += 1) {
     // Vertices 280-299 have no edges.
@@ -183,7 +183,7 @@ describe('local(<hop>.values(k).<reducer>()).max|min|sum|mean() folded per start
       t.addVertex({ id, labels: [...labels], properties: { n } });
     }
 
-    t.getVertexById('a')!.labels = ['Q'];
+    t.setVertexLabels(t.getVertexById('a')!, ['Q']);
 
     for (const [id, from, to] of [
       ['e1', 'a', 'x'],

@@ -38,7 +38,7 @@ const build = (twoTypeEdge: boolean): Graph => {
     g.addVertex({ id: `v${i}`, labels: i % 2 === 0 ? ['P', 'Q'] : ['P'], properties });
   }
 
-  g.getVertexById('v1')!.labels = ['P', 'Q'];
+  g.setVertexLabels(g.getVertexById('v1')!, ['P', 'Q']);
 
   for (let e = 0; e < 150; e += 1) {
     const from = (e * 7) % 60;

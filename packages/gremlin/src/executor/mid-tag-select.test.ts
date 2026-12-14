@@ -35,7 +35,7 @@ for (let i = 0; i < 40; i += 1) {
 }
 
 // Item 3692: a vertex labelled LATE, so the `Q` bucket's order is not the id order.
-g.getVertexById('v1')!.labels = ['P', 'Q'];
+g.setVertexLabels(g.getVertexById('v1')!, ['P', 'Q']);
 
 for (let e = 0; e < 110; e += 1) {
   const from = (e * 7) % 40;

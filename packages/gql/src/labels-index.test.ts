@@ -20,8 +20,8 @@ for (let i = 0; i < 12; i += 1) {
   });
 }
 
-g.getVertexById('v3')!.labels = ['M', 'B', 'K'];
-g.getVertexById('v5')!.labels = ['R'];
+g.setVertexLabels(g.getVertexById('v3')!, ['M', 'B', 'K']);
+g.setVertexLabels(g.getVertexById('v5')!, ['R']);
 
 for (let e = 0; e < 20; e += 1) {
   g.addEdge({

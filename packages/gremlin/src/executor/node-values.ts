@@ -211,6 +211,10 @@ export const nodeValuesShortcut = (plan: Plan, graph: Graph): NodeValues | undef
    * rung invisibly. `node-values-label-refusal.test.ts` now pins the route so it cannot flip back
    * unnoticed.
    *
+   * BLOCKER GONE (item 3714, owner ruling Q8): the public `labels` setter was removed, so
+   * `verticesByLabel` is always maintained. The reasoning below is history; re-price before relying
+   * on it.
+   *
    * AND THIS ADDS NO READER OF `verticesByLabel`, which is the open owner decision it would
    * otherwise have run into (the public `v.labels = [...]` setter leaves that index stale).
    * Refusing simply lets `seedFromIndex`, which already reads it, do the work.
@@ -1190,6 +1194,10 @@ export const nodeValuesDedupeShortcut = (plan: Plan, graph: Graph): NodeValues |
    * traverser allocation covers 3x the vertices. The unlabelled shape has no such alternative — a
    * bare `V()` scan IS the whole graph either way — which is why it wins 1.58x and this loses.
    *
+   * BLOCKER GONE (item 3714, owner ruling Q8): the public `labels` setter was removed, so
+   * `verticesByLabel` is always maintained. The reasoning below is history; re-price before relying
+   * on it.
+   *
    * AND SEEDING FROM `graph.verticesByLabel` IS NOT A FREE FIX. It is the index every GQL label
    * elision trusts and the public `v.labels = [...]` setter does NOT maintain — an OPEN owner
    * decision, with a wrong answer reachable through the public API. Adding another reader of it is
@@ -2153,6 +2161,10 @@ export const edgeValuesShortcut = (plan: Plan, graph: Graph): NodeValues | undef
  * So this fusion removes the 112.9 ms step and inherits the 78.8 ms seed: a ~2.26x ceiling. The
  * remaining ~2.2x is the TRAVERSER WRAPPING inside the seed, and reaching it needs a rung that reads
  * `graph.verticesByLabel` itself.
+ *
+ * BLOCKER GONE (item 3714, owner ruling Q8): the public `labels` setter was removed, so
+ * `verticesByLabel` is always maintained. The reasoning below is history; re-price before relying
+ * on it.
  *
  * **THAT READER IS AN OPEN OWNER DECISION AND IS NOT TAKEN HERE**: the public `v.labels = [...]`
  * setter leaves `verticesByLabel` stale, so every new reader widens a known wrong-answer surface.

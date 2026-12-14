@@ -35,34 +35,35 @@ describe('soleLabel (item 2085)', () => {
     expect(g.getVertexById('none')!.soleLabel).toBeUndefined();
   });
 
-  test('the SETTER keeps it current — read FIRST, so the cached-box branch runs', () => {
+  test('setVertexLabels keeps it current — read FIRST, so the element holds its box (it replaced the setter, item 3714)', () => {
     const g = g1();
     const v = g.getVertexById('one')!;
 
-    // This read populates `#lbox`, which is what sends the write below down the direct branch
-    // rather than through `commitElementLabels`. Without it the test exercises the wrong site.
+    // This read populates `#lbox`. The removed setter wrote such a box directly, a second writer of
+    // `sole`; every write now goes through `commitElementLabels`, and this pins that the box an
+    // element already holds sees it.
     expect(v.soleLabel).toBe('P');
 
-    v.labels = ['Z'];
+    g.setVertexLabels(v, ['Z']);
     expect(v.soleLabel).toBe('Z');
     expect([...v.labels]).toStrictEqual(['Z']);
 
-    v.labels = ['Z', 'Y'];
+    g.setVertexLabels(v, ['Z', 'Y']);
     expect(v.soleLabel).toBeUndefined();
 
-    v.labels = ['Y'];
+    g.setVertexLabels(v, ['Y']);
     expect(v.soleLabel).toBe('Y');
 
-    v.labels = [];
+    g.setVertexLabels(v, []);
     expect(v.soleLabel).toBeUndefined();
   });
 
-  test('the setter keeps it current on an element that has NOT read its labels', () => {
-    // The other branch: no cached box, so the write goes through the graph's funnel.
+  test('setVertexLabels keeps it current on an element that has NOT read its labels', () => {
+    // No cached box: the element reads the box the funnel wrote.
     const g = g1();
     const v = g.getVertexById('one')!;
 
-    v.labels = ['W'];
+    g.setVertexLabels(v, ['W']);
     expect(v.soleLabel).toBe('W');
   });
 
@@ -96,13 +97,13 @@ describe('soleLabel (item 2085)', () => {
     expect(a.soleLabel).toBe('P');
     expect(b.soleLabel).toBe('P');
 
-    a.labels = ['X'];
+    g.setVertexLabels(a, ['X']);
 
     expect(b.soleLabel).toBe('X');
     expect(a.soleLabel).toBe('X');
   });
 
-  test('an EDGE carries it too, and tracks its setter', () => {
+  test('an EDGE carries it too, and tracks setEdgeLabels', () => {
     const g = new Graph();
 
     g.addVertex({ id: 'a', labels: ['P'], properties: {} });
@@ -118,9 +119,9 @@ describe('soleLabel (item 2085)', () => {
 
     expect(e.soleLabel).toBe('E');
     expect(e.soleLabel).toBe('E'); // cached box path
-    e.labels = ['F', 'G'];
+    g.setEdgeLabels(e, ['F', 'G']);
     expect(e.soleLabel).toBeUndefined();
-    e.labels = ['F'];
+    g.setEdgeLabels(e, ['F']);
     expect(e.soleLabel).toBe('F');
   });
 
@@ -133,7 +134,7 @@ describe('soleLabel (item 2085)', () => {
     const g = g1();
 
     for (const v of g.vertices) {
-      v.labels = [...v.labels, 'EXTRA'];
+      g.setVertexLabels(v, [...v.labels, 'EXTRA']);
     }
 
     for (const v of g.vertices) {

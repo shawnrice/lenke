@@ -77,6 +77,10 @@ const CSR_START_LABEL_MIN_COVERAGE = 0.1;
  * The per-slot start predicate for a leading one-name `hasLabel`, or `undefined` when the label is
  * too selective for this arm to win.
  *
+ * BLOCKER GONE (item 3714, owner ruling Q8): the public `labels` setter was removed, so
+ * `verticesByLabel` is always maintained. The reasoning below is history; re-price before relying
+ * on it.
+ *
  * THE COVERAGE READ IS `verticesByLabel.get(name)?.size`, which is **the same read
  * `dropVacuousLabels` already performs** (it compares that size against the vertex count). So this
  * adds no new dependency on that index — which matters, because the public `v.labels = [...]` setter

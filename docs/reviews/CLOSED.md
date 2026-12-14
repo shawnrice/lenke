@@ -63995,7 +63995,7 @@ of magnitude below the shapes taken here, so it is recorded rather than taken.
 serialization 144/0, `bun run fuzz` 20/0. Mutants one at a time in the foreground, output
 redirected, restoring before each; tree verified identical to the intended code afterwards.
 
-### Item 1553 — **A WRONG ANSWER REACHABLE THROUGH PUBLIC API, pre-existing, and my own items 1549/1550/1552 widened the surface exposed to it.** Every label elision trusts `verticesByLabel`; the public `v.labels = […]` setter does not maintain it. Measured in both directions. **And I had already refused this exact trust at item 1535 — then relied on it three items later without re-raising it**
+### Item 1553 — **A WRONG ANSWER REACHABLE THROUGH PUBLIC API, pre-existing, and my own items 1549/1550/1552 widened the surface exposed to it.** Every label elision trusts `verticesByLabel`; the public `v.labels = […]` setter does not maintain it. Measured in both directions. **~~OPEN~~ CLOSED at item 3714: the setter is removed (owner ruling Q8).** **And I had already refused this exact trust at item 1535 — then relied on it three items later without re-raising it**
 
 This tick set out to take item 1552's empty-label idea to the Gremlin side. The Gremlin side turned
 out to need nothing, and the screen found something more important instead.
@@ -91021,7 +91021,7 @@ made at the depth being optimized.
 GATES. bun run check 0; bun run test --skip-nx-cache across 21 projects; all seven fuzzers. No
 engine code changed — three comments and four new instruments.
 
-## Item 1917 — a profile-first tick that ran into a **DEMONSTRATED WRONG ANSWER and a TRANSACTION VIOLATION**, both behind one public setter. Item 735's open ablation also split: the var-length walk's per-end label match is **~11%** of the row, and the two "both removed" rungs of the ladder are not a valid ablation
+## Item 1917 — a profile-first tick that ran into a **DEMONSTRATED WRONG ANSWER and a TRANSACTION VIOLATION**, both behind one public setter (**both CLOSED at item 3714: the setter is removed**). Item 735's open ablation also split: the var-length walk's per-end label match is **~11%** of the row, and the two "both removed" rungs of the ladder are not a valid ablation
 
 Item 1916 left the GQL side's open top as the **548.74 ms var-length floor**, with item 735's
 question unanswered: ~80% of depth-5 enumeration is downstream of the walk's yield, and which of
@@ -134162,6 +134162,80 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3714: SHIPPED (owner rulings 2026-12-12 Q8 + 2026-12-13 Q17; TS core, BREAKING API) — the vertex and edge `labels` SETTERS are removed; `labels` returns an interned `ReadOnlySet`; `Graph.setVertexLabels` / `setEdgeLabels` replace labels wholesale. Closes item 1553/1917's wrong answer and transaction violation, and retained heap with labels read drops 41%
+
+**BEFORE.** `v.labels = [...]` (and the edge twin) wrote the label box and nothing else: no
+`verticesByLabel` update, no event, no constraint check, no undo entry (item 1917). Every label
+elision trusts that index, so `MATCH (a:T)-[:E]->(b:T)-[:E]->(c:T)` over a 6-chain answered 4 rows
+where the truth was 1 after one setter call (item 1553), and a label set inside a transaction that
+then aborted survived. `v.labels.add(x)` mutated the graph's own `Set` with the same gaps. Each
+element's first `.labels` read also built it a private `Set` (256 B), and a detached `Vertex`
+threw a raw `TypeError` where a detached `Edge` read empty.
+
+**THE CHANGE (`packages/core`).**
+
+- `ReadOnlySet` (exported; `label-sole.ts`): a real `Set` subclass. `has`/`size`/iteration/
+  `instanceof Set` behave as a `Set`; `add`/`delete`/`clear` throw `E_INVALID_GRAPH_OP`, naming the
+  Graph methods to use.
+- **Interned centrally** (`internLabelSet`): one `ReadOnlySet` per distinct label SEQUENCE, keyed in
+  insertion order so iteration order is unchanged. The table is module-level and capped at 65,536
+  entries; a label containing the key separator is not interned. `LabelBox.set` holds the interned set
+  (a pointer, never a per-element `Set`); the one-label lazy path (items 2854/2859) resolves to the
+  interned one-label set.
+- **No temporary `Set` on a write.** Construction interns the label ARRAY directly, deduping as it
+  keys. Add/remove walk a per-set TRANSITION memo (`internWithLabel` / `internWithoutLabel`, one
+  `WeakMap`): from one set a label leads only one way, since an add needs it absent and a remove
+  needs it present.
+- `setVertexLabels(v, labels)` / `setEdgeLabels(e, labels)`: the add/remove methods composed (add
+  the new labels first, then remove the dropped ones) inside ONE `transaction`, so a constraint that
+  rejects any part leaves the labels unchanged. An edge must keep at least one label.
+- The setters are gone (construction uses a private `#initLabels`); a detached vertex reads the empty
+  `ReadOnlySet`, as an edge does.
+
+**PERF** (200,000 vertices; median of 7 after 2 warm-ups; three alternated rounds, ms):
+
+| row                                       | OLD               | NEW                 |
+| ----------------------------------------- | ----------------- | ------------------- |
+| ingest, one label                         | 145.0 147.9 150.0 | 129.2 140.7 130.4   |
+| ingest, two labels                        | 158.6 157.3 156.9 | 165.7 179.9 171.9   |
+| first `.labels` read pass, one label      | 39.1 45.8 36.7    | 25.8 27.9 25.1      |
+| `.labels` read pass, two labels           | 16.4 16.3 16.3    | 21.1 20.5 19.7      |
+| `addLabelToVertex` over every vertex      | 117.8 112.7 118.4 | 105.4 100.0 102.6   |
+| retained heap, every vertex's labels read | 118.8 MiB         | **70.0 MiB (-41%)** |
+
+The two-label rows are the cost: ingest +5-15% (~60 ns a vertex for the intern lookup) and a read
+pass +20% (~20 ns a vertex). A profile put the read cost in the getter and the loop, not in the
+subclass (a microbench of `size`/`has`/iteration measured a `ReadOnlySet` equal to a plain `Set`).
+The first version cost a two-label ingest +22% and a relabel +70%, because it built a throwaway `Set`
+and a spread-and-`join` key per write; the array intern and the transition memo took most of that back.
+
+**TESTS.** `label-setter-bypass.test.ts` is rewritten: the three item-1917 `test.failing` rows (index,
+events, aborted transaction) now PASS through `setVertexLabels`. New rows cover: assigning throws,
+in-place mutation throws (vertex and edge), atomicity under a constraint, no-op labels emit nothing,
+an edge refusing an empty set, interning (shared identity, insertion order, repeats, the separator
+guard, add/remove transitions), and a detached element reading empty. About 40 test sites across core,
+gql and gremlin moved from the setter to `setVertexLabels`. Two gql rows that pinned item 1608's
+WRONG ANSWER (eliding shapes answering 6 against a truth of 5 after a setter write) now assert 5
+everywhere. Re-pinned in core: `label-box`, `lazy-edge-labels`, `sole-label`, `topology-version`,
+`label-noop-write`, and `edge-label-materialize`, whose "teeth" row is moot because no read can build
+a per-element set any more.
+
+**MUTANTS (12, under timeout + cgroup cap): all killed.** Two SURVIVED at first. Separate add/remove
+memos sharing one map was an EQUIVALENT mutant (the direction argument above), so the code now uses
+one memo. A repeated single label (`['P','P']`) losing the lazy path changed only memory shape, so
+that shape is now pinned.
+
+**UNBLOCKED, NOT TAKEN.** Several levers were refused or capped only because the setter left
+`verticesByLabel` stale; each source comment now says BLOCKER GONE. Re-price before taking any:
+item 1608's eliding count (5.6x, since taken uniformly at item 1609), the Gremlin label-bucket readers in
+`node-values.ts` (a ~2.2x ceiling at item 2157's note), the Gremlin far-side empty label (~10,000x)
+and the var-length per-end label match (~11%, item 1917). The native `labelsetter-*-1917.mjs` probes
+now throw at the assignment, by design (PROBES.md).
+
+GATES. core 574/0; gql 11924/0; gremlin 12320/0; native 3225/0; serialization 150; sync 179;
+cli 46; fp 140; tree 94; list 43; mcp 14; inspect 25; node 12; utils 26; errors 6; react 25; emitter 15;
+`bun run fmt`/`lint`/`typecheck`/`fmt:check` 0; `bun run fuzz` 57/0.
+
 ## Item 3713: FIXED (owner ruling 2026-12-12, Q10; TS + Rust GQL) — the static boolean-context check applies to EVERY WHERE in both engines, inline as well as clause-level; the divergence registry is EMPTY again
 
 **BEFORE.** TS checked clause WHEREs only. Native checked clause WHEREs plus whatever inline WHERE
@@ -176414,7 +176488,7 @@ Mutants:
 GATES. `bun run fmt:check` / `lint` / `check` 0; core `bun test` 514 / 0; gremlin 2948 / 0; gql 5852 / 0;
 `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.
 
-## Item 2850: ~~PRICED, BLOCKED ON AN OWNER DECISION~~ **DECIDED 2026-12-13 (owner, Q17): `labels` on edges AND vertices returns a `ReadOnlySet` (a `Set` subclass whose mutators throw), the edge setter goes with the vertex one, label sets are interned centrally. Not yet built. And ~~the 256 B/edge~~ is mostly ALREADY TAKEN by items 2854/2859 (lazy `sole`); what remains is the per-element `Set` a public `.labels` read builds. A read-only subclass measured within noise of a plain `Set` on reads.** — the TS graph costs 1,076 bytes per EDGE and 759 per node; interning single-label edge `Set`s would save 256 B/edge (24%), but sharing a label set changes what an in-place `edge.labels.add()` does, which is inside the OPEN `label-index-vs-setter` decision
+## Item 2850: ~~PRICED, BLOCKED ON AN OWNER DECISION~~ **DECIDED 2026-12-13 (owner, Q17): `labels` on edges AND vertices returns a `ReadOnlySet` (a `Set` subclass whose mutators throw), the edge setter goes with the vertex one, label sets are interned centrally. ~~Not yet built.~~ **BUILT at item 3714.** And ~~the 256 B/edge~~ is mostly ALREADY TAKEN by items 2854/2859 (lazy `sole`); what remains is the per-element `Set` a public `.labels` read builds. A read-only subclass measured within noise of a plain `Set` on reads.** — the TS graph costs 1,076 bytes per EDGE and 759 per node; interning single-label edge `Set`s would save 256 B/edge (24%), but sharing a label set changes what an in-place `edge.labels.add()` does, which is inside the OPEN `label-index-vs-setter` decision
 
 ### THE MEASUREMENT (`@lenke/core`, 100,000 vertices x 5 = 500,000 edges, edges WITH ids, after two `Bun.gc(true)`)
 

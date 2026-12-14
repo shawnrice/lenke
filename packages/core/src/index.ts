@@ -13,6 +13,7 @@ export {
 } from './core/index.js';
 export { escapeRecordKey, isRecord, LenkeRecord, unescapeRecordKey } from './core/index.js';
 export { mathSign } from './numeric.js';
+export { ReadOnlySet } from './core/label-sole.js';
 export { validateLabel, validatePropertyKey, validatePropertyValue } from './core/index.js';
 
 export type {

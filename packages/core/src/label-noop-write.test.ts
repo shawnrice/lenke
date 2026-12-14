@@ -110,15 +110,17 @@ describe('a no-op label write (item 3353)', () => {
     expect([...b.labels]).toEqual(['P']);
   });
 
-  test('a redundant add still re-syncs an index entry the labels setter bypassed (item 1917)', () => {
+  test('setVertexLabels keeps the index in step, so nothing is left for a redundant add to re-sync', () => {
+    // This row used to pin that a redundant add re-synced an index entry the `labels` setter had
+    // bypassed (item 1917). The setter is gone (item 3714); its replacement maintains the index.
     const g = seed();
     const b = g.getVertexById('b')!;
 
-    // The setter writes the label box but not the index.
-    b.labels = ['P', 'R'];
-    expect(g.verticesByLabel.get('R')?.has(b) ?? false).toBe(false);
+    g.setVertexLabels(b, ['P', 'R']);
+    expect(g.verticesByLabel.get('R')?.has(b)).toBe(true);
 
     g.addLabelToVertex('R', b);
     expect(g.verticesByLabel.get('R')?.has(b)).toBe(true);
+    expect([...b.labels]).toEqual(['P', 'R']);
   });
 });

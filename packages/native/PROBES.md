@@ -2556,7 +2556,13 @@ removals are present is not an ablation — something is switching routes.
 Row counts are printed for every rung, because `(b)` without `:T` is the same question ONLY on a
 fixture where every vertex carries `T`. All four returned 400,000.
 
-## `v.labels = [...]` IS A WRONG ANSWER AND A TRANSACTION VIOLATION (item 1917)
+## ~~`v.labels = [...]` IS A WRONG ANSWER AND A TRANSACTION VIOLATION (item 1917)~~ CLOSED by item 3714: the setter is removed
+
+Owner rulings Q8/Q17 removed the public `labels` setter and made `labels` a read-only, interned
+`ReadOnlySet`; relabelling goes through `Graph.addLabelTo*` / `removeLabelFrom*` / `setVertexLabels` /
+`setEdgeLabels`, which maintain the index, emit, check constraints and record undo. The three
+scripts below now THROW at the assignment, by design; they are kept as the record of the finding.
+The three `test.failing` rows were flipped to `test` against `setVertexLabels`.
 
 Three instruments, kept because the finding is behavioural rather than numeric:
 

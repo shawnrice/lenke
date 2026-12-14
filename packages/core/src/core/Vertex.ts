@@ -4,7 +4,7 @@ import { rando, sortedByKey } from '@lenke/utils';
 
 import type { Edge } from './Edge.js';
 import type { Graph, LabelBox, PropBox } from './Graph.js';
-import { labelSetOf, NO_LABELS, soleLabelOf, soleLabelSet } from './label-sole.js';
+import { labelSetOf, NO_LABELS, type ReadOnlySet, soleLabelSet } from './label-sole.js';
 
 /**
  * Bags wider than this memoize their key list on the {@link PropBox} (audit item 336). Below
@@ -44,8 +44,8 @@ export class Vertex {
   #box: PropBox | undefined;
 
   // This element's label box, cached after the first read, for the same reason as `#box`. Kept
-  // EMPTY whenever `#graph` is not the graph this box came from, which is what preserves the
-  // throw on a detached vertex — see `get labels`.
+  // EMPTY whenever `#graph` is not the graph this box came from, which is what makes a detached
+  // vertex read as having no labels — see `get labels`.
   #lbox: LabelBox | undefined;
 
   // This vertex's out- and in-adjacency boxes, cached after the first read for the same reason as
@@ -83,7 +83,7 @@ export class Vertex {
     // The `properties`/`labels` setters already defensively copy into the
     // graph's element maps, so spreading here too would clone a second time.
     this.properties = properties;
-    this.labels = labels;
+    this.#initLabels(labels);
   }
 
   get graph(): Graph {
@@ -121,9 +121,9 @@ export class Vertex {
   // iterates, neither of which the rewrite touched.
   /**
    * Read-only labels without building a lazy single-label vertex's own `Set` (item 2859, the twin of `Edge.labelSet`):
-   * the live `Set` when one exists, else the shared interned one-label set. Never mutate it; use `labels` to write.
+   * the live `Set` when one exists, else the shared interned one-label set. Read-only (item 3714); relabel through the Graph methods.
    */
-  get labelSet(): ReadonlySet<string> {
+  get labelSet(): ReadOnlySet<string> {
     this.#lbox ??= this.#graph?.elementLabels.get(this.id);
     const box = this.#lbox;
 
@@ -134,50 +134,36 @@ export class Vertex {
     return box.set ?? (box.sole === undefined ? NO_LABELS : soleLabelSet(box.sole));
   }
 
-  get labels(): Set<string> {
+  /**
+   * The vertex's labels: an interned {@link ReadOnlySet} shared by every element with the same labels
+   * (owner rulings Q8/Q17, item 3714). Reads behave as a plain `Set`; `add`/`delete`/`clear` throw.
+   * A DETACHED vertex reads as empty, as a detached edge always has (it used to throw a raw
+   * `TypeError` here).
+   */
+  get labels(): ReadOnlySet<string> {
     // The label box, cached on first read exactly as `#box` is for properties, which is what
     // takes the string-keyed `Map.get` off this path (audit item 162).
-    //
-    // A DETACHED vertex has no cache — `evict` and `set graph` both clear it — so it still
-    // dereferences a null graph here and throws the raw `TypeError` it always threw. `Edge`'s
-    // twin returns an empty set instead; the two have never agreed, and this keeps both.
-    this.#lbox ??= this.#graph!.elementLabels.get(this.id);
+    this.#lbox ??= this.#graph?.elementLabels.get(this.id);
 
-    return this.#lbox === undefined ? new Set() : labelSetOf(this.#lbox);
+    return this.#lbox === undefined ? NO_LABELS : labelSetOf(this.#lbox);
   }
 
-  set labels(labels: string[] | Set<string>) {
-    const next = new Set(labels);
-
-    // Already holding the box? Then there is nothing to look up — and the box is always the
-    // CURRENT graph's, because `set graph` and `evict` are the only ways to leave one and both
-    // clear it. This is what keeps a re-write off the map entirely (a 200,000-element re-write
-    // measured 32.0ms through the funnel against 29.9ms for the old single `Map.set`).
-    if (this.#lbox) {
-      this.#lbox.set = next;
-      /*
-       * **`sole` IS MAINTAINED HERE TOO, AND THIS SITE IS WHY IT NEARLY WENT STALE.**
-       * `commitElementLabels`'s own doc calls itself "the single funnel for every label write" — and
-       * that is true of the MAP ENTRY, not of the box's FIELDS: this branch writes the box directly
-       * whenever the element already holds it, which is the common case. A derived field maintained
-       * only in the funnel would be correct until the first re-write of an element that had already
-       * read its labels. That is the `verticesByLabel` failure exactly, one layer down.
-       */
-      this.#lbox.sole = soleLabelOf(next);
-
-      return;
-    }
-
-    // Otherwise through the graph's funnel, which mutates the box rather than replacing the map
-    // entry, so another instance for this id that has already cached the box sees the write.
-    // A NEW single-label vertex stores only `sole` (item 2859, as edges since 2854); its own `Set` is built on first read.
-    const sole = next.size === 1 ? soleLabelOf(next) : undefined;
+  /**
+   * The construction-time label write: the graph's funnel, through which a NEW single-label element
+   * stores only `sole` (items 2854/2859). There is no public `labels` setter any more (owner rulings
+   * Q8/Q17, item 3714): it bypassed the label index, events, constraints and the undo log. Relabel
+   * through `Graph.addLabelTo*` / `removeLabelFrom*` / `set*Labels`.
+   */
+  #initLabels(labels: Iterable<string>): void {
+    const list = Array.isArray(labels) ? (labels as string[]) : [...labels];
+    // One label, possibly repeated: the lazy single-label path, with no set at all.
+    const sole = list.length > 0 && list.every((l) => l === list[0]) ? list[0] : undefined;
 
     if (sole !== undefined && this.#graph!.commitSoleLabel(this.id, sole)) {
       return;
     }
 
-    this.#graph!.commitElementLabels(this.id, next);
+    this.#graph!.commitElementLabels(this.id, list);
   }
   /**
    * This element's ONE label when it has exactly one, `undefined` for zero or many (item 2085).
@@ -596,8 +582,8 @@ export class Vertex {
 
   evict(): void {
     this.#graph = null;
-    // Dropping the label box is what keeps `get labels` throwing on an evicted vertex: with no
-    // cache it dereferences the now-null graph, exactly as it did before the box existed.
+    // Dropping the label box is what makes an evicted vertex read as having no labels: with no
+    // cache and no graph, `get labels` returns the empty set (item 3714; it used to throw).
     this.#lbox = undefined;
     // The adjacency boxes go for the plainer reason: they point into the graph this vertex is
     // leaving, and a re-added vertex must read the live maps rather than the ones it remembered.

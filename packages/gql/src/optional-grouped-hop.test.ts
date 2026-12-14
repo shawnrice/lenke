@@ -373,8 +373,8 @@ describe('optionalGroupedHopCount with count(b) (item 2785)', () => {
   test('a FAR label, the far-keyed walk, and either item order agree with the general path', () => {
     const g = graphOf([3, 0, 2, 1, 0, 4, 0, 2], 3);
     // Some targets lose the label, so a source whose only edges reach them counts 0.
-    g.getVertexById('v2')!.labels.delete('P');
-    g.getVertexById('v5')!.labels.delete('P');
+    g.removeLabelFromVertex('P', g.getVertexById('v2')!);
+    g.removeLabelFromVertex('P', g.getVertexById('v5')!);
 
     for (const q of [
       'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b:P) RETURN a.k AS g, count(b) AS c',

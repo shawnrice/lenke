@@ -16,8 +16,8 @@ for (let i = 0; i < 40; i += 1) {
   g.addVertex({ id: `v${i}`, labels: [...LABELS[i % LABELS.length]], properties: {} });
 }
 
-g.getVertexById('v0')!.labels = ['Z'];
-g.getVertexById('v3')!.labels = ['Q', 'R'];
+g.setVertexLabels(g.getVertexById('v0')!, ['Z']);
+g.setVertexLabels(g.getVertexById('v3')!, ['Q', 'R']);
 
 for (let e = 0; e < 30; e += 1) {
   g.addEdge({

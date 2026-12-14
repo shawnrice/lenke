@@ -1,9 +1,8 @@
 /**
- * Item 2854: a NEW single-label edge stores only `sole` — no label `Set` (256 B of a 939 B edge) — and builds its OWN set
- * on first `edge.labels` read. Pinned here: the lazy state after insert (the memory property, and that the insert path
- * no longer materializes it), that the materialized set is the edge's own (stable identity; an in-place mutation stays
- * on that edge, exactly as before — the open `label-index-vs-setter` behaviour is unchanged, not fixed), that the label
- * indexes are built from `sole`, and that every label write path still works on a lazy edge.
+ * Item 2854: a NEW single-label edge stores only `sole` — no label `Set` (256 B of a 939 B edge). Since item 3714 (owner
+ * ruling Q17) a read resolves to the INTERNED one-label `ReadOnlySet` rather than building the edge's own, so a read
+ * costs a pointer. Pinned here: the lazy state after insert, that every edge with one label shares one set, that an
+ * in-place mutation THROWS, that the label indexes are built from `sole`, and that every label write path works.
  */
 import { describe, expect, test } from 'bun:test';
 
@@ -37,7 +36,7 @@ describe('single-label edges build their label Set lazily (item 2854)', () => {
     expect(g.multiTypeEdgeCount).toBe(1);
   });
 
-  test('the first read builds the edge OWN set, with a stable identity', () => {
+  test('the first read resolves the INTERNED set, shared by every edge with that label (item 3714)', () => {
     const { g, e1, e2 } = build();
     const first = e1.labels;
 
@@ -45,19 +44,19 @@ describe('single-label edges build their label Set lazily (item 2854)', () => {
     expect(e1.labels).toBe(first);
     expect(g.elementLabels.get('e1')?.set).toBe(first);
     expect(g.elementLabels.get('e2')?.set).toBeUndefined();
-    expect(e2.labels).not.toBe(first);
+    expect(e2.labels).toBe(first);
   });
 
-  test('an in-place mutation stays on that one edge, as it always has', () => {
+  test('an in-place mutation THROWS and changes nothing (item 3714)', () => {
     const { e1, e2 } = build();
 
-    e1.labels.add('X');
+    expect(() => e1.labels.add('X')).toThrow('read-only');
 
-    expect([...e1.labels].sort()).toStrictEqual(['T', 'X']);
+    expect([...e1.labels]).toStrictEqual(['T']);
     expect([...e2.labels]).toStrictEqual(['T']);
   });
 
-  test('label writes on a lazy edge: add, remove, the setter', () => {
+  test('label writes on a lazy edge: add, remove, setEdgeLabels', () => {
     const { g, e1, e2 } = build();
 
     g.addLabelToEdge('V', e1);
@@ -70,8 +69,9 @@ describe('single-label edges build their label Set lazily (item 2854)', () => {
 
     const fresh = g.addEdge({ id: 'f', from: e1.from, to: e1.to, labels: ['W'], properties: {} });
 
-    fresh.labels = ['Y'];
+    g.setEdgeLabels(fresh, ['Y']);
     expect([...fresh.labels]).toStrictEqual(['Y']);
+    expect([...(g.edgesByLabel.get('Y') ?? [])].map((e) => e.id)).toStrictEqual(['f']);
   });
 
   test('an id re-added after removal takes the eager path', () => {
@@ -96,15 +96,13 @@ describe('single-label edges build their label Set lazily (item 2854)', () => {
     expect([...multi.labelSet].sort()).toStrictEqual(['T', 'U']);
     expect(multi.labelSet).toBe(multi.labels);
 
-    e1.labels.add('X');
+    g.addLabelToEdge('X', e1);
     expect(e1.labelSet).toBe(e1.labels);
     expect([...e1.labelSet].sort()).toStrictEqual(['T', 'X']);
     expect([...e2.labelSet]).toStrictEqual(['T']);
-    // Since item 2859 a single-label vertex is lazy too: `labelSet` is the interned set until `labels` builds its own.
+    // A single-label vertex is lazy too (item 2859), and `labels` and `labelSet` are the same interned set (item 3714).
     expect([...a.labelSet]).toStrictEqual(['P']);
-    const own = a.labels;
-
-    expect(a.labelSet).toBe(own);
+    expect(a.labelSet).toBe(a.labels);
   });
 
   // Item 2859: single-label VERTICES are lazy as well.

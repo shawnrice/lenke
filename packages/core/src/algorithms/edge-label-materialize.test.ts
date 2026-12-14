@@ -51,12 +51,16 @@ describe('an edgeLabel filter does not materialize per-edge label sets (item 311
     ['betweenness', (g) => betweenness({ edgeLabel: 'E' }, g)],
   ];
 
-  test('the probe sees a materialized edge (the test has teeth)', () => {
+  test('since item 3714 even `labels` cannot materialize: every read is the interned set', () => {
+    // This row used to prove the probe had teeth by reading `labels`, which built one edge its own
+    // `Set`. Label sets are interned now (owner ruling Q17), so no read can build a per-edge set and
+    // the algorithm rows below hold by construction; this pins the construction.
     const g = build();
 
     expect(shared(g)).toBe(true);
     void [...g.edges][0].labels;
-    expect(shared(g)).toBe(false);
+    expect(shared(g)).toBe(true);
+    expect([...g.edges][0].labels).toBe([...g.edges][1].labelSet);
   });
 
   for (const [name, run] of runs) {
