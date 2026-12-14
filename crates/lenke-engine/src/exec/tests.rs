@@ -45598,9 +45598,12 @@ fn unique_check_on_touched_nodes_matches_the_label_scan() {
         st.create_unique_constraint("User", &["email"]).unwrap();
         st.create_unique_constraint("User", &["org", "email"])
             .unwrap();
-        if indexed {
-            st.create_index("email");
-            st.create_index("org");
+        // Both constraints CREATE their first key's index now (item 2767 lever 2). The scan arm removes them, or it
+        // would take the indexed path too and stop being an oracle.
+        assert!(st.has_hash_index("email") && st.has_hash_index("org"));
+        if !indexed {
+            st.drop_hash_index_unchecked("email");
+            st.drop_hash_index_unchecked("org");
         }
         st
     };
@@ -45695,6 +45698,12 @@ fn unique_check_on_touched_nodes_matches_the_label_scan() {
                 assert!(
                     Store::unique_indexed_checks() > before,
                     "{name}: indexed path taken"
+                );
+            } else {
+                assert_eq!(
+                    Store::unique_indexed_checks(),
+                    before,
+                    "{name}: the scan arm really scanned"
                 );
             }
             outcomes.push((result.is_ok(), emails(&st)));

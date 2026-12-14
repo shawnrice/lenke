@@ -975,6 +975,64 @@ fn unique_constraint_accepts_conforming_data() {
     assert!(st.check_unique_for_label("User").is_ok());
 }
 
+/// A unique constraint CREATES a visible hash index on its first key when none exists (owner ruling 2026-12-13, item
+/// 2767 lever 2), as the TS engine does: without it every write statement re-scanned the whole label. An existing
+/// index is reused, a refused declaration leaves no index behind, and the index cannot be dropped while it backs the
+/// constraint (mirroring TS).
+#[test]
+fn unique_constraint_creates_its_index() {
+    let mut st = Builder::default().build();
+    st.add_node(&["User"], &[("email", s("a@x")), ("org", s("o"))]);
+    assert!(!st.has_hash_index("email"));
+    st.create_unique_constraint("User", &["email"]).unwrap();
+    assert!(
+        st.has_hash_index("email"),
+        "the constraint created its index"
+    );
+    assert_eq!(
+        st.hash_index_keys(),
+        vec!["email".to_string()],
+        "visible, and only the first key's"
+    );
+    st.create_unique_constraint("User", &["email", "org"])
+        .unwrap();
+    assert_eq!(
+        st.hash_index_keys(),
+        vec!["email".to_string()],
+        "an existing index is reused"
+    );
+    assert!(
+        st.drop_vertex_index("email").is_err(),
+        "it backs the constraint"
+    );
+
+    let mut dup = Builder::default().build();
+    dup.add_node(&["User"], &[("email", s("d"))]);
+    dup.add_node(&["User"], &[("email", s("d"))]);
+    assert!(dup.create_unique_constraint("User", &["email"]).is_err());
+    assert!(
+        !dup.has_hash_index("email"),
+        "a refused declaration leaves no index"
+    );
+}
+
+/// The auto-created index is schema created in the transaction, so a rollback removes it with the constraint.
+#[test]
+fn rollback_removes_a_unique_constraints_auto_index() {
+    let mut st = Builder::default().build();
+    st.add_node(&["User"], &[("email", s("a@x"))]);
+    st.begin();
+    st.snapshot_schema_for_tx();
+    st.create_unique_constraint("User", &["email"]).unwrap();
+    assert!(st.has_hash_index("email"));
+    st.rollback();
+    assert!(st.unique_constraints().is_empty());
+    assert!(
+        !st.has_hash_index("email"),
+        "the auto index rolled back with its constraint"
+    );
+}
+
 /// Declaring a constraint the data already violates errors.
 #[test]
 fn unique_constraint_rejects_existing_duplicate() {

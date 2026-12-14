@@ -134161,6 +134161,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3704: SHIPPED (owner ruling 2026-12-13, Q18; Rust) — a native UNIQUE constraint CREATES a visible hash index on its key, as TS does: a one-row write under the constraint on a 20,000-node label 1.6 -> 0.1 ms (16x, level with no constraint); bulk writes to the key pay index upkeep, 2.6x. And a same-value write no longer re-indexes
+
+The owner's ruling: "(a) is the way to go. This is what other databases do."
+
+**THE CHANGE (`store.rs`).** `create_unique_constraint` creates a hash index on the constraint's FIRST key when none
+exists. That is the key `check_label_unique_touched` (item 2768) seeks, and that check falls back to a full-label scan
+without an index. The order is: data check first, then the index, so a refused declaration leaves nothing behind.
+`restore_schema` already rolls tx-created indexes back with the constraints. `drop_vertex_index` already refused to drop
+an index backing a unique constraint (mirroring TS). There is no Rust drop-constraint API, so "the index outlives the
+constraint" holds trivially. The index is visible: `hash_index_keys()` and `dumpSchema` now list it, as TS's
+`vertexIndexes()` always did (`dump-schema.test.ts` updated, both backends).
+
+**EDGES ARE NOT COVERED, AND CANNOT BE YET.** The Rust store has no edge property hash index (only the edge interval
+and edge type indexes), so an edge unique constraint has nothing to create. Its touched check (item 2771) already avoids
+per-edge allocation, but it passes over the whole type. TS auto-creates an edge index. This remains a gap between the
+engines, and building an edge hash index is its own item.
+
+**A SECOND CHANGE THE FIRST EXPOSED.** `apply_set_prop` re-indexed every indexed write, removing and re-adding the
+bucket entry, even when the stored value was bit-identical. Every user index already paid this; auto-indexing puts every
+unique constraint in the same position. A same-value bulk SET on the key read 0.64 ms unindexed and 5.3 indexed. Now the
+re-index is skipped when `same_stored(old, new)`, which is exact: bit-identical values have identical grouping bytes and
+resolve every dotted sub-path the same. Result: 5.3 -> 1.8 ms. Its over-broad mutant (skip whenever an old value
+exists) fails SEVEN existing index-maintenance tests.
+
+#### Measured: wasm, 20,000 `:P` nodes each holding a distinct `u`, UNIQUE on `(P, u)`, 14 reps drop 3, median, three rounds; every timed write CHANGES the value
+
+```text
+                                         pre (scan)              post (index)            ratio
+    one row, new value                   1.65 / 1.67 / 1.59      0.11 / 0.11 / 0.09      ~16x faster
+      control: same row, no constraint   0.088                   0.088
+    one row, colliding (rejected 14/14)  0.07 / 0.08 / 0.06      0.07 / 0.07 / 0.07      same
+    every row, new values                3.19 / 3.08 / 3.08      8.00 / 7.98 / 8.09      2.6x SLOWER
+    every row, same value                0.69 / 0.69 / 0.68      1.78 / 1.88 / 1.82      2.7x SLOWER (5.3 before the skip)
+    bulk INSERT, 20,000 (foldtime q22insuniq)   7.42 / 7.54 / 7.36   9.92 / 10.94 / 9.78     +32%
+```
+
+The one-row figure is higher than item 2767's +0.12 ms because here every node carries `u`, so the old scan built a
+key for all 20,000. **The bulk rows are index maintenance, the standard price of an index**, and the ruling accepted it.
+An OPEN lever remains there: `set_props` (item 2738) takes `set_prop` per row whenever the key is indexed, and a
+batched indexed path could recover part of the 2.6x. It is pre-existing for every user index and not taken here.
+
+**AN INSTRUMENT WENT DEGENERATE, NOTED.** `foldtime-2639.mjs`'s `q22oneu` / `q22oneuniq` (and `q22setuniq`) write the
+SAME value every rep. Since item 3695 a same-value write records no change, so after rep 1 no constraint is checked at
+all, and both read ~0.08 ms with or without the constraint. This item measured with a probe whose values change each
+rep. Its numbers are above. The probe was not kept in the repo.
+
+**TEETH.** `unique_constraint_creates_its_index` (created, visible, only the first key, reused, undroppable, and absent
+after a refused declaration) and `rollback_removes_a_unique_constraints_auto_index`. Item 2768's oracle test
+(`unique_check_on_touched_nodes_matches_the_label_scan`) would silently have lost its scan arm, since both arms now get
+the index. The scan arm now drops the indexes through a `#[cfg(test)]` helper and asserts the indexed check did NOT run.
+Mutant "never create the index": three tests fail.
+
+GATES. `cargo test --release` 1597 + 727 + 13 + 4 pass; `cargo clippy -D warnings` 0; `cargo fmt --check` 0; native
+`bun test` 3087 / 0 on a rebuilt `.so` and wasm; `bun run fuzz` 57 / 0; `lint` / `fmt:check` / `typecheck` 0.
+
 ## Item 3703: SHIPPED (owner ruling 2026-12-13, Q16; TS Gremlin) — `repeat()` walks DEPTH FIRST when its body cannot tell: live heap 39 MiB -> 2.7 at three hops, 77 -> 3.6 under `simplePath`, and 6-27% faster where the walk branches; item 2476's question closed
 
 The owner's ruling: "Test it. If it uses less memory and is either faster or about the same then go depth first." It
@@ -179580,7 +179635,7 @@ compile — a `Value` has no `==` — and was rewritten and run on its own).
 GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1564 + 4 + 13 + 727 + 0,
 `bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
 
-## Item 2767: PRICED, ~~OPEN~~ **LEVER 1 TAKEN at item 2768 (indexed keys); ~~lever 2 an owner decision~~ lever 2 DECIDED 2026-12-13 (owner): a native UNIQUE constraint auto-creates a visible hash index on the key, as TS does; not yet built** — a native UNIQUE constraint re-validates its WHOLE LABEL on every write statement: one `SET` of one node under a unique constraint on a 20,000-node label costs ~0.1-0.15 ms more than without it, O(label size) per write. The TS engine's unique constraint is index-backed
+## Item 2767: PRICED, ~~OPEN~~ **LEVER 1 TAKEN at item 2768 (indexed keys); ~~lever 2 an owner decision~~ lever 2 DECIDED 2026-12-13 (owner) and SHIPPED at item 3704 (one-row write 1.6 -> 0.1 ms; bulk writes on the key 2.6x dearer, index upkeep)** — a native UNIQUE constraint re-validates its WHOLE LABEL on every write statement: one `SET` of one node under a unique constraint on a 20,000-node label costs ~0.1-0.15 ms more than without it, O(label size) per write. The TS engine's unique constraint is index-backed
 
 ### ROUND 22 OPENED: writes under declared constraints (new rows in `foldtime-2639.mjs`, with a `CONSTRAINTS` hook)
 

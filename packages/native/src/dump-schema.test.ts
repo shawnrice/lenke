@@ -119,7 +119,12 @@ for (const { name, make, ok } of backends) {
       // so `kind` has to survive the dump: mapping both to `createVertexIndex`
       // downgrades every range index to a hash one on replay — right answers, and a
       // seek quietly turned back into a scan.
-      expect(by('createVertexIndex')).toEqual([{ op: 'createVertexIndex', key: 'handle' }]);
+      // `email` is the UNIQUE constraint's index: declaring one creates a visible hash index on its key (owner ruling
+      // 2026-12-13, item 2767 lever 2), as the TS engine's `createUniqueConstraint` always has, so it dumps.
+      expect(by('createVertexIndex')).toEqual([
+        { op: 'createVertexIndex', key: 'email' },
+        { op: 'createVertexIndex', key: 'handle' },
+      ]);
       expect(by('createVertexRangeIndex')).toEqual([
         { op: 'createVertexRangeIndex', key: 'handle' },
         { op: 'createVertexRangeIndex', key: 'score' },

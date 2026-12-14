@@ -3249,6 +3249,18 @@ impl Store {
     pub fn create_unique_constraint(&mut self, label: &str, keys: &[&str]) -> Result<(), String> {
         let keys: Vec<String> = keys.iter().map(|s| (*s).to_string()).collect();
         self.check_label_unique(label, &keys)?;
+        // A UNIQUE CONSTRAINT IS INDEX-BACKED (owner ruling 2026-12-13, item 2767 lever 2), as the TS engine's
+        // `createUniqueConstraint` is and as other databases do: without an index on the key, every write statement
+        // to the label re-validated the WHOLE label (`check_label_unique_touched` falls back to the scan), ~6 ns per
+        // member per statement. The index is an ordinary, VISIBLE hash index on the first key — the one the touched
+        // check seeks — created only if absent, after the data check passes (a refused declaration leaves nothing
+        // behind), rolled back with the constraint by `restore_schema`, and kept when the constraint is dropped,
+        // exactly as TS keeps it.
+        if let Some(k0) = keys.first() {
+            if !self.has_hash_index(k0) {
+                self.create_index(k0);
+            }
+        }
         self.unique.push((label.to_string(), keys));
         Ok(())
     }
@@ -3382,6 +3394,15 @@ impl Store {
             }
         }
         Some(Ok(()))
+    }
+
+    /// TEST ONLY: drop a hash index even though it backs a unique constraint, so a test can hold the full-label scan
+    /// as an oracle against the index-backed check (a unique constraint now creates its index, item 2767 lever 2).
+    #[cfg(test)]
+    pub(crate) fn drop_hash_index_unchecked(&mut self, key: &str) {
+        let path: Vec<String> = key.split('.').map(String::from).collect();
+        self.indexes.retain(|i| i.path != path);
+        self.refresh_index_key_sets();
     }
 
     #[must_use]
@@ -4923,6 +4944,11 @@ impl Store {
         col.set(node as usize, value);
 
         match (new_for_index, &old) {
+            // THE SAME STORED VALUE IS ALREADY INDEXED EXACTLY THIS WAY: a bit-identical value has the same grouping
+            // bytes (and resolves every dotted sub-path the same), so removing and re-adding the entry is pure cost —
+            // a `Vec` retain over the bucket plus a push, per row. Skipped (item 3704). It matters more since a unique
+            // constraint creates its index: a same-value bulk SET on the key read 0.64 ms unindexed and 5.3 indexed.
+            (Some(nv), Some(old)) if Self::same_stored(old, &nv) => {}
             (Some(nv), _) => {
                 self.reindex_node(key, node, old.as_ref(), Some(&nv));
                 if self.is_range_indexed(key) {
