@@ -840,16 +840,15 @@ describe('lifting an INLINE start property into the WHERE (item 778)', () => {
     return g;
   };
 
-  test('an inline NULL is IS NULL and must NOT become `= null`', () => {
+  test('an inline NULL is `= null` and matches nothing', () => {
     const g = nulled();
 
-    // `{k: null}` matches the node carrying a STORED null (null is a present value in this
-    // engine), where `a.k = null` is UNKNOWN and matches nothing. Lifting the first into the
-    // second would silently drop the row — the one refusal in this rewrite that changes an
-    // answer rather than a plan (item 260).
-    expect(query(g, 'MATCH (a:P {k: null})-[:E]->(x) RETURN a.tag AS v')).toEqual([
-      { v: 'has-null' },
-    ]);
+    // `{k: null}` used to be IS NULL and matched the STORED null; since owner ruling Q7, item 3711 it is `a.k = null`,
+    // UNKNOWN, and matches nothing, so the inline and clause spellings agree. IS NULL keeps the row.
+    expect(query(g, 'MATCH (a:P {k: null})-[:E]->(x) RETURN a.tag AS v')).toEqual([]);
+    expect(query(g, 'MATCH (a:P)-[:E]->(x) WHERE a.k IS NULL RETURN a.tag AS v')).toContainEqual({
+      v: 'has-null',
+    });
     expect(query(g, 'MATCH (a:P)-[:E]->(x) WHERE a.k = null RETURN a.tag AS v')).toEqual([]);
   });
 
@@ -857,10 +856,8 @@ describe('lifting an INLINE start property into the WHERE (item 778)', () => {
     const g = nulled();
 
     // Indistinguishable from the literal case at compile time, so `{k: $p}` keeps the inline
-    // form and keeps IS NULL semantics when the param is null.
-    expect(query(g, 'MATCH (a:P {k: $p})-[:E]->(x) RETURN a.tag AS v', { p: null })).toEqual([
-      { v: 'has-null' },
-    ]);
+    // form; a null param matches nothing there too (Q7).
+    expect(query(g, 'MATCH (a:P {k: $p})-[:E]->(x) RETURN a.tag AS v', { p: null })).toEqual([]);
     expect(query(g, 'MATCH (a:P {k: $p})-[:E]->(x) RETURN a.tag AS v', { p: 5 })).toEqual([
       { v: 'has-five' },
     ]);
@@ -902,14 +899,10 @@ describe('an inline node or rel WHERE on a hop lifts to eqProps (item 780)', () 
   const tags = (q: string, params?: Record<string, unknown>): unknown[] => query(g, q, params);
 
   test('an inline far `WHERE k = null` is UNKNOWN, not IS NULL', () => {
-    // The two WHERE spellings agree with each other and BOTH differ from the inline property,
-    // which is the whole distinction the guard carries.
+    // All three spellings agree since owner ruling Q7, item 3711; the inline property used to be IS NULL.
     expect(tags('MATCH (s:S)-[:E]->(b WHERE b.k = null) RETURN b.tag AS t')).toEqual([]);
     expect(tags('MATCH (s:S)-[:E]->(b) WHERE b.k = null RETURN b.tag AS t')).toEqual([]);
-    expect(tags('MATCH (s:S)-[:E]->(b {k: null}) RETURN b.tag AS t')).toEqual([
-      { t: 'null' },
-      { t: 'absent' },
-    ]);
+    expect(tags('MATCH (s:S)-[:E]->(b {k: null}) RETURN b.tag AS t')).toEqual([]);
   });
 
   test('an inline far `WHERE k = $p` with a NULL param matches nothing', () => {

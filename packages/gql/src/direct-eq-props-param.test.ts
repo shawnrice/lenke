@@ -174,11 +174,12 @@ describe('a lifted entry carries EXPRESSION equality, not inline-property equali
     expect(countOf('MATCH (n:P WHERE n.k = $p) RETURN count(*) AS c', { p: null })).toBe(0);
   });
 
-  test('CONTROL: the inline PROPERTY spelling keeps the inline reading', () => {
-    // Unchanged, and it must stay different — `props` is a separate loop with no guard. If this
-    // ever starts answering 0 the two readings have been conflated in the wrong direction.
-    expect(countOf('MATCH (n:P {k: $p}) RETURN count(*) AS c', { p: null })).toBe(2);
-    expect(countOf('MATCH (n:P {k: null}) RETURN count(*) AS c')).toBe(2);
+  test('the inline PROPERTY spelling now has the same reading', () => {
+    // It used to be IS NULL and answered 2; since owner ruling Q7, item 3711 a null inline value matches nothing, so
+    // the two carriers agree for every value. `IS NULL` keeps the old 2.
+    expect(countOf('MATCH (n:P {k: $p}) RETURN count(*) AS c', { p: null })).toBe(0);
+    expect(countOf('MATCH (n:P {k: null}) RETURN count(*) AS c')).toBe(0);
+    expect(countOf('MATCH (n:P) WHERE n.k IS NULL RETURN count(*) AS c')).toBe(2);
   });
 
   test('CONTROL: a NON-null param still matches, so the guard did not reject everything', () => {

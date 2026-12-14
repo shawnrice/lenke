@@ -449,22 +449,15 @@ fn is_reserved_word(word: &str) -> bool {
 fn node_prop_filters(plan: Plan, slot: usize, props: Vec<(String, Value)>) -> Plan {
     let conj = props
         .into_iter()
-        .map(|(k, val)| {
-            // An inline `{k: null}` constraint is an IS NULL test — it matches a node
-            // whose `k` is null/absent — NOT the three-valued `k = null` (which is UNKNOWN
-            // and matches nothing). Matches the TS engine's structural constraint semantics.
-            if val.is_null() {
-                Expr::IsNull {
-                    expr: Box::new(Expr::Prop { slot, key: k }),
-                    negated: false,
-                }
-            } else {
-                Expr::Compare {
-                    op: CompareOp::Eq,
-                    left: Box::new(Expr::Prop { slot, key: k }),
-                    right: Box::new(Expr::Lit(val)),
-                }
-            }
+        // `{k: null}` is `k = null` like every other value: UNKNOWN, so it matches nothing (owner
+        // ruling Q7, item 3711). It used to lower to `IS NULL` and matched a stored null AND an
+        // absent key, the one place a pattern erased the stored-null/absent distinction. Edge
+        // inline properties always lowered this way. `property_exists(n, k) AND n.k IS NULL`
+        // isolates a stored null; `n.k IS NULL` keeps the old reading.
+        .map(|(k, val)| Expr::Compare {
+            op: CompareOp::Eq,
+            left: Box::new(Expr::Prop { slot, key: k }),
+            right: Box::new(Expr::Lit(val)),
         })
         .reduce(|a, b| Expr::And(Box::new(a), Box::new(b)));
 

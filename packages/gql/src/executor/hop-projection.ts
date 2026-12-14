@@ -3362,6 +3362,9 @@ const inEarlier = (buckets: readonly ReadonlySet<Edge>[], i: number, e: Edge): b
  *     inlineProp  (b {k: 5})      104.28      rows=2223     <- 24x, and 18.6x the UNFILTERED walk
  * ```
  *
+ * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+ * carriers, so the reading below is history. Declining a null stays sound.
+ *
  * **WHY A PLAIN ANCHOR IS SAFE WHERE THE GENERAL CASE IS NOT.** The detector's AST key reads
  * `clauseWhere`, so with an inline constraint it tests only PART of the predicate — that is the real
  * hazard. But `props` is the one family with no expression to miss: an inline anchor is equality against
@@ -3387,6 +3390,9 @@ export const inlineFarIsPlainAnchor = (closedFar: CPredicate | undefined): boole
    *     inlineProp   closedFar=[props:1]            farPred=[props:1]
    *     clause       closedFar=[undef]              farPred=[props:0,eqProps:1]   <- ADMITTED
    * ```
+   *
+   * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+   * carriers, so the reading below is history. Declining a null stays sound.
    *
    * The clause spelling's `farPred` is IDENTICAL to the inline `WHERE`'s. So admitting `eqProps` does
    * not give the walk anything it was not already running — it removes a discrimination between two

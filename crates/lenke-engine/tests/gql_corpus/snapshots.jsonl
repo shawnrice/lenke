@@ -1046,7 +1046,7 @@
 {"key":"tests_f.jsonl::inline_constraint_12","out":{"rows":[[{"n":"0"}]]}}
 {"key":"tests_f.jsonl::inline_constraint_13","out":{"rows":[[{"n":"0"}]]}}
 {"key":"tests_f.jsonl::inline_constraint_14","out":{"rows":[[{"n":"i1"}]]}}
-{"key":"tests_f.jsonl::inline_constraint_15","out":{"rows":[[{"n":"i1"}]]}}
+{"key":"tests_f.jsonl::inline_constraint_15","out":{"rows":[[{"n":"0"}]]}}
 {"key":"tests_f.jsonl::inline_constraint_16","out":{"rows":[[{"s":"y"},{"s":"x"}]]}}
 {"key":"tests_f.jsonl::inline_constraint_2","out":{"rows":[[{"n":"i1"}]]}}
 {"key":"tests_f.jsonl::inline_constraint_3","out":{"rows":[[{"n":"i2"}]]}}

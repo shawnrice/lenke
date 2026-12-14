@@ -66,8 +66,8 @@ describe('the projected spellings of one question agree', () => {
     expect(xs('MATCH (a:P)-[:E {w: 2}]->(b) RETURN b.k AS x')).toEqual([2, 3]);
   });
 
-  test('an anonymous rel with IS-NULL semantics', () => {
-    expect(xs('MATCH (a:P)-[:E {w: null}]->(b) RETURN a.k AS x')).toEqual([0, 3]);
+  test('an anonymous rel with a null value matches nothing (owner ruling Q7, item 3711)', () => {
+    expect(xs('MATCH (a:P)-[:E {w: null}]->(b) RETURN a.k AS x')).toEqual([]);
   });
 
   test('an anonymous rel beside a far-node constraint', () => {
@@ -79,10 +79,11 @@ describe('the projected spellings of one question agree', () => {
   });
 });
 
-describe('IS-NULL semantics survive the projection route too', () => {
-  test('inline {w: null} projects the stored null AND the absent key', () => {
+describe('a null inline value on the projection route', () => {
+  test('inline {w: null} projects nothing (owner ruling Q7, item 3711); IS NULL projects both', () => {
     // e3 (stored null) starts at a3; e4 (absent key) starts at a0.
-    expect(xs('MATCH (a:P)-[r:E {w: null}]->(b) RETURN a.k AS x')).toEqual([0, 3]);
+    expect(xs('MATCH (a:P)-[r:E {w: null}]->(b) RETURN a.k AS x')).toEqual([]);
+    expect(xs('MATCH (a:P)-[r:E]->(b) WHERE r.w IS NULL RETURN a.k AS x')).toEqual([0, 3]);
   });
 
   test('a clause r.w = null projects nothing', () => {

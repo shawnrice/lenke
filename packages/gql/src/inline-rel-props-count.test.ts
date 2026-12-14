@@ -59,19 +59,20 @@ describe('an inline rel predicate costs the same as its clause twin', () => {
   });
 });
 
-describe('IS-NULL semantics survive the new route', () => {
-  // THE test. `{w: null}` matches the STORED null (e3) and the ABSENT key (e4); `r.w = null`
-  // matches neither. A synthesized `compare` would collapse the first into the second.
-  test('inline {w: null} matches a stored null AND an absent key', () => {
-    expect(count('MATCH (a:P)-[r:E {w: null}]->(b) RETURN count(*) AS c')).toBe(2);
+describe('a null inline value on the new route', () => {
+  // `{w: null}` used to be IS NULL and matched the STORED null (e3) and the ABSENT key (e4);
+  // since owner ruling Q7, item 3711 it is `r.w = null` and matches neither. IS NULL keeps both.
+  test('inline {w: null} matches nothing; IS NULL matches the stored null and the absent key', () => {
+    expect(count('MATCH (a:P)-[r:E {w: null}]->(b) RETURN count(*) AS c')).toBe(0);
+    expect(count('MATCH (a:P)-[r:E]->(b) WHERE r.w IS NULL RETURN count(*) AS c')).toBe(2);
   });
 
-  test('a clause r.w = null matches nothing, and that is NOT the same question', () => {
+  test('a clause r.w = null matches nothing, the same question', () => {
     expect(count('MATCH (a:P)-[r:E]->(b) WHERE r.w = null RETURN count(*) AS c')).toBe(0);
   });
 
-  test('a $param carrying null takes the IS-NULL branch too', () => {
-    expect(count('MATCH (a:P)-[r:E {w: $w}]->(b) RETURN count(*) AS c', { w: null })).toBe(2);
+  test('a $param carrying null matches nothing too', () => {
+    expect(count('MATCH (a:P)-[r:E {w: $w}]->(b) RETURN count(*) AS c', { w: null })).toBe(0);
   });
 });
 

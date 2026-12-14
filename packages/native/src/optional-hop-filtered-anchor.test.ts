@@ -104,39 +104,31 @@ suite('a FILTERED anchor on the optional-hop count (item 559)', () => {
   test('an inline property the rung cannot gate per anchor is REFUSED', () => {
     // `{t: n.t}` reads the anchor's own variable in the VALUE position, which `inlineOf` refuses
     // because it cannot be evaluated before the anchor is bound. The rung declines, so this is the
-    // general path's answer — and it is NOT compared against native, because the two engines
-    // DIVERGE on this shape for a reason that has nothing to do with this rung (see below).
+    // general path's answer.
     //
-    // TS counts all four anchors — a(2) + b(1 floor) + c(1) + z(1 floor) = 5 — because it applies
-    // the inline `IS NULL` rule (item 260) to a value that EVALUATES to null, and `z` has no `t`.
-    // Native applies that rule only to a LITERAL null, so it excludes `z` and answers 4.
-    //
-    // A rung that took this shape and dropped the gate would also answer 5, which is exactly why
-    // the mutant needed this case AND why the case cannot use `agree`.
-    expect(JSON.stringify(tsQuery(tsGraph, opt('MATCH (n:P {t: n.t})')))).toBe('[{"t":5}]');
-    expect(JSON.stringify(nativeGraph.query(opt('MATCH (n:P {t: n.t})')))).toBe('[{"t":4}]');
-    // `{t: n.missing}` is the case that DISCRIMINATES, and it took two attempts to find: the
-    // value is null for every anchor, so TS's inline IS NULL rule keeps only the anchors whose
-    // `t` is absent — just `z`, whose degree is 0, so the floor makes it 1. A rung that took the
-    // shape and dropped the gate would count all four anchors and answer 5, the same number the
-    // `{t: n.t}` case above produces either way.
-    expect(JSON.stringify(tsQuery(tsGraph, opt('MATCH (n:P {t: n.missing})')))).toBe('[{"t":1}]');
+    // The engines used to DIVERGE here (TS read an inline value that evaluated to null as IS NULL,
+    // native as `= null`); owner ruling Q7 (item 3711) made both `= null`, so `z`, which has no `t`,
+    // is excluded: a(2) + b(1 floor) + c(1) = 4. A rung that took this shape and dropped the gate
+    // would count all four anchors and answer 5.
+    agree(opt('MATCH (n:P {t: n.t})'), '[{"t":4}]');
+    // `{t: n.missing}` is null for every anchor, so nothing matches and the answer is 0, where a rung
+    // that dropped the gate would answer 5.
+    agree(opt('MATCH (n:P {t: n.missing})'), '[{"t":0}]');
   });
 
-  test('THE DIVERGENCE this item found, isolated — an inline value that EVALUATES to null', () => {
-    // Found while building the mutant above, verified against the PRISTINE build, and nothing to
-    // do with item 559's rung. The two spellings the engines AGREE on bracket it:
+  test('an inline value that EVALUATES to null: the divergence this item found is closed', () => {
+    // Found while building the mutant above: TS read an inline null as IS NULL whether literal or
+    // evaluated, native only a literal. Owner ruling Q7 (item 3711) made every inline null `= null`
+    // in both engines, so all four spellings now agree, and `z` (no `t`) matches none of them.
     const two = (q: string): string =>
       `${JSON.stringify(tsQuery(tsGraph, q))} ${JSON.stringify(nativeGraph.query(q))}`;
 
-    // A LITERAL null is an IS NULL test in both engines (item 260) — `z` matches.
-    expect(two('MATCH (n:P {t: null}) RETURN count(*) AS c')).toBe('[{"c":1}] [{"c":1}]');
-    // A clause `WHERE` comparison against null is UNKNOWN in both — `z` does not match.
+    expect(two('MATCH (n:P {t: null}) RETURN count(*) AS c')).toBe('[{"c":0}] [{"c":0}]');
     expect(two('MATCH (n:P) WHERE n.t = n.t RETURN count(*) AS c')).toBe('[{"c":3}] [{"c":3}]');
-    // But an inline value that evaluates to null takes the IS NULL route in TS and the `= null`
-    // route in native, so `z` matches in one engine and not the other.
-    expect(two('MATCH (n:P {t: n.t}) RETURN count(*) AS c')).toBe('[{"c":4}] [{"c":3}]');
-    expect(two('MATCH (n:P {t: n.missing}) RETURN count(*) AS c')).toBe('[{"c":1}] [{"c":0}]');
+    expect(two('MATCH (n:P {t: n.t}) RETURN count(*) AS c')).toBe('[{"c":3}] [{"c":3}]');
+    expect(two('MATCH (n:P {t: n.missing}) RETURN count(*) AS c')).toBe('[{"c":0}] [{"c":0}]');
+    // The IS NULL spelling still finds `z`.
+    expect(two('MATCH (n:P) WHERE n.t IS NULL RETURN count(*) AS c')).toBe('[{"c":1}] [{"c":1}]');
   });
 
   test('a faulting anchor filter still raises on both engines', () => {

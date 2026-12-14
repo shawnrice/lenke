@@ -74,7 +74,7 @@ describe('far-node filters lift into the clause WHERE (item 3366)', () => {
     });
   }
 
-  test('not vacuous: the filter really filters, and {k: null} means IS NULL (it stays inline)', () => {
+  test('not vacuous: the filter really filters, and {k: null} matches nothing (it stays inline)', () => {
     const [{ c: all }] = query(g, 'MATCH (a:Q)-[:E]->(b) RETURN count(*) AS c');
     const [{ c: three }] = query(g, 'MATCH (a:Q)-[:E]->(b {k: 3}) RETURN count(*) AS c');
     const [{ c: nulls }] = query(g, 'MATCH (a:Q)-[:E]->(b {k: null}) RETURN count(*) AS c');
@@ -84,11 +84,11 @@ describe('far-node filters lift into the clause WHERE (item 3366)', () => {
     );
 
     expect((three as number) > 0 && (three as number) < (all as number)).toBe(true);
-    expect(nulls).toEqual(isNull);
-    expect((nulls as number) > 0).toBe(true);
-    // A caller's `$p` bound to null keeps the IS NULL meaning too.
+    // owner ruling Q7, item 3711: an inline null matches nothing, while IS NULL finds rows.
+    expect(nulls).toBe(0);
+    expect((isNull as number) > 0).toBe(true);
     expect(query(g, 'MATCH (a:Q)-[:E]->(b {k: $p}) RETURN count(*) AS c', { p: null })).toEqual([
-      { c: nulls },
+      { c: 0 },
     ]);
   });
 

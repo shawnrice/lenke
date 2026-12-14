@@ -16,6 +16,9 @@ import type { HopPred } from './shortcuts.js';
  * The REL mirror of {@link inlineOf}: the inline constraint a one-hop tally can apply per edge
  * through `satisfies`, or `null` to decline.
  *
+ * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+ * carriers, so the reading below is history. Declining a null stays sound.
+ *
  * **This is the route item 633 could not take, and the reason its objection does not apply.**
  * That item admitted an inline rel `WHERE` by compiling it into the single `HopPred`, and had
  * to leave inline PROPERTIES out: `{w: v}` is IS-NULL semantics rather than `=` — with a null

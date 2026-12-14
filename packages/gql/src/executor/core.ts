@@ -2945,6 +2945,9 @@ export type CPredicate = {
    * `WHERE n.k IS NULL` / `IS NOT NULL`, and the `NOT (n.k IS NULL)` spelling — read off the
    * ELEMENT instead of through the binding (item 1270).
    *
+   * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+   * carriers, so the reading below is history. Declining a null stays sound.
+   *
    * A sixth list for the same reason as the fifth: `isNull` is an `Expr` kind of its own, so
    * `directEqProps` declined its WHOLE chain on it while the INLINE spelling of the same question
    * — `(n {k: null})`, which this engine reads AS `IS NULL` — landed in `props` and was already
@@ -4582,6 +4585,9 @@ const PAIRABLE: ReadonlySet<string> = new Set(['props', 'eqProps']);
  * generosity: specializing only the clause form would open a 2.7x EQUIVALENT-SPELLING GAP, the
  * defect class this engine is named after, on the exact row that nominated the work.
  *
+ * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+ * carriers, so the reading below is history. Declining a null stays sound.
+ *
  * SEMANTICS ARE BOUND, NOT RE-DERIVED, and the two carriers' readings stay apart exactly as item
  * 1598 established — `props` is the INLINE reading (plain `structuralEq`, so `{k: null}` matches a
  * stored null and an absent key) and `eqProps` is the EXPRESSION one (a null right-hand side
@@ -4619,8 +4625,18 @@ export const specializeEqPair = (
   if (inline.length === 2) {
     const [{ key: k0, value: v0 }, { key: k1, value: v1 }] = inline;
 
-    return (element, env) =>
-      structuralEq(propOf(element, k0), v0(env)) && structuralEq(propOf(element, k1), v1(env));
+    return (element, env) => {
+      // Q7 (item 3711): a null inline value matches nothing, as in `satisfies`'s `props` loop.
+      const r0 = v0(env);
+
+      if (r0 === null || r0 === undefined || !structuralEq(propOf(element, k0), r0)) {
+        return false;
+      }
+
+      const r1 = v1(env);
+
+      return r1 === null || r1 === undefined ? false : structuralEq(propOf(element, k1), r1);
+    };
   }
 
   /**
@@ -4643,7 +4659,9 @@ export const specializeEqPair = (
     const [{ key: k1, value: v1 }] = lifted;
 
     return (element, env) => {
-      if (!structuralEq(propOf(element, k0), v0(env))) {
+      const r0 = v0(env);
+
+      if (r0 === null || r0 === undefined || !structuralEq(propOf(element, k0), r0)) {
         return false;
       }
 
@@ -4734,7 +4752,9 @@ const specializeCmpPair = (
     const [{ key: k0, value: v0 }] = inline;
 
     return (element, env) => {
-      if (!structuralEq(propOf(element, k0), v0(env))) {
+      const r0 = v0(env);
+
+      if (r0 === null || r0 === undefined || !structuralEq(propOf(element, k0), r0)) {
         return false;
       }
 
@@ -4768,6 +4788,22 @@ export const specializeNarrowPred = (
   pred: CPredicate,
 ): ((element: Bound, env: EvalEnv) => boolean) | undefined =>
   specializeSingleProp(pred) ?? specializeEqPair(pred) ?? specializeCmpPair(pred);
+
+/**
+ * The single-equality closure both `props` and `eqProps` specialize to: a null or missing right-hand
+ * side is UNKNOWN and rejects (since item 3711 for `props` too); anything else compares structurally.
+ */
+const nonNullEqClosure =
+  (key: string, value: CompiledExpr): ((element: Bound, env: EvalEnv) => boolean) =>
+  (element, env) => {
+    const rhs = value(env);
+
+    if (rhs === null || rhs === undefined) {
+      return false;
+    }
+
+    return structuralEq(propOf(element, key), rhs);
+  };
 
 export const specializeSingleProp = (
   pred: CPredicate,
@@ -4951,6 +4987,9 @@ export const specializeSingleProp = (
      *    WHERE n.k = null  matches NEITHER                             <- the arm below
      * ```
      *
+     * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+     * carriers, so the reading below is history. Declining a null stays sound.
+     *
      * `propOf` returns `null` for both an absent key and a stored null, so `structuralEq` ALONE
      * gives the inline reading — which is why this arm has NO null rejection and the one below
      * must keep its. Item 260 settled that `{k: null}` means IS NULL; memory's
@@ -4966,7 +5005,10 @@ export const specializeSingleProp = (
      * and `satisfies`'s own comment records the bug where JS `!==` made such a constraint never
      * match. `inline-props-specialized.test.ts` pins it through this arm.
      */
-    return (element, env) => structuralEq(propOf(element, key), value(env));
+    // Item 3711 (Q7): the two carriers now read null the same way, so they share ONE closure
+    // factory. Two textually identical closures feeding one call site measured the clause control
+    // row ~1.4x slower in a mixed process; one factory keeps the call site monomorphic.
+    return nonNullEqClosure(key, value);
   }
 
   const carried = pred.eqProps;
@@ -4982,6 +5024,9 @@ export const specializeSingleProp = (
    * `WHERE n.tag = 't3'` lifts into, so items 1338/1339's specializer refused it and the full
    * dispatch was still paid per element. Measured unindexed at 200,000 vertices, GQL ~4.45 ms
    * against Gremlin's ~3.46 — 1.29x.
+   *
+   * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+   * carriers, so the reading below is history. Declining a null stays sound.
    *
    * THE NULL REJECTION IS REPLICATED EXACTLY, and it is not incidental: `propOf` returns `null`
    * for an absent key AND for a stored null, so `structuralEq` alone cannot tell them apart and
@@ -5010,15 +5055,7 @@ export const specializeSingleProp = (
    * Both are defence in depth over a contract this file cannot see enforced — which is a different
    * thing from dead code, and the distinction is why neither was deleted.
    */
-  return (element, env) => {
-    const rhs = value(env);
-
-    if (rhs === null || rhs === undefined) {
-      return false;
-    }
-
-    return structuralEq(propOf(element, key), rhs);
-  };
+  return nonNullEqClosure(key, value);
 };
 
 import { matchNode } from './bindings.js';

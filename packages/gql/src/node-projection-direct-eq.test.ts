@@ -53,12 +53,9 @@ describe('a filtered projection selects the same rows as the inline spelling', (
 
   test('a STORED null is not matched by a value, nor by a null literal', () => {
     expect(names('MATCH (n:P) WHERE n.k = null RETURN n.s AS s')).toEqual([]);
-    // The inline spelling of the same thing is an IS NULL test — settled, different behaviour.
-    // Only `d` holds a stored null; every other vertex here HAS a `k`, so this fixture does not
-    // distinguish a stored null from an ABSENT key. That distinction is deliberately left out —
-    // it is what makes a null value unliftable in the first place, it is settled behaviour rather
-    // than this item's, and giving it a case here would duplicate item 230's.
-    expect(names('MATCH (n:P {k: null}) RETURN n.s AS s')).toEqual(['d']);
+    // The inline spelling is the same question since owner ruling Q7, item 3711; `IS NULL` finds `d`.
+    expect(names('MATCH (n:P {k: null}) RETURN n.s AS s')).toEqual([]);
+    expect(names('MATCH (n:P) WHERE n.k IS NULL RETURN n.s AS s')).toEqual(['d']);
   });
 
   test('a LIST-valued literal compares structurally', () => {

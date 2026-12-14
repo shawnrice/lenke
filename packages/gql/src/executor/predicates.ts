@@ -366,6 +366,10 @@ export const envFor = (binding: Binding, params: Params, graph: Graph): EvalEnv 
   return env;
 };
 
+/** `=` as a pattern predicate reads it: a null or missing right-hand side is UNKNOWN, so it never matches. */
+const eqNonNull = (stored: unknown, rhs: unknown): boolean =>
+  !isNullish(rhs) && structuralEq(stored, rhs);
+
 export const satisfies = (
   element: Bound,
   pred: CPredicate,
@@ -380,7 +384,11 @@ export const satisfies = (
     // inline `{tags: [1, 2]}` constraint matches a stored list exactly as
     // `WHERE n.tags = [1, 2]` does. JS reference `!==` here made a list-valued
     // inline constraint never match (a fresh array is never `===` the stored one).
-    if (!structuralEq(propOf(element, key), value(env))) {
+    //
+    // A NULL value matches nothing (owner ruling Q7, item 3711): `{k: null}` is `k = null`, which is
+    // UNKNOWN. `propOf` reads an absent key and a stored null both as `null`, so `structuralEq` alone
+    // gave the old IS NULL reading; the rejection is what makes this the `eqProps` loop's reading.
+    if (!eqNonNull(propOf(element, key), value(env))) {
       return false;
     }
   }
@@ -392,6 +400,9 @@ export const satisfies = (
   //
   //   `{k: null}`        matches a stored null AND an absent key
   //   `WHERE n.k = null` matches NEITHER (`=` yields UNKNOWN, and a filter keeps only TRUE)
+  //
+  // SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+  // carriers, so the reading below is history. Declining a null stays sound.
   //
   // `propOf` returns `null` for both an absent key and a stored null, so `structuralEq` alone
   // cannot tell them apart and gives the INLINE reading. Rejecting a null right-hand side here
@@ -604,6 +615,9 @@ export const rejectedByElementDirect = (
   // Worth 1.89x at 1,000,000 vertices (222.99ms against 422.19), with the clause spelling and a
   // null control both flat at 1.00x. A single-pattern clause is UNAFFECTED (0.97x) because
   // neither spelling gets the pre-filter there.
+  //
+  // SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+  // carriers, so the reading below is history. Declining a null stays sound.
   //
   // The candidate added a `closedProps` list — the props whose value expression has no free
   // variables, since a property value may be CORRELATED (`(b {w: a.k})`) where

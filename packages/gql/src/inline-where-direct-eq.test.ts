@@ -120,17 +120,17 @@ describe('RESTRICTION: a non-null LITERAL, never a param', () => {
     expect(countOf('MATCH (n:P WHERE n.k = $p) RETURN count(*) AS c', { p: 2 })).toBe(1);
   });
 
-  test('a NULL param matches nothing, where the inline property matches null AND absent', () => {
-    // This is why a param may not take the route: `{k: $p}` with a null `$p` matches the stored
-    // null and the absent key, while `n.k = $p` matches neither. Rewriting one into the other
-    // would change the answer for a value only known at run time.
+  test('a NULL param matches nothing, on both spellings', () => {
+    // `{k: $p}` with a null `$p` used to match the stored null and the absent key; since owner ruling Q7, item 3711 it
+    // matches nothing, like `n.k = $p`.
     expect(countOf('MATCH (n:P WHERE n.k = $p) RETURN count(*) AS c', { p: null })).toBe(0);
-    expect(countOf('MATCH (n:P {k: $p}) RETURN count(*) AS c', { p: null })).toBe(3);
+    expect(countOf('MATCH (n:P {k: $p}) RETURN count(*) AS c', { p: null })).toBe(0);
   });
 
-  test('a NULL literal matches nothing, and the inline property still matches all three', () => {
+  test('a NULL literal matches nothing on both spellings; IS NULL matches all three', () => {
     expect(countOf('MATCH (n:P WHERE n.k = null) RETURN count(*) AS c')).toBe(0);
-    expect(countOf('MATCH (n:P {k: null}) RETURN count(*) AS c')).toBe(3);
+    expect(countOf('MATCH (n:P {k: null}) RETURN count(*) AS c')).toBe(0);
+    expect(countOf('MATCH (n:P) WHERE n.k IS NULL RETURN count(*) AS c')).toBe(3);
   });
 
   test('a LIST literal keeps the general path and still matches structurally', () => {

@@ -101,7 +101,8 @@ describe('an index must change the COST and never the COUNT', () => {
       Number(query(g, text, params)[0]?.c);
 
     for (const g of [plain, indexed]) {
-      expect(c(g, 'MATCH (u:P {note: null}) RETURN count(*) AS c')).toBe(20);
+      // owner ruling Q7, item 3711: the inline null matches nothing; it used to be IS NULL's 20.
+      expect(c(g, 'MATCH (u:P {note: null}) RETURN count(*) AS c')).toBe(0);
       expect(c(g, 'MATCH (u:P) WHERE u.note IS NULL RETURN count(*) AS c')).toBe(20);
       expect(c(g, 'MATCH (u:P) WHERE u.note IS NOT NULL RETURN count(*) AS c')).toBe(20);
       expect(c(g, 'MATCH (u:P) WHERE u.note = $v RETURN count(*) AS c', { v: null })).toBe(0);

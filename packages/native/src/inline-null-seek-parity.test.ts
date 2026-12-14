@@ -71,19 +71,23 @@ suite('a null-valued inline property with an index: TS vs native', () => {
   }
 
   test('and both answer the hand-counted numbers', () => {
-    // 4 stored nulls (k=0), 4 absent (k=1), 8 valued (k=2,3).
+    // 4 stored nulls (k=0), 4 absent (k=1), 8 valued (k=2,3). An inline null matches nothing
+    // (owner ruling Q7, item 3711); IS NULL keeps the stored null and the absent key.
     const pairs: readonly [string, number][] = [
-      ['MATCH (u:P {note: null}) RETURN count(*) AS c', 8],
+      ['MATCH (u:P {note: null}) RETURN count(*) AS c', 0],
       ['MATCH (u:P) WHERE u.note IS NULL RETURN count(*) AS c', 8],
       ['MATCH (u:P) WHERE u.note IS NOT NULL RETURN count(*) AS c', 8],
       ["MATCH (u:P {note: 'x7'}) RETURN count(*) AS c", 1],
-      ['MATCH (u:P {k: 0, note: null}) RETURN count(*) AS c', 4],
-      ['MATCH (u:P {k: 1, note: null}) RETURN count(*) AS c', 4],
+      ['MATCH (u:P {k: 0, note: null}) RETURN count(*) AS c', 0],
+      ['MATCH (u:P {k: 1, note: null}) RETURN count(*) AS c', 0],
+      ['MATCH (u:P {k: 0}) WHERE u.note IS NULL RETURN count(*) AS c', 4],
+      ['MATCH (u:P {k: 1}) WHERE u.note IS NULL RETURN count(*) AS c', 4],
       ['MATCH (u:P {k: 2, note: null}) RETURN count(*) AS c', 0],
     ];
 
     for (const [text, want] of pairs) {
       expect(Number((tsQuery(tsGraph, text, {})[0] as { c: unknown }).c)).toBe(want);
+      expect(Number((nativeGraph.query(text, {})[0] as { c: unknown }).c)).toBe(want);
     }
   });
 });

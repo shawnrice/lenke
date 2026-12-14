@@ -155,7 +155,8 @@ describe('the answers — a seeded hop returns what the scan returned (item 1035
 
   test('IS NULL still sees the edge with the key absent', () => {
     expect(cnt('MATCH ()-[e:T]->() WHERE e.w IS NULL RETURN count(*) AS c')).toBe(1);
-    expect(cnt('MATCH ()-[e:T {w: null}]->() RETURN count(*) AS c')).toBe(1);
+    // An inline null matches nothing (owner ruling Q7, item 3711).
+    expect(cnt('MATCH ()-[e:T {w: null}]->() RETURN count(*) AS c')).toBe(0);
   });
 
   test('a value NO edge carries answers 0', () => {

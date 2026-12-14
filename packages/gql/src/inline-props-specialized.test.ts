@@ -65,19 +65,15 @@ describe('the null matrix survives specialization', () => {
   const storedNull = 60;
   const absent = 60;
 
-  test('an inline {k: null} matches a stored null AND an absent key', () => {
-    expect(countOf(g, 'MATCH (u:User {note: null}) RETURN count(*) AS c')).toBe(
-      storedNull + absent,
-    );
+  test('an inline {k: null} matches nothing (owner ruling Q7, item 3711)', () => {
+    expect(countOf(g, 'MATCH (u:User {note: null}) RETURN count(*) AS c')).toBe(0);
   });
 
   test('the same through a $param, which is the shape that reaches the fast arm', () => {
     // THE LITERAL AND THE PARAM ARE DIFFERENT ROUTES. A literal `null` can be folded at compile
     // time; a `$param` cannot, so this is the spelling whose value is resolved per element — the
     // one a null rejection in the wrong arm would break.
-    expect(countOf(g, 'MATCH (u:User {note: $v}) RETURN count(*) AS c', { v: null })).toBe(
-      storedNull + absent,
-    );
+    expect(countOf(g, 'MATCH (u:User {note: $v}) RETURN count(*) AS c', { v: null })).toBe(0);
   });
 
   test('a clause WHERE k = null matches NEITHER', () => {
@@ -87,17 +83,17 @@ describe('the null matrix survives specialization', () => {
     );
   });
 
-  test('IS NULL agrees with the inline spelling, which is what makes them one question', () => {
+  test('IS NULL still matches the stored null and the absent key', () => {
     expect(countOf(g, 'MATCH (u:User) WHERE u.note IS NULL RETURN count(*) AS c')).toBe(
       storedNull + absent,
     );
   });
 
-  test('the two readings are decided INSIDE the closure, not before it', () => {
+  test('both carriers reject a null INSIDE the closure, not before it', () => {
     /**
-     * The unit-level twin of the four counts above: both predicates carry the SAME key and the
-     * same null right-hand side, differing only in which carrier holds it, and both specialize.
-     * If one arm's rule leaked into the other this is where it shows, with no planner in between.
+     * The unit-level twin of the counts above: both predicates carry the SAME key and the same null
+     * right-hand side, differing only in which carrier holds it, and both specialize. The carriers
+     * used to read null differently; since Q7 both reject it, with no planner in between.
      */
     const inline = specializeSingleProp(
       compilePredicate([{ key: 'note', value: { kind: 'lit', value: null } }], undefined, 'u'),
@@ -123,8 +119,8 @@ describe('the null matrix survives specialization', () => {
     const missing = g.getVertexById('u1');
     const present = g.getVertexById('u2');
 
-    expect(inline?.(nulled as never, env)).toBe(true);
-    expect(inline?.(missing as never, env)).toBe(true);
+    expect(inline?.(nulled as never, env)).toBe(false);
+    expect(inline?.(missing as never, env)).toBe(false);
     expect(inline?.(present as never, env)).toBe(false);
 
     expect(clause?.(nulled as never, env)).toBe(false);

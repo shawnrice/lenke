@@ -164,10 +164,11 @@ describe('which predicates the pair admits', () => {
 });
 
 describe('the null matrix survives the PAIR, each carrier keeping its own reading', () => {
-  test('an inline null in a pair still means IS NULL', () => {
-    // 15 stored nulls and 15 absent in 60; of the 30, six also have k = 2.
-    expect(c('MATCH (u:P {note: null}) RETURN count(*) AS c')).toBe(30);
-    expect(c('MATCH (u:P {k: 2, note: null}) RETURN count(*) AS c')).toBe(6);
+  test('an inline null in a pair matches nothing (owner ruling Q7, item 3711)', () => {
+    // 15 stored nulls and 15 absent in 60; of the 30, six also have k = 2. IS NULL still sees them.
+    expect(c('MATCH (u:P {note: null}) RETURN count(*) AS c')).toBe(0);
+    expect(c('MATCH (u:P {k: 2, note: null}) RETURN count(*) AS c')).toBe(0);
+    expect(c('MATCH (u:P {k: 2}) WHERE u.note IS NULL RETURN count(*) AS c')).toBe(6);
   });
 
   test('a lifted null in a pair still matches NEITHER', () => {
@@ -177,14 +178,13 @@ describe('the null matrix survives the PAIR, each carrier keeping its own readin
     );
   });
 
-  test('the MIXED pair keeps BOTH readings at once', () => {
-    /**
-     * THE CASE THE SEPARATE ARMS EXIST FOR. `{note: null}` is the inline reading (matches a stored
-     * null AND an absent key) while `u.k = $v` with a null param is the expression one (matches
-     * neither) — in ONE closure, in `satisfies`'s carrier order. If either rule leaked into the
-     * other, exactly one of these two numbers would change.
-     */
-    expect(c('MATCH (u:P {note: null}) WHERE u.k = 2 RETURN count(*) AS c')).toBe(6);
+  test('the MIXED pair rejects a null on either half', () => {
+    // The two carriers used to read null differently (inline IS NULL, lifted UNKNOWN); since
+    // owner ruling Q7, item 3711 both reject it, in one closure, in `satisfies`'s carrier order.
+    expect(c('MATCH (u:P {note: null}) WHERE u.k = 2 RETURN count(*) AS c')).toBe(0);
+    expect(c("MATCH (u:P {note: 'n1'}) WHERE u.k = 2 RETURN count(*) AS c")).toBe(
+      c("MATCH (u:P) WHERE u.note = 'n1' AND u.k = 2 RETURN count(*) AS c"),
+    );
     expect(c('MATCH (u:P {note: null}) WHERE u.k = $v RETURN count(*) AS c', { v: null })).toBe(0);
   });
 
@@ -201,9 +201,9 @@ describe('the null matrix survives the PAIR, each carrier keeping its own readin
      */
     expect(c('MATCH (u:P {k: 2}) WHERE u.note = $v RETURN count(*) AS c', { v: null })).toBe(0);
     expect(c('MATCH (u:P {k: 2}) WHERE u.note = null RETURN count(*) AS c')).toBe(0);
-    // The control: the same pair with the INLINE spelling of that null does match the six, which is
-    // what makes the 0 above a property of the carrier and not of the fixture.
-    expect(c('MATCH (u:P {k: 2, note: null}) RETURN count(*) AS c')).toBe(6);
+    // The control: IS NULL on the same pair does match the six, which is what makes the 0 above a
+    // property of the carrier and not of the fixture.
+    expect(c('MATCH (u:P {k: 2}) WHERE u.note IS NULL RETURN count(*) AS c')).toBe(6);
   });
 });
 

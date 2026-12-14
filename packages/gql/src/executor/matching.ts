@@ -223,6 +223,9 @@ export const indexCandidates = function* (
        * unindexed path and the `IS NULL` spelling agree on it, and it is what `satisfies`'s `props`
        * loop computes. The indexed path silently dropped the ten absent-key vertices.
        *
+       * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+       * carriers, so the reading below is history. Declining a null stays sound.
+       *
        * Declining sends the shape to the scan, which is the only sound answer: the matching set is
        * not a value bucket. `{k: null}` is also the spelling `IS NULL` canonicalizes to, and that
        * route already scans.

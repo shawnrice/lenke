@@ -225,9 +225,10 @@ describe('the answers the gate feeds are unchanged', () => {
     expect(c('MATCH (u:P) WHERE u.k = $v RETURN count(*) AS c', { v: 2 })).toBe(12);
   });
 
-  test('an inline null keeps the IS NULL reading through the gate', () => {
-    // 15 stored nulls (i % 4 === 0) and 15 absent (i % 4 === 1) in 60.
-    expect(c('MATCH (u:P {note: null}) RETURN count(*) AS c')).toBe(30);
+  test('an inline null matches nothing through the gate (owner ruling Q7, item 3711)', () => {
+    // 15 stored nulls (i % 4 === 0) and 15 absent (i % 4 === 1) in 60; IS NULL sees all 30.
+    expect(c('MATCH (u:P {note: null}) RETURN count(*) AS c')).toBe(0);
+    expect(c('MATCH (u:P) WHERE u.note IS NULL RETURN count(*) AS c')).toBe(30);
     expect(c('MATCH (u:P) WHERE u.note = null RETURN count(*) AS c')).toBe(0);
   });
 

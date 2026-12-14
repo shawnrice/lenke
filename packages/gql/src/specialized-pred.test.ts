@@ -261,17 +261,20 @@ describe('the equality arm keeps = and IS NULL distinct (item 210 route two)', (
    * fast arm answer the inline reading for a clause `=`, which is a wrong answer rather than a
    * slow one — and it is invisible to every test that never passes a null param.
    */
-  test('a NULL param matches nothing, while the inline spelling matches stored nulls', () => {
+  test('a NULL param matches nothing, and so does the inline spelling', () => {
     const viaParam = query(g, 'MATCH (n:P) WHERE n.nulled = $v RETURN count(*) AS c', {
       v: null,
     });
 
     expect(Number(viaParam[0]?.c)).toBe(0);
 
-    // The inline spelling of "the same" question is NOT the same question, and still is not.
+    // The inline spelling is the same question since owner ruling Q7, item 3711; IS NULL still finds the stored nulls.
     const viaInline = query(g, 'MATCH (n:P {nulled: null}) RETURN count(*) AS c', {});
 
-    expect(Number(viaInline[0]?.c)).toBeGreaterThan(0);
+    expect(Number(viaInline[0]?.c)).toBe(0);
+    expect(
+      Number(query(g, 'MATCH (n:P) WHERE n.nulled IS NULL RETURN count(*) AS c', {})[0]?.c),
+    ).toBeGreaterThan(0);
   });
 
   test('a non-null param through the fast arm agrees with the row form', () => {

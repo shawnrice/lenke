@@ -163,11 +163,9 @@ describe('an inline rel WHERE on a one-hop count', () => {
     // admitted to the tally without being applied.
     expect(count('MATCH (a:P)-[r:E {w: $w}]->(b) RETURN count(*) AS c', { w: 10 })).toBe(3);
     expect(count('MATCH (a:P)-[r:E {w: $w}]->(b) RETURN count(*) AS c', { w: 5 })).toBe(2);
-    // The NULL value: `{w: null}` is IS-NULL and matches the stored null AND the ABSENT key —
-    // TWO edges here, where `WHERE r.w = null` matches 0. That divergence is the whole reason
-    // inline properties stay out of the tally, and the first draft of this line expected 1
-    // because it forgot the absent key was the second half of IS-NULL.
-    expect(count('MATCH (a:P)-[r:E {w: $w}]->(b) RETURN count(*) AS c', { w: null })).toBe(2);
+    // The NULL value matches nothing, as `WHERE r.w = null` does (owner ruling Q7, item 3711); it used to be IS NULL
+    // and matched the stored null and the absent key, two edges here.
+    expect(count('MATCH (a:P)-[r:E {w: $w}]->(b) RETURN count(*) AS c', { w: null })).toBe(0);
     // PROPERTIES **AND** AN INLINE `WHERE` ON ONE REL. This is the shape that separates the
     // two guards: `relInlineWhereOnly` requires `r.where !== undefined` anyway, so dropping
     // its PROPERTIES check is inert for the properties-only spelling and only bites here,

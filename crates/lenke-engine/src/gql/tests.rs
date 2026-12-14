@@ -592,8 +592,8 @@ fn inline_property_expression_matches_where() {
     );
 }
 
-/// A literal `{k: null}` stays an IS NULL structural test (not `k = null`), and a
-/// plain literal value stays literal — the expression path must not swallow them.
+/// A literal `{k: null}` is `k = null` (UNKNOWN, matches nothing; owner ruling Q7, item 3711), and
+/// a plain literal value stays literal — the expression path must not swallow them.
 #[test]
 fn inline_literal_and_null_props_unchanged() {
     let mut b = Builder::default();
@@ -601,8 +601,8 @@ fn inline_literal_and_null_props_unchanged() {
     b.node(&["P"], &[("age", Value::Null)]);
     let store = b.build();
     let count = |q: &str| bag(&run(&super::parse(q).unwrap(), &store)).len();
-    // `{age: null}` matches the null-valued node only (IS NULL).
-    assert_eq!(count("MATCH (n:P {age: null}) RETURN n.age AS x"), 1);
+    // `{age: null}` matches nothing, not even the stored null (Q7).
+    assert_eq!(count("MATCH (n:P {age: null}) RETURN n.age AS x"), 0);
     // `{age: 1}` matches the numeric node only.
     assert_eq!(count("MATCH (n:P {age: 1}) RETURN n.age AS x"), 1);
 }

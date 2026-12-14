@@ -3010,11 +3010,11 @@ fn two_indexed_equalities_rank_by_selectivity_and_price_the_seek() {
     );
 }
 
-/// An inline `{k: null}` is still an IS NULL test after item 489 folded the inline properties
-/// into one conjunction — it matches an absent or null `k`, where `k = null` is UNKNOWN and
-/// matches nothing.
+/// An inline `{k: null}` inside item 489's folded conjunction is `k = null`: UNKNOWN, so it matches
+/// nothing, neither the absent `k` nor the stored null (owner ruling Q7, item 3711; it used to be an
+/// IS NULL test and matched both).
 #[test]
-fn inline_null_property_is_still_is_null_in_a_conjunction() {
+fn inline_null_property_matches_nothing_in_a_conjunction() {
     let mut b = Builder::default();
 
     b.node(&["P"], &[("k", Value::Num(1.0)), ("tag", Value::Num(7.0))]);
@@ -3030,9 +3030,14 @@ fn inline_null_property_is_still_is_null_in_a_conjunction() {
         ))
     };
 
-    // The absent one AND the stored-null one, both carrying `tag = 7`: two rows.
+    // Neither the absent one nor the stored-null one: the inline form is the clause form.
     assert_eq!(
         count("MATCH (n:P {k: null, tag: 7}) RETURN count(*) AS c"),
+        vec!["Num(0.0);".to_string()]
+    );
+    // The old reading is still spelled `IS NULL`.
+    assert_eq!(
+        count("MATCH (n:P {tag: 7}) WHERE n.k IS NULL RETURN count(*) AS c"),
         vec!["Num(2.0);".to_string()]
     );
     // `= null` is UNKNOWN, so the three-valued filter keeps nothing.

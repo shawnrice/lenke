@@ -50,11 +50,11 @@ describe('an AND-chain of equalities answers as the general path does', () => {
   });
 
   test('a STORED null matches neither a value nor a null literal', () => {
-    // `d.k` is null. This is the case that forces the non-null-literal rule: `{k: null}` matches a
-    // stored null, `n.k = null` matches nothing, so a null literal is NOT liftable and stays with
-    // the general evaluator.
+    // `d.k` is null. `n.k = null` matches nothing, and since owner ruling Q7, item 3711 so does the inline
+    // `{k: null}`; `IS NULL` is the spelling that still matches the stored null.
     expect(count('MATCH (n:P) WHERE n.k = null AND n.j = 2 RETURN count(*) AS c')).toBe(0);
-    expect(count('MATCH (n:P {k: null, j: 2}) RETURN count(*) AS c')).toBe(1);
+    expect(count('MATCH (n:P {k: null, j: 2}) RETURN count(*) AS c')).toBe(0);
+    expect(count('MATCH (n:P {j: 2}) WHERE n.k IS NULL RETURN count(*) AS c')).toBe(1);
   });
 
   test('a LIST-valued literal conjunct compares structurally', () => {
@@ -83,9 +83,8 @@ describe('an AND-chain of equalities answers as the general path does', () => {
       0,
     );
 
-    // And the inline spelling of the same thing is a DIFFERENT question, which is settled
-    // behaviour here: `{k: null}` is an IS NULL test and matches the stored null.
-    expect(count('MATCH (n:P {k: null}) RETURN count(*) AS c')).toBe(1);
+    // The inline spelling is the same question since owner ruling Q7, item 3711: it matches nothing either.
+    expect(count('MATCH (n:P {k: null}) RETURN count(*) AS c')).toBe(0);
   });
 
   test('three conjuncts, mixed literal and param', () => {

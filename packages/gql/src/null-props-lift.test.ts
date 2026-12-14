@@ -53,8 +53,9 @@ describe('IS NULL / IS NOT NULL lift into nullProps (item 1270)', () => {
     // `nulled` and `absent` both count; `has2` and `deep` do not. If the lift classified only the
     // stored null — a plausible mistake, since `absent` has no cell at all — this would answer 1.
     expect(countOf('MATCH (n:P) WHERE n.k IS NULL RETURN count(*) AS c')).toBe(3);
-    expect(countOf('MATCH (n:P {k: null}) RETURN count(*) AS c')).toBe(3);
     expect(countOf('MATCH (n:P) WHERE NOT (n.k IS NOT NULL) RETURN count(*) AS c')).toBe(3);
+    // Not the inline `{k: null}`, which matches nothing (owner ruling Q7, item 3711).
+    expect(countOf('MATCH (n:P {k: null}) RETURN count(*) AS c')).toBe(0);
   });
 
   test('IS NOT NULL is its exact complement, on every spelling', () => {

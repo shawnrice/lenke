@@ -235,6 +235,9 @@ type CountOf<T> = (graph: Graph, params: Params) => T;
  *     `specializeSingleProp`'s own structure, for the reason its first version shipped a wrong
  *     answer by missing four.
  *
+ * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+ * carriers, so the reading below is history. Declining a null stays sound.
+ *
  * THE NULL CASE IS ALREADY CLOSED, upstream, and that is load-bearing here. `{k: null}` means
  * IS NULL — stored null OR absent key — which a value bucket cannot represent, and item 1605 fixed
  * `indexCandidates` to decline a null-valued seek entirely. So no null seed can reach this verdict,
@@ -1737,6 +1740,8 @@ const edgesOfTypesIn = function* (
  * recurring defect is serving only one of them: the clause `WHERE e.k = v` arrives as
  * `relLifted.eqProps` (item 1034) and the inline `-[e:T {k: v}]->` as `inRel.pred.props`.
  *
+ * (Item 3711, owner ruling Q7: an inline null now matches nothing, so declining it is merely
+ * sound rather than required. The original reasoning follows.)
  * A NULL value is declined deliberately. `{k: null}` matches a stored null AND an absent key
  * (see `satisfies`), where the index bucket for null holds only the edges that store one — so
  * seeding it would drop rows. Declining a seed is always sound; admitting a narrow one is not.
@@ -2201,6 +2206,9 @@ const buildOneHopCount = <T>(
   // `pred` with `relVar` set — the same shape the clause spelling arrives as, so every arm and
   // every decline below works unchanged (the degree-sum arms guard on
   // `pred.relVar === undefined`). Item 633; item 632 measured the gap this closes.
+  //
+  // SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+  // carriers, so the reading below is history. Declining a null stays sound.
   //
   // INLINE PROPERTIES still decline, and not for want of effort: `{k: v}` is IS-NULL
   // semantics rather than `=` — with a null value it matches a stored null where

@@ -1933,6 +1933,9 @@ const fuse = (a: Clause, b: Clause): Clause | undefined => {
  *
  * Each refusal below is a case where the lifted form would not mean the same thing:
  *
+ * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+ * carriers, so the reading below is history. Declining a null stays sound.
+ *
  *   - **a NULL literal value stays inline.** `{k: null}` is IS NULL (item 260) — it matches a
  *     STORED null — where `a.k = null` is UNKNOWN and matches nothing. This is the one refusal
  *     that changes an answer rather than a plan, and it is the reason this rewrite is narrow.
@@ -2024,6 +2027,9 @@ export const liftStartProps = (clauses: readonly Clause[]): readonly Clause[] =>
         // another rung's disqualifier, which is the real hazard in rewriting a clause list and
         // is not visible from the gate being opened.
         pattern.segments.some((seg) => seg.rel.quantifier !== undefined) ||
+        // SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+        // carriers, so the reading below is history. Declining a null stays sound.
+        //
         // A NULL literal means IS NULL and a USER param could BE null — neither lifts (item 260).
         //
         // A SYNTHETIC PARAM DOES LIFT, and not admitting it had silently disabled this whole
@@ -2076,6 +2082,9 @@ export const liftStartProps = (clauses: readonly Clause[]): readonly Clause[] =>
  * Item 3366: the FAR-node twin of `liftStartProps`. `MATCH (a:Q)-[:E]->(b {k: 3}) RETURN count(*)` and
  * `MATCH (a:Q)-[:E]->(b WHERE b.k = 3) RETURN count(*)` read 79 and 56 ms against the clause spelling's 16 (200,000
  * vertices / fanout 8): the far-filtered count rungs gate on a CLAUSE `WHERE` reading the far node.
+ *
+ * SUPERSEDED (item 3711, owner ruling Q7): an inline null now matches NOTHING in both
+ * carriers, so the reading below is history. Declining a null stays sound.
  *
  * For a NON-OPTIONAL clause of ONE pattern with no clause `WHERE` and no path variable, whose last segment is a plain
  * (unquantified) hop: the last node's inline properties (under `liftStartProps`' rule: a non-null literal or a

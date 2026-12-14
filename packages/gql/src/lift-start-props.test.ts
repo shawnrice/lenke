@@ -202,9 +202,10 @@ describe('the refusals, each of which a mutant tried to remove', () => {
 
     const n = (q: string, params?: Record<string, unknown>): number => query(g, q, params).length;
 
-    // IS NULL semantics: the stored null AND the absent key.
-    expect(n('MATCH (x:P {k: null})-[:E]->(y) RETURN y.k AS v')).toBe(2);
-    expect(n('MATCH (x:P {k: $p})-[:E]->(y) RETURN y.k AS v', { p: null })).toBe(2);
+    // An inline null matches nothing (owner ruling Q7, item 3711); IS NULL finds the stored null AND the absent key.
+    expect(n('MATCH (x:P {k: null})-[:E]->(y) RETURN y.k AS v')).toBe(0);
+    expect(n('MATCH (x:P {k: $p})-[:E]->(y) RETURN y.k AS v', { p: null })).toBe(0);
+    expect(n('MATCH (x:P)-[:E]->(y) WHERE x.k IS NULL RETURN y.k AS v')).toBe(2);
     // The clause form means equality, and nothing equals null.
     expect(n('MATCH (x:P)-[:E]->(y) WHERE x.k = null RETURN y.k AS v')).toBe(0);
     expect(n('MATCH (x:P)-[:E]->(y) WHERE x.k = $p RETURN y.k AS v', { p: null })).toBe(0);
