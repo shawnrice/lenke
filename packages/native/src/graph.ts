@@ -6,6 +6,7 @@ import type {
   ComponentRow,
   DegreeRow,
   GraphLimits,
+  GraphLimitsPatch,
   LabelRow,
   NeighborAggregateRow,
   OnCycleRow,
@@ -16,6 +17,7 @@ import type {
 } from '@lenke/core';
 import {
   CONFIG_IDS,
+  expandTrailAlias,
   fromTaggedJson,
   isTemporal,
   PARALLELISM_CONFIG_ID,
@@ -42,8 +44,8 @@ export type GraphFormat = 'ndjson' | 'pg-json' | 'pg-text' | 'graphson' | 'csv';
  * the clock (`RustGraph.setClock`), a host dependency rather than a resource bound.
  */
 export type GraphConfigOptions = {
-  /** Resource ceilings (see `GraphLimits`). */
-  limits?: Partial<GraphLimits>;
+  /** Resource ceilings (see `GraphLimits`); `trail` is the alias setting both trail limits. */
+  limits?: GraphLimitsPatch;
   /** Shorthand for `limits.operatorChain`; the two are the same setting. */
   maxOperatorChain?: number;
   /**
@@ -1430,10 +1432,12 @@ const applyGraphConfig = (
   handle: GraphHandle,
   opts: GraphConfigOptions,
 ): void => {
-  const limits: Partial<GraphLimits> = {
+  // The `trail` alias is expanded HERE, so the native side only ever receives ids 7 and 8 and
+  // the alias means exactly what it means in the pure-TS engine (specific keys win).
+  const limits: Partial<GraphLimits> = expandTrailAlias({
     ...(opts.maxOperatorChain === undefined ? {} : { operatorChain: opts.maxOperatorChain }),
     ...opts.limits,
-  };
+  });
 
   for (const [name, value] of Object.entries(limits) as [keyof GraphLimits, number][]) {
     if (!Number.isInteger(value) || value <= 0) {

@@ -2544,7 +2544,7 @@ export const trailEndsUnit = function* (
 
     steps += 1;
 
-    if (steps > graph.limits.trail) {
+    if (steps > graph.limits.trailHops) {
       throw new LenkeError(
         'Variable-length pattern exceeded the trail budget; add a tighter bound',
         { code: ErrorCode.ResourceExhausted },
@@ -2932,13 +2932,13 @@ export const walkSegments = function* (
 };
 
 /**
- * Per-expansion cap on trail-traversal steps; a guard against exponential blowup.
- * The DEFAULT only — the live bound is `graph.limits.trail`, which a host can
+ * Per-source cap on trail-traversal hops; a guard against exponential blowup.
+ * The DEFAULT only — the live bound is `graph.limits.trailHops`, which a host can
  * raise or lower per graph (see `GraphLimits`). Kept exported because the
  * shortcut detector reasons about the default when deciding whether a trail
  * enumeration is worth attempting.
  */
-export const TRAIL_BUDGET = DEFAULT_CONFIG.limits.trail;
+export const TRAIL_BUDGET = DEFAULT_CONFIG.limits.trailHops;
 
 /**
  * Endpoints of every *trail* — a path that traverses each relationship at most
@@ -3129,7 +3129,7 @@ export const trailEnds = function* (
 
     steps += 1;
 
-    if (steps > graph.limits.trail) {
+    if (steps > graph.limits.trailHops) {
       throw new LenkeError(
         'Variable-length pattern exceeded the trail budget; add a tighter bound',
         { code: ErrorCode.ResourceExhausted },

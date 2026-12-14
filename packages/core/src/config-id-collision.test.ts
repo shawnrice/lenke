@@ -49,7 +49,8 @@ describe('config wire ids do not collide with native-only ids (item 2527)', () =
    * The number a future reader will act on. Native uses 0-6 (verified in `store.rs`), so anything
    * below 7 is taken by one engine or the other.
    */
-  test('the next free id is 7, counting both engines', () => {
+  // Item 3717 (owner ruling Q9) took 7 and 8 for `limits.trailHops` / `limits.trailRows`.
+  test('the next free id is 9, counting both engines', () => {
     const taken = new Set([...tsIds, ...NATIVE_ONLY_CONFIG_IDS]);
     let next = 0;
 
@@ -57,7 +58,7 @@ describe('config wire ids do not collide with native-only ids (item 2527)', () =
       next += 1;
     }
 
-    expect(next).toBe(7);
+    expect(next).toBe(9);
   });
 
   test('the ids themselves are the documented ones', () => {
@@ -65,13 +66,16 @@ describe('config wire ids do not collide with native-only ids (item 2527)', () =
     expect(CONFIG_IDS['limits.trail']).toBe(1);
     expect(CONFIG_IDS['limits.intermediate']).toBe(2);
     expect(CONFIG_IDS['limits.operatorChain']).toBe(3);
+    expect(CONFIG_IDS['limits.trailHops']).toBe(7);
+    expect(CONFIG_IDS['limits.trailRows']).toBe(8);
     expect(PARALLELISM_CONFIG_ID).toBe(5);
   });
 
   /* The default limits, which the source calls part of the cross-engine contract. */
   test('DEFAULT_CONFIG matches the Rust GraphConfig::default() values', () => {
     expect(DEFAULT_CONFIG.limits.range).toBe(1_000_000);
-    expect(DEFAULT_CONFIG.limits.trail).toBe(1_000_000);
+    expect(DEFAULT_CONFIG.limits.trailHops).toBe(1_000_000);
+    expect(DEFAULT_CONFIG.limits.trailRows).toBe(1_000_000);
     expect(DEFAULT_CONFIG.limits.intermediate).toBe(50_000_000);
     expect(DEFAULT_CONFIG.limits.operatorChain).toBe(1_024);
     expect(DEFAULT_CONFIG.parallelism).toBe(1);

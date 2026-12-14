@@ -1,6 +1,7 @@
 export {
   CONFIG_IDS,
   DEFAULT_CONFIG,
+  expandTrailAlias,
   PARALLELISM_CONFIG_ID,
   Edge,
   Graph,
@@ -23,6 +24,7 @@ export type {
   GraphConfigPatch,
   GraphElement,
   GraphLimits,
+  GraphLimitsPatch,
   GraphOptions,
   IndexableValue,
   IndexKind,

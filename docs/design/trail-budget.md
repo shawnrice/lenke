@@ -1,5 +1,11 @@
 # The var-length traversal budget — context for a decision
 
+> **DECIDED (owner ruling Q9, 2026-12-12).** There are two knobs, and the limit always refuses, never truncates.
+> `trailHops` is a per-source hop budget on EVERY path. `trailRows` is a per-expansion cap on materialized rows, on
+> materializing paths in both engines. Per-query scope was rejected because it would couple every rung and subquery
+> to one meter. The config split shipped at item 3717 (`trail` is now an alias that sets both). Its `CLOSED.md` entry
+> maps which paths still run neither guard. The analysis below is kept as the record of why.
+
 You said the budget has to exist because a var-length expansion can fan out without bound and
 either stall or OOM us. That is right, and it is the reason this note is not arguing about whether
 to have one. It is about **what the knob currently means**, which turns out to be five different

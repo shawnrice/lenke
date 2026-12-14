@@ -124,8 +124,18 @@ export type GraphLimits = {
    * first element is pushed.
    */
   range: number;
-  /** Max steps one variable-length pattern expansion may take. */
-  trail: number;
+  /**
+   * The STALL guard (owner ruling Q9, item 3717): max hops a variable-length expansion may take
+   * from ONE source vertex. Counted on every path, including a `count(*)` that emits nothing,
+   * because a dense cyclic graph can run a count effectively forever with flat memory.
+   */
+  trailHops: number;
+  /**
+   * The OOM guard (owner ruling Q9): max rows one variable-length expansion may MATERIALIZE,
+   * summed over all its sources. Only paths that hold rows count against it. A
+   * non-materializing count holds none.
+   */
+  trailRows: number;
   /**
    * Max intermediate frontier rows a fixed-length multi-segment scan may
    * materialize. NATIVE-ONLY — the pure-TS engine has no vectorized frontier and
@@ -180,9 +190,33 @@ export type GraphConfig = {
  * rather than a generic deep-partial so each section says exactly what it takes.
  */
 export type GraphConfigPatch = {
-  limits?: Partial<GraphLimits>;
+  limits?: GraphLimitsPatch;
   clock?: Clock | null;
   parallelism?: number;
+};
+
+/**
+ * What a host may pass for {@link GraphLimits}: any subset, plus `trail`, the pre-Q9 single knob.
+ * `trail` is a WRITE-ONLY alias that sets BOTH `trailHops` and `trailRows`; an explicit
+ * `trailHops` / `trailRows` alongside it wins, whatever the key order.
+ */
+export type GraphLimitsPatch = Partial<GraphLimits> & { trail?: number };
+
+/**
+ * Expand a limits patch's `trail` alias into `trailHops` + `trailRows`, with the specific keys
+ * winning. Shared by both engines' construction paths so the alias means one thing.
+ */
+export const expandTrailAlias = (limits: GraphLimitsPatch): Partial<GraphLimits> => {
+  const { trail, ...rest } = limits;
+
+  if (trail === undefined) {
+    return rest;
+  }
+
+  // An explicit `trailHops: undefined` must not cancel the alias, so only defined keys win.
+  const specific = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined));
+
+  return { trailHops: trail, trailRows: trail, ...specific };
 };
 
 /**
@@ -193,7 +227,8 @@ export type GraphConfigPatch = {
 export const DEFAULT_CONFIG: GraphConfig = {
   limits: {
     range: 1_000_000,
-    trail: 1_000_000,
+    trailHops: 1_000_000,
+    trailRows: 1_000_000,
     intermediate: 50_000_000,
     operatorChain: 1_024,
   },
@@ -206,11 +241,14 @@ export const DEFAULT_CONFIG: GraphConfig = {
  * `ConfigId`. Append-only: a new setting takes the next id and needs no ABI bump.
  * Host-only settings (`clock`) have no id — they never cross.
  */
-export const CONFIG_IDS: Record<`limits.${keyof GraphLimits}`, number> = {
+export const CONFIG_IDS: Record<`limits.${keyof GraphLimitsPatch}`, number> = {
   'limits.range': 0,
+  // The pre-Q9 knob. Native treats id 1 as the alias: it sets BOTH trail limits.
   'limits.trail': 1,
   'limits.intermediate': 2,
   'limits.operatorChain': 3,
+  'limits.trailHops': 7,
+  'limits.trailRows': 8,
 };
 
 /**
@@ -229,7 +267,8 @@ export const PARALLELISM_CONFIG_ID = 5;
  * next free one. Native has had `ConfigId::LimitsIntermediateCells = 6` since the vectorized
  * frontier landed. A collision would not error: the FFI setter is keyed by id, so a host setting
  * this engine named 6 would silently drive native's `intermediate_cells` instead. The next
- * genuinely free id is **7**.
+ * genuinely free id was **7**; item 3717 (owner ruling Q9) took 7 and 8 for `trailHops` /
+ * `trailRows`, so the next free id is **9**.
  *
  *   - 4 — `LimitsDictMaxDistinct` (native dictionary-encoding threshold)
  *   - 6 — `LimitsIntermediateCells` (the width-aware companion to `limits.intermediate`;
@@ -284,7 +323,7 @@ export type GraphOptions = {
    * something a query should be able to move, and pinning them removes any
    * question about what a mid-transaction change would mean.
    */
-  limits?: Partial<GraphLimits>;
+  limits?: GraphLimitsPatch;
 
   /**
    * The host {@link Clock} supplying `$__now` for the ISO now-functions. Unlike
@@ -956,7 +995,7 @@ export class Graph {
    * query, which is never the intent.
    */
   private applyConfig(config: GraphConfigPatch): this {
-    for (const [name, value] of Object.entries(config.limits ?? {}) as [
+    for (const [name, value] of Object.entries(expandTrailAlias(config.limits ?? {})) as [
       keyof GraphLimits,
       number | undefined,
     ][]) {

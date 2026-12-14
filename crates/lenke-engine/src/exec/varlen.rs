@@ -9,8 +9,10 @@
 //! is not a function of the current level — so the level recurrence in [`super::fastpath`] counts
 //! WALKS and only corrects to a trail at depth 3. Anything deeper comes through here.
 //!
-//! `StepBudget`/`guard_path_growth` are the resource bounds; `limits.trail` is ONE knob meaning
-//! both a per-source hop budget and a global row cap.
+//! `StepBudget`/`guard_path_growth` are the resource bounds. Since item 3717 (owner ruling Q9) they
+//! are two knobs: `limits.trail_hops`, a per-source hop budget (the stall guard), and
+//! `limits.trail_rows`, a per-expansion materialized-row cap (the OOM guard). Before, one
+//! `limits.trail` drove both.
 
 use super::nested::*;
 use super::render::*;
@@ -67,10 +69,10 @@ pub(super) fn var_length(
 ) -> Result<Batch, String> {
     // Anti-runaway budget: a per-path (WALK) `repeat`/var-length expansion fans out as
     // degree^depth, so on a dense graph it materializes billions of rows and OOM-kills
-    // the host. Cap the total emitted rows at `limits.trail` (the TS engine's guard, same
-    // default); the DFS stops descending once past it and we return a loud
-    // `E_RESOURCE_EXHAUSTED` rather than a truncated result.
-    let budget = store.limits().trail;
+    // the host. Cap the total emitted rows at `limits.trail_rows` (the OOM guard; the per-source
+    // hop budget is `StepBudget`'s `trail_hops`); the DFS stops descending once past it and we
+    // return a loud `E_RESOURCE_EXHAUSTED` rather than a truncated result.
+    let budget = store.limits().trail_rows;
     let empty = || {
         let mut slots: Vec<Col> = batch.slots.iter().map(|_| Col::Nodes(vec![])).collect();
         slots.push(Col::Nodes(vec![]));
@@ -133,15 +135,16 @@ pub(super) fn var_length(
     if sink.steps.exhausted() {
         return Err(format!(
             "E_RESOURCE_EXHAUSTED: variable-length traversal exceeded the trail limit of \
-             {budget} hops from a single source; add a tighter bound/`LIMIT`, make the \
-             pattern more selective, or raise the limit (ConfigId::LimitsTrail)"
+             {} hops from a single source; add a tighter bound/`LIMIT`, make the \
+             pattern more selective, or raise the limit (limits.trailHops)",
+            store.limits().trail_hops
         ));
     }
     if sink.keep.len() as u64 > budget {
         return Err(format!(
             "E_RESOURCE_EXHAUSTED: variable-length traversal exceeded the trail limit of \
              {budget} rows; add a tighter bound/`LIMIT`, dedup the frontier, or raise the \
-             limit (ConfigId::LimitsTrail)"
+             limit (limits.trailRows)"
         ));
     }
     let CollectEmit {
@@ -514,7 +517,7 @@ impl StepBudget {
     pub(super) fn new(store: &Store) -> Self {
         Self {
             steps: 0,
-            limit: store.limits().trail,
+            limit: store.limits().trail_hops,
             exhausted: false,
         }
     }
@@ -615,7 +618,7 @@ pub(super) fn var_length_count(
     // walk, which counts the same hops at the same points and raises `E_RESOURCE_EXHAUSTED` from
     // the error channel the fast-path chain does not have. Declining rather than answering is
     // what keeps the two engines agreeing on which queries raise; it costs the blown source's
-    // budget twice, which is bounded by `limits.trail` and only paid on a query that is about to
+    // budget twice, which is bounded by `limits.trail_hops` and only paid on a query that is about to
     // fail anyway.
     if emit.budget.exhausted() {
         return None;
@@ -1907,10 +1910,11 @@ pub(super) fn shortest_k_path(
         let mut node_stack = vec![start];
         let mut edge_stack: Vec<u32> = Vec::new();
         let mut used: Vec<u32> = Vec::new();
-        // The SAME ceiling the BFS selectors already honour (`limits.trail`), applied per source
+        // The materialized-trail ceiling (`limits.trail_rows`, the OOM guard), applied per source
         // row exactly as the var-length guard is (item 373). Before this, `SHORTEST k` was the one
-        // traversal shape with no bound on how many trails it could materialize.
-        let budget = store.limits().trail;
+        // traversal shape with no bound on how many trails it could materialize. It counts
+        // trails HELD, so it is the row knob, not the hop knob.
+        let budget = store.limits().trail_rows;
         let mut left = budget;
 
         collect_trails(
@@ -1933,7 +1937,7 @@ pub(super) fn shortest_k_path(
             return Err(format!(
                 "E_RESOURCE_EXHAUSTED: shortest-path trail enumeration exceeded the trail limit \
                  of {budget} trails from a single source; add a tighter bound/`LIMIT`, make the \
-                 pattern more selective, or raise the limit (ConfigId::LimitsTrail)"
+                 pattern more selective, or raise the limit (limits.trailRows)"
             ));
         }
         let mut end_ids: Vec<u32> = per_end.keys().copied().collect();

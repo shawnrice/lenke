@@ -706,10 +706,30 @@ describe('GQL: graph settings are constructor-only', () => {
 
   test('unnamed settings keep their defaults, and a bad ceiling is rejected', () => {
     expect(new Graph({ limits: { trail: 50 } }).config).toEqual({
-      limits: { range: 1_000_000, trail: 50, intermediate: 50_000_000, operatorChain: 1_024 },
+      limits: {
+        range: 1_000_000,
+        trailHops: 50,
+        trailRows: 50,
+        intermediate: 50_000_000,
+        operatorChain: 1_024,
+      },
       clock: null,
       parallelism: 1,
     });
+
+    // Owner ruling Q9 (item 3717): `trail` is a write-only alias for both trail limits, and an
+    // explicit `trailHops` / `trailRows` wins whatever the key order.
+    expect(new Graph({ limits: { trailHops: 7, trail: 50 } }).limits).toMatchObject({
+      trailHops: 7,
+      trailRows: 50,
+    });
+    expect(new Graph({ limits: { trail: 50, trailRows: 9 } }).limits).toMatchObject({
+      trailHops: 50,
+      trailRows: 9,
+    });
+    expect(new Graph({ limits: { trail: 50, trailHops: undefined } }).limits.trailHops).toBe(50);
+    expect('trail' in new Graph({ limits: { trail: 50 } }).limits).toBe(false);
+    expect(() => new Graph({ limits: { trail: 0 } })).toThrow();
 
     for (const bad of [0, -1, 1.5, Number.NaN]) {
       expect(() => new Graph({ limits: { range: bad } })).toThrow();

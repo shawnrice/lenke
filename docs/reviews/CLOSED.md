@@ -134162,6 +134162,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3717: SHIPPED (owner ruling Q9, part 1 of 4) — `limits.trail` split into `trailHops` (per source, the stall guard) and `trailRows` (per expansion, the OOM guard) in both engines; `trail` kept as a write-only alias setting both. Every existing read site now reads the knob its quantity names. No answer moves at the defaults
+
+The ruling: two knobs, always refuse, never truncate. `trailHops` applies on EVERY path, including the lean count walkers, with
+their hot-loop cost priced first. `trailRows` applies on materializing paths, and TS gains the row cap. Whether the
+distinct-endpoint walk gets a hop guard is decided after pricing. This item is the config split. The guards are the
+next three items.
+
+**Config.**
+
+- TS `GraphLimits` replaces `trail` with `trailHops` and `trailRows`. `GraphLimitsPatch` accepts `trail` as an alias.
+- `expandTrailAlias` (exported from core) applies the alias, with explicit keys winning whatever the key order. An
+  explicit `undefined` does not cancel the alias.
+- Wire ids: 7 is `trailHops` and 8 is `trailRows`. Native `ConfigId::LimitsTrail` (id 1) now sets both. The native
+  wrapper expands the alias host-side, so it means the same thing in both engines.
+- The next free id is 9.
+
+**Read sites.**
+
+- TS: both `matching.ts` hop checks (`trailEnds` and `trailEndsUnit`) read `trailHops`.
+- Native: `StepBudget` reads `trail_hops`, and `CollectEmit`'s global row cap reads `trail_rows`.
+- `SHORTEST k`'s per-source trail ceiling reads `trail_rows`, because it counts trails HELD.
+- The hop-exhaustion message printed the ROW figure, since both were one number. It now prints `trail_hops`.
+
+**THE MAP THE NEXT THREE ITEMS WORK FROM.** The smallest limit at which each engine answers, on 30 vertices with
+out-degree 3 (`packages/native/zz-q9-thresh.ts` in the item scratchpad). A threshold of 1 means no guard is reached:
+
+```text
+                                               trailHops ts/native   trailRows ts/native
+  (x)-[:R]->{1,3}(y) RETURN count(*)                1 / 1                 1 / 1
+  (x)-[:R]->{1,3}(y) RETURN x, y                   39 / 39                1 / 1170
+  ((x)-[:R]->(m)-[:R]->(y)){1,2} RETURN x, y      120 / 120               -
+  ((x)-[:R]->(m)-[:R]->(y)){1,2} RETURN count(*)  120 / 120               -
+  (x)-[:R]->{1,4}(y) RETURN count(*)                1 / 1                 1 / 1
+  (x:V)-[:R]->{1,4}(y) RETURN y.k                 120 / 1                 1 / 1
+  (x)-[:R]->{1,3}(y) RETURN DISTINCT y              1 / 1                 1 / 1
+```
+
+- The single-hop count runs NO hop guard in EITHER engine. On TS that is the level-count shortcut; on native it is the
+  level recurrence or `varlen_scan_walk`. The ruling puts the guard there.
+- `RETURN y.k` is a LIVE cross-engine divergence: TS raises at `trailHops` 119 and native answers at any limit.
+  Native's property-projection fast path walks without a guard.
+- `DISTINCT y` is unguarded in both, as `docs/design/trail-budget.md` §3 records for `DistinctEndpointEmit`.
+
+**Tests.**
+
+- New Rust `trail_config_ids_split_hops_from_rows_and_id_1_sets_both` and
+  `trail_rows_bounds_materializing_only_and_trail_hops_bounds_both`.
+- New `packages/native/src/trail-limits-split-q9.test.ts`, 7 tests: per-source hop thresholds of 39 and 120 in both
+  engines, the alias, explicit-key precedence in both engines, a row cap leaving a count alone, and native's row cap
+  across sources.
+- The `config-id-collision` and `scalar-functions` config tests were re-pinned.
+
+**Mutants: 9, all killed.**
+
+- Native:
+  - the row cap reads hops;
+  - `StepBudget` reads rows;
+  - the alias sets hops only;
+  - ids 7 and 8 swapped.
+- TS:
+  - the alias wins over a specific key;
+  - an `undefined` key cancels the alias;
+  - each of the two `matching.ts` hop sites reads rows;
+  - the wrapper skips alias expansion.
+- The first-site mutant SURVIVED the first test set. Only the multi-hop unit walker reaches it, so the unit row was added.
+
+GATES. `bun run fmt` / `fmt:check` / `lint` / `typecheck` 0; `cargo fmt --check` 0; clippy 0 (plain and `capi`);
+cargo 1601 + 4 + 13 + 727; core 575, gql 11924, gremlin 12333, native 3242, serialization 150, mcp 14; `bun run fuzz`
+57/0. The wasm needed `bun run build:wasm`: a stale artifact rejects ids 7 and 8 with `E_INVALID_VALUE`.
+
 ## Item 3716: SHIPPED (owner ruling Q5, "add the three names to TS") — the TS type-constraint vocabulary has native's ten names; `localtime`, `zoned_time` and `zoned_datetime` were missing, and TS also filed a stored time or zoned value under `string`
 
 Closes the 16th divergence item 2568 surfaced. The owner chose the narrow fix: add the three names to TS and leave

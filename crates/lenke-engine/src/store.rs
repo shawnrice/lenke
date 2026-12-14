@@ -1231,9 +1231,15 @@ struct InvariantRule {
 pub struct GraphLimits {
     /// Ceiling on `range(start, end [, step])` element count.
     pub range: u64,
-    /// Cap on total variable-length / `repeat` traversal rows a single expansion may
-    /// emit — the guard against exponential blowup on a dense graph (the TS engine's `trail`).
-    pub trail: u64,
+    /// The STALL guard (owner ruling Q9, item 3717): max hops a variable-length / `repeat`
+    /// expansion may take from ONE source. Counted whether or not the walk emits rows, because
+    /// a `count(*)` over a dense cyclic graph can run effectively forever with flat memory.
+    /// The TS engine's `trailHops`.
+    pub trail_hops: u64,
+    /// The OOM guard (owner ruling Q9): max rows one variable-length expansion may MATERIALIZE,
+    /// summed over its sources. Only paths that hold rows count against it. The TS engine's
+    /// `trailRows`.
+    pub trail_rows: u64,
     /// Ceiling on the intermediate frontier a fixed-length multi-segment scan may
     /// materialize before the trailing hop/LIMIT prunes it, in ROWS.
     ///
@@ -1282,7 +1288,8 @@ impl Default for GraphLimits {
     fn default() -> Self {
         Self {
             range: 1_000_000,
-            trail: 1_000_000,
+            trail_hops: 1_000_000,
+            trail_rows: 1_000_000,
             intermediate: 50_000_000,
             intermediate_cells: 200_000_000,
             operator_chain: 1_024,
@@ -1298,6 +1305,8 @@ impl Default for GraphLimits {
 #[repr(u32)]
 pub enum ConfigId {
     LimitsRange = 0,
+    /// The pre-Q9 single knob, kept as an ALIAS: setting it sets BOTH
+    /// [`ConfigId::LimitsTrailHops`] and [`ConfigId::LimitsTrailRows`].
     LimitsTrail = 1,
     LimitsIntermediate = 2,
     LimitsOperatorChain = 3,
@@ -1310,6 +1319,10 @@ pub enum ConfigId {
     /// the default). NOT a resource ceiling — a compute knob — but rides the same
     /// id-keyed setter so it needs no new FFI export. See [`Store::effective_parallelism`].
     Parallelism = 5,
+    /// [`GraphLimits::trail_hops`], the per-source hop budget (owner ruling Q9, item 3717).
+    LimitsTrailHops = 7,
+    /// [`GraphLimits::trail_rows`], the per-expansion materialized-row cap (owner ruling Q9).
+    LimitsTrailRows = 8,
 }
 
 impl ConfigId {
@@ -1323,6 +1336,8 @@ impl ConfigId {
             4 => Some(Self::LimitsDictMaxDistinct),
             5 => Some(Self::Parallelism),
             6 => Some(Self::LimitsIntermediateCells),
+            7 => Some(Self::LimitsTrailHops),
+            8 => Some(Self::LimitsTrailRows),
             _ => None,
         }
     }
@@ -1949,7 +1964,12 @@ impl Store {
     pub fn set_limit(&mut self, id: ConfigId, value: u64) {
         match id {
             ConfigId::LimitsRange => self.limits.range = value,
-            ConfigId::LimitsTrail => self.limits.trail = value,
+            ConfigId::LimitsTrail => {
+                self.limits.trail_hops = value;
+                self.limits.trail_rows = value;
+            }
+            ConfigId::LimitsTrailHops => self.limits.trail_hops = value,
+            ConfigId::LimitsTrailRows => self.limits.trail_rows = value,
             ConfigId::LimitsIntermediate => self.limits.intermediate = value,
             ConfigId::LimitsIntermediateCells => self.limits.intermediate_cells = value,
             ConfigId::LimitsOperatorChain => self.limits.operator_chain = value,

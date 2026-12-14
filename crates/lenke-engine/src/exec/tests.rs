@@ -10687,6 +10687,82 @@ fn a_group_count_raises_when_one_source_exceeds_the_hop_budget() {
     );
 }
 
+/// Owner ruling Q9 (item 3717): `limits.trail` was one knob driving two quantities. It is now
+/// `trail_hops` (per source, the stall guard) and `trail_rows` (per expansion, the OOM guard),
+/// with the old id 1 kept as an alias that sets both.
+#[test]
+fn trail_config_ids_split_hops_from_rows_and_id_1_sets_both() {
+    use crate::store::ConfigId;
+    assert_eq!(ConfigId::from_u32(7), Some(ConfigId::LimitsTrailHops));
+    assert_eq!(ConfigId::from_u32(8), Some(ConfigId::LimitsTrailRows));
+    assert_eq!(ConfigId::from_u32(9), None);
+    let mut store = dense_store(4, 2);
+    store.set_limit(ConfigId::LimitsTrail, 77);
+    assert_eq!(
+        (store.limits().trail_hops, store.limits().trail_rows),
+        (77, 77)
+    );
+    store.set_limit(ConfigId::LimitsTrailHops, 5);
+    assert_eq!(
+        (store.limits().trail_hops, store.limits().trail_rows),
+        (5, 77)
+    );
+    store.set_limit(ConfigId::LimitsTrailRows, 6);
+    assert_eq!(
+        (store.limits().trail_hops, store.limits().trail_rows),
+        (5, 6)
+    );
+}
+
+/// Each knob governs ONLY its own quantity. A row cap far below the answer leaves a count (which
+/// holds no rows) alone and refuses the materializing walk; a hop budget far below one source's
+/// walk refuses both.
+#[test]
+fn trail_rows_bounds_materializing_only_and_trail_hops_bounds_both() {
+    use crate::store::ConfigId;
+    let count = "MATCH (x)-[:R]->{1,3}(y) RETURN count(*) AS c";
+    let rows = "MATCH (x)-[:R]->{1,3}(y) RETURN x, y";
+    let mut store = dense_store(60, 3);
+    let truth = match crate::exec::try_run(&opt_plan(count, &store), &store)
+        .unwrap()
+        .rows
+        .iter()
+        .next()
+        .expect("one row")[0]
+    {
+        Value::Num(x) => x,
+        ref o => panic!("{o:?}"),
+    };
+    assert!(truth > 400.0, "the fixture must fan out: {truth}");
+    assert!(crate::exec::try_run(&opt_plan(rows, &store), &store).is_ok());
+
+    // Rows capped well under the answer, hops unbounded.
+    store.set_limit(ConfigId::LimitsTrailRows, 100);
+    store.set_limit(ConfigId::LimitsTrailHops, 100_000_000);
+    let got = crate::exec::try_run(&opt_plan(count, &store), &store);
+    assert_eq!(
+        got.map(|r| format!("{:?}", r.rows.iter().next().expect("one row")[0])),
+        Ok(format!("Num({truth:?})")),
+        "a count holds no rows, so the row cap must not touch it"
+    );
+    let err = crate::exec::try_run(&opt_plan(rows, &store), &store)
+        .expect_err("over the row cap, the materializing walk must refuse");
+    assert!(
+        err.starts_with("E_RESOURCE_EXHAUSTED") && err.contains("100 rows"),
+        "{err}"
+    );
+
+    // Hops capped under one source's walk, rows unbounded.
+    store.set_limit(ConfigId::LimitsTrailRows, 100_000_000);
+    store.set_limit(ConfigId::LimitsTrailHops, 4);
+    let err = crate::exec::try_run(&opt_plan(rows, &store), &store)
+        .expect_err("over the hop budget, the materializing walk must refuse");
+    assert!(
+        err.starts_with("E_RESOURCE_EXHAUSTED") && err.contains("4 hops"),
+        "{err}"
+    );
+}
+
 /// The budget is PER SOURCE, which is the whole point: a query with many cheap sources must
 /// answer even though its TOTAL hop count is far over the limit. A global counter would
 /// refuse this, and refusing it is the original divergence — TS answers it.

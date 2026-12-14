@@ -977,7 +977,8 @@ fn trail_limit_caps_runaway_traversal_and_is_configurable() {
             ));
     }
     let mut st = crate::ndjson::from_ndjson(&nd).unwrap();
-    assert_eq!(st.limits().trail, 1_000_000); // TS-engine-matching default
+    assert_eq!(st.limits().trail_hops, 1_000_000); // TS-engine-matching default
+    assert_eq!(st.limits().trail_rows, 1_000_000);
 
     let run_q = |st: &crate::store::Store, q: &str| {
         let plan = crate::opt::optimize_indexed(super::parse(q).unwrap(), st);
