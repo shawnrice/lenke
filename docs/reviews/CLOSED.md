@@ -175941,7 +175941,7 @@ Mutants:
 GATES. `bun run fmt:check` / `lint` / `check` 0; core `bun test` 514 / 0; gremlin 2948 / 0; gql 5852 / 0;
 `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.
 
-## Item 2850: PRICED, BLOCKED ON AN OWNER DECISION — the TS graph costs 1,076 bytes per EDGE and 759 per node; interning single-label edge `Set`s would save 256 B/edge (24%), but sharing a label set changes what an in-place `edge.labels.add()` does, which is inside the OPEN `label-index-vs-setter` decision
+## Item 2850: ~~PRICED, BLOCKED ON AN OWNER DECISION~~ **DECIDED 2026-12-13 (owner, Q17): `labels` on edges AND vertices returns a `ReadOnlySet` (a `Set` subclass whose mutators throw), the edge setter goes with the vertex one, label sets are interned centrally. Not yet built. And ~~the 256 B/edge~~ is mostly ALREADY TAKEN by items 2854/2859 (lazy `sole`); what remains is the per-element `Set` a public `.labels` read builds. A read-only subclass measured within noise of a plain `Set` on reads.** — the TS graph costs 1,076 bytes per EDGE and 759 per node; interning single-label edge `Set`s would save 256 B/edge (24%), but sharing a label set changes what an in-place `edge.labels.add()` does, which is inside the OPEN `label-index-vs-setter` decision
 
 ### THE MEASUREMENT (`@lenke/core`, 100,000 vertices x 5 = 500,000 edges, edges WITH ids, after two `Bun.gc(true)`)
 
