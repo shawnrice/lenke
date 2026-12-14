@@ -1447,9 +1447,9 @@ pub(super) fn try_streamed_fold(
         // `stddev_pop` / `stddev_samp`: per group `(sum, sum of squares, count)` — exactly the
         // three running values `aggregate`'s StddevPop/StddevSamp arm keeps (item 2663).
         Moments(Vec<(f64, f64, u64)>),
-        // `min` / `max`: per group the best value so far, and (Gremlin's `numeric_only`) whether
-        // the group is numeric — `fold_grouped`'s `best` and `is_num_group` (item 2667).
-        Best(Vec<Option<Value>>, Vec<Option<bool>>),
+        // `min` / `max`: per group the best value so far, and (Gremlin's `numeric_only`) the group's comparable class
+        // (`scalar::comparable_class`; owner ruling 2026-12-13, Q2) — `fold_grouped`'s `best` and `is_num_group`.
+        Best(Vec<Option<Value>>, Vec<Option<u8>>),
         // `percentile_cont` / `percentile_disc`: per group, the count of each finite value (by
         // its bits), and which zero signs it has seen (bit 0: `0.0`, bit 1: `-0.0`) (item 2670).
         Pct(Vec<PctGroup>, Vec<u8>),
@@ -1941,9 +1941,9 @@ pub(super) fn try_streamed_fold(
                         let x = data[i];
                         if agg.numeric_only {
                             match is_num_group[0] {
-                                None => is_num_group[0] = Some(true),
-                                Some(false) => return None,
-                                Some(true) => {}
+                                None => is_num_group[0] = Some(0),
+                                Some(0) => {}
+                                Some(_) => return None,
                             }
                         }
                         match &mut best[0] {
@@ -1980,9 +1980,9 @@ pub(super) fn try_streamed_fold(
                             let g = group_of.get(i).map_or(0, |&g| g as usize);
                             if agg.numeric_only {
                                 match is_num_group[g] {
-                                    None => is_num_group[g] = Some(true),
-                                    Some(false) => return None,
-                                    Some(true) => {}
+                                    None => is_num_group[g] = Some(0),
+                                    Some(0) => {}
+                                    Some(_) => return None,
                                 }
                             }
                             match &mut best[g] {
@@ -2013,10 +2013,10 @@ pub(super) fn try_streamed_fold(
                             return None;
                         }
                         if agg.numeric_only {
-                            let is_num = matches!(v, Value::Num(_));
+                            let class = super::scalar::comparable_class(&v);
                             match is_num_group[g] {
-                                None => is_num_group[g] = Some(is_num),
-                                Some(prev) if prev != is_num => return None,
+                                None => is_num_group[g] = Some(class),
+                                Some(prev) if prev != class => return None,
                                 _ => {}
                             }
                         }
@@ -2202,24 +2202,21 @@ pub(super) fn fold_grouped(
             // NaN stays a number (cmp_total: NaN greatest).
             let want_min = agg.func == AggFn::Min;
             let mut best: Vec<Option<Value>> = vec![None; n_groups];
-            // Each group's established "is this a numeric group?" from its first non-null
-            // value; a later value of the other kind is the cross-type fault.
-            let mut is_num_group: Vec<Option<bool>> = vec![None; n_groups];
+            // A Gremlin group's values must be MUTUALLY COMPARABLE (owner ruling 2026-12-13, Q2): every earlier value
+            // matched the group's best, so a value whose class differs from the best's is the cross-type fault —
+            // numbers, strings, booleans, one temporal kind each, as TinkerPop's ClassCastException draws it.
             for (i, &g) in group_of.iter().enumerate() {
                 let v = col.value_at(i);
                 if v.is_null() {
                     continue;
                 }
                 if agg.numeric_only {
-                    let is_num = matches!(v, Value::Num(_));
-                    match is_num_group[g as usize] {
-                        None => is_num_group[g as usize] = Some(is_num),
-                        Some(prev) if prev != is_num => {
-                            return Err("min()/max() cannot compare across types \
-                                        (a number and a non-number in the same group)"
-                                .into());
+                    if let Some(cur) = &best[g as usize] {
+                        if super::scalar::comparable_class(cur)
+                            != super::scalar::comparable_class(&v)
+                        {
+                            return Err(super::scalar::cross_type_error(cur, &v));
                         }
-                        _ => {}
                     }
                 }
                 match &best[g as usize] {

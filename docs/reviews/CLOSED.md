@@ -134161,6 +134161,61 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3710: FIXED (owner ruling 2026-12-13, Q2; TS + Rust Gremlin) — `min()`/`max()` over values that are NOT MUTUALLY COMPARABLE raise in both engines, as TinkerPop does; native's rule widened from "number vs non-number" to TinkerPop's classes, and its `min(local)`/`max(local)` stopped answering `[null]` for strings
+
+**GROUND TRUTH** (gremlin-console 3.7.3):
+
+- `max('a', true)` throws `ClassCastException`, so the rule is NOT "numeric", it is mutual comparability.
+- `min(local)` of `[1, 'a']` throws.
+- `max(local)` of `['a','b']` is `[b]`.
+- `max(true, false)` is `[true]`.
+
+**BEFORE.**
+
+- TS total-ordered every mixed stream (`['zzz']` over 10, "zzz", 30, 20), deliberately and with docstrings saying so (item
+  2621's three `test.failing` rows).
+- Native faulted only on a number beside a non-number. It answered `[true]` for `max('a', true)` and `[1]` for
+  `min(local)` of `[1, 'a']`, and its `list_min` / `list_max` kept NUMBERS only, so `max(local)` of `['a','b']` was
+  `[null]`.
+
+**THE RULE, ONE DEFINITION PER ENGINE, KEPT IN LOCKSTEP.** The comparable class is: a number, a string, a boolean, one
+temporal kind each, a list, an element, a map. TS: `comparableClass` / `assertMutuallyComparable`
+(`executor/aggregation.ts`). Native: `comparable_class` / `cross_type_error` (`exec/scalar.rs`).
+
+- **The check needs no state:** every earlier value matched the fold's `best`, so comparing a new value's class with
+  `best`'s at the comparison IS the check. It is called at all eight TS fold sites (`aggregateComparable`, the group
+  reducer, the three fused-values folds, `reduceComparable`, which `min(local)`/`max(local)` use, `walk-count-reduce`,
+  `tagged-start-group-count`). A `typeof` short-circuit keeps the number path to one comparison.
+- **Native:** `Acc::Best` carries a class (`u8`) in place of `is_num_group`'s `bool`. The typed fast paths decline on a
+  mismatch, as before, and the general fold raises. `list_min` / `list_max` (Gremlin-only, emitted solely by
+  `gremlin.rs`) have their own branch: nulls skipped, the class check, `cmp_total`.
+- **The message is the same text in both engines, with its two type names SORTED:** `min()/max() cannot compare across
+types (got a number and a string)`. The first version named them in visit order, and fused / generic route pairs
+  then raised DIFFERENT messages over the same values, because walk order is not contracted. Found by four tests
+  comparing those routes.
+
+**TESTS.** Item 2621's three `test.failing` rows are promoted. Its TS "before-picture" row now asserts the raise. New in
+that file: string beside boolean, `min(local)` of a mixed list, `max(local)`/`min(local)` over strings, and the
+SAME-MESSAGE row across engines. Nine TS files carried fixtures mixing a string into numbers to cover the old total
+order, and each is re-pinned:
+
+- `local-edge-reduce` (the item-3076 dense-threshold rows) and `group-edge-values` (item 3075's signed zeros), where the
+  string was incidental: the fixture is now homogeneous by default, and a `withString` build backs a new
+  raises-on-both-routes row.
+- `order-before-reducer`, `projected-aggregate`, `tagged-start-group-count`: compare route OUTCOMES (rows or the same
+  raised message).
+- `walk-count-reduce`'s decline table gains a `'raises'` state.
+- `hardening` and `fused-values-aggregate` assert the raise.
+
+Mutants: TS guard off (7 gremlin + 5 native fails); TS message unsorted (10); native class collapsed so a string and
+a boolean are one class (1); native `local` back to numeric-only (1). All KILLED.
+
+NOT IN SCOPE, NOTED: native `list_sum` / `list_mean` (`sum(local)`) still keep numbers only and ignore a string, where
+TinkerPop raises. That is a `sum` question, not this ruling's.
+
+GATES. `cargo test --release` 1597 + 727 + 13 + 4; clippy / `cargo fmt --check` 0; `fmt:check` / `lint` / `typecheck`
+0; gremlin 12320, native 3131, gql 11826, 0 fail; `bun run fuzz` 57 / 0.
+
 ## Item 3709: FIXED (owner ruling 2026-12-13, Q3; TS + Rust Gremlin) — `by('k')` on a value that is not an Element or a Map RAISES in both engines, as TinkerPop does: `The by("k") modulator can only be applied to a traverser that is an Element or a Map`
 
 **GROUND TRUTH** (gremlin-console 3.7.3, modern graph). It raises `IllegalStateException` for `dedup`, `order`,

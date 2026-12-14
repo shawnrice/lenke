@@ -138,8 +138,10 @@ describe('the ORDER is the engine total order, not a numeric compare', () => {
 
     expect(() => toArray(traversal(V(), values('k'), sum()), g)).toThrow();
     expect(() => toArray(traversal(V(), values('k'), mean()), g)).toThrow();
-    // …while max/min handle the mixed stream through the total order.
-    expect(() => toArray(traversal(V(), values('k'), max()), g)).not.toThrow();
+    // …and max/min RAISE on it too: a number and a string are not mutually comparable (owner ruling 2026-12-13, Q2).
+    expect(() => toArray(traversal(V(), values('k'), max()), g)).toThrow(
+      /cannot compare across types/,
+    );
   });
 });
 

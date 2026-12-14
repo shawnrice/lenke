@@ -1,4 +1,4 @@
-import { type Edge, HAS_SURROGATE, isElement, type Graph } from '@lenke/core';
+import { type Edge, HAS_SURROGATE, isElement, isTemporal, type Graph } from '@lenke/core';
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import type { By, Predicate, Step } from '../ast.js';
@@ -7,6 +7,7 @@ import type { HopWalk } from './hop-values.js';
 import {
   evalBy,
   extend,
+  gremlinTypeName,
   isSliceable,
   NO_VALUE,
   type RunContext,
@@ -67,6 +68,50 @@ export const aggregateNumber = function* (
 // NaN sorts greatest, and a mixed stream is decided by the deterministic type rank. This
 // matches the native engine AND TinkerPop (which orders any Comparable); an earlier
 // numeric-only guard faulted on `values('name').min()`, diverging from both.
+/** The class a `min()`/`max()` value is comparable WITHIN: numbers, strings, booleans, one temporal kind each. */
+const comparableClass = (v: unknown): string => {
+  const ty = typeof v;
+
+  if (ty !== 'object') {
+    return ty;
+  }
+
+  if (isTemporal(v)) {
+    return `temporal:${v.kind}`;
+  }
+
+  // The same classes as native `comparable_class`: a list, an element, and a map / row object each its own.
+  if (Array.isArray(v)) {
+    return 'list';
+  }
+
+  return isElement(v) ? 'element' : 'object';
+};
+
+/**
+ * `min()`/`max()` over values that are NOT mutually comparable RAISES (owner ruling 2026-12-13, Q2), as TinkerPop 3.7.3
+ * does (`ClassCastException`: a number and a string, a string and a boolean, `min(local)` of `[1, 'a']`) and as the
+ * native engine does (`exec/aggregation.rs`, the same classes). Homogeneous strings, booleans or one temporal kind
+ * still fold by the total order. Called at every fold's comparison: `best` carries the group's class, since every
+ * earlier value matched it, so comparing the two is the whole check. The `typeof` short-circuit keeps the number
+ * path a single comparison.
+ */
+export const assertMutuallyComparable = (v: unknown, best: unknown): void => {
+  if (typeof v === typeof best && typeof v !== 'object') {
+    return;
+  }
+
+  if (comparableClass(v) !== comparableClass(best)) {
+    // The two names in a FIXED (sorted) order: which one a fold met first is walk order, which is not contracted, so
+    // a message naming them in visit order would differ between two routes over the same values.
+    const [a, b] = [gremlinTypeName(best), gremlinTypeName(v)].sort();
+
+    throw new LenkeError(`min()/max() cannot compare across types (got ${a} and ${b})`, {
+      code: ErrorCode.InvalidValue,
+    });
+  }
+};
+
 export const aggregateComparable = function* (
   stream: Iterable<Traverser<unknown>>,
   kind: 'min' | 'max',
@@ -83,6 +128,7 @@ export const aggregateComparable = function* (
       best = t.value;
       sawNonNull = true;
     } else {
+      assertMutuallyComparable(t.value, best);
       const c = compareTotal(t.value, best);
 
       if (kind === 'min' ? c < 0 : c > 0) {
@@ -135,6 +181,7 @@ export const stepGroupReducer = (
   } else if (acc.folded === 0) {
     acc.best = x;
   } else {
+    assertMutuallyComparable(x, acc.best);
     const c = compareTotal(x, acc.best);
 
     if (kind === 'min' ? c < 0 : c > 0) {
@@ -446,6 +493,7 @@ export const foldProjectedMinMax = (values: HopWalk, kind: 'min' | 'max'): unkno
           continue;
         }
 
+        assertMutuallyComparable(v, best);
         const c = compareTotal(v, best);
 
         if (kind === 'min' ? c < 0 : c > 0) {
@@ -472,6 +520,7 @@ export const foldProjectedMinMax = (values: HopWalk, kind: 'min' | 'max'): unkno
       continue;
     }
 
+    assertMutuallyComparable(v, best);
     const c = compareTotal(v, best);
 
     if (kind === 'min' ? c < 0 : c > 0) {
@@ -1158,6 +1207,7 @@ export const fusedValuesAggregate = function* (
       continue;
     }
 
+    assertMutuallyComparable(v, best);
     const c = compareTotal(v, best);
 
     if (kind === 'min' ? c < 0 : c > 0) {
@@ -1816,6 +1866,7 @@ const reduceComparable = (items: readonly unknown[], kind: 'min' | 'max'): unkno
       continue;
     }
 
+    assertMutuallyComparable(x, best);
     const c = compareTotal(x, best);
 
     if (kind === 'min' ? c < 0 : c > 0) {

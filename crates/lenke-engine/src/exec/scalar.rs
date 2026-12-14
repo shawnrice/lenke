@@ -18,6 +18,55 @@ use crate::batch::Col;
 use crate::gstr::GStr;
 use crate::value::{self, Value};
 
+/// A Gremlin value's type as a fault names it — the TS engine's `gremlinTypeName` (`executor/runtime.ts`), name for
+/// name: the `by('k')` fault (Q3) and the `min()`/`max()` cross-type fault (Q2) read the same in both engines.
+pub(crate) fn gremlin_type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::List(_) => "a list",
+        Value::Temporal(_) => "a temporal value",
+        Value::Str(_) => "a string",
+        Value::Num(_) => "a number",
+        Value::Bool(_) => "a boolean",
+        _ => "an unsupported value",
+    }
+}
+
+/// The class a Gremlin `min()`/`max()` value is comparable WITHIN (owner ruling 2026-12-13, Q2), as TinkerPop's
+/// `ClassCastException` draws it: numbers, strings, booleans, and one temporal kind each. The TS twin is
+/// `comparableClass` (`executor/aggregation.ts`).
+pub(crate) fn comparable_class(v: &Value) -> u8 {
+    use crate::temporal::TemporalKind as K;
+    match v {
+        Value::Num(_) => 0,
+        Value::Str(_) => 1,
+        Value::Bool(_) => 2,
+        Value::List(_) => 3,
+        Value::Record(_) | Value::Map(_) => 4,
+        Value::Node(_) | Value::Edge(_) => 5,
+        Value::Null => 6,
+        Value::Temporal(t) => match t.kind() {
+            K::Date => 10,
+            K::Time => 11,
+            K::DateTime => 12,
+            K::ZonedTime => 13,
+            K::ZonedDateTime => 14,
+            K::Duration => 15,
+        },
+    }
+}
+
+/// The cross-type `min()`/`max()` fault, its two type names in SORTED order: which one a fold met first is walk
+/// order, which is not contracted. The same text as the TS engine's `assertMutuallyComparable`.
+pub(crate) fn cross_type_error(a: &Value, b: &Value) -> String {
+    let mut names = [gremlin_type_name(a), gremlin_type_name(b)];
+    names.sort_unstable();
+    format!(
+        "min()/max() cannot compare across types (got {} and {})",
+        names[0], names[1]
+    )
+}
+
 /// The GQL type of a value, as a type error names it: `requires a number (got a string)` (owner ruling 2026-12-13,
 /// Q6). KEEP IN LOCKSTEP with the TS `typeName` (`packages/gql/src/executor/scalars.ts`): the two engines name every
 /// type the same, so a faulting query reads the same in both. A temporal is named by its kind; a record and a map are
@@ -69,15 +118,7 @@ pub(super) fn call_scalar_checked(name: &str, args: &[Value]) -> Result<Value, S
                     Value::Str(k) => k.to_string(),
                     _ => String::new(),
                 };
-                let got = match other {
-                    Value::Null => "null",
-                    Value::List(_) => "a list",
-                    Value::Temporal(_) => "a temporal value",
-                    Value::Str(_) => "a string",
-                    Value::Num(_) => "a number",
-                    Value::Bool(_) => "a boolean",
-                    _ => "an unsupported value",
-                };
+                let got = gremlin_type_name(other);
                 Err(format!(
                     "E_INVALID_VALUE: The by(\"{key}\") modulator can only be applied to a traverser that is an \
                      Element or a Map (got {got})"

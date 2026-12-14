@@ -2,7 +2,7 @@ import type { Graph } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { compareTotal } from '../predicates.js';
-import type { GroupReducerKind } from './aggregation.js';
+import { assertMutuallyComparable, type GroupReducerKind } from './aggregation.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { groupOverWeighted, tallyWeightedGroupCount } from './projection.js';
 import { NO_VALUE } from './runtime.js';
@@ -573,6 +573,7 @@ const firstSeenExtreme = (
       best = x;
       seen = true;
     } else {
+      assertMutuallyComparable(x, best);
       const c = compareTotal(x, best);
 
       if (kind === 'min' ? c < 0 : c > 0) {

@@ -377,7 +377,7 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     }
   }
 
-  test('min/max: strings under the total order, and a -0 / 0 tie keeps the first-seen value', () => {
+  test('min/max: a -0 / 0 tie keeps the first-seen value, and a number with a string RAISES on both routes', () => {
     const t = new Graph();
 
     for (const [id, n] of [
@@ -415,6 +415,15 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
         values(key),
         reducer(),
       );
+
+      // `n` mixes numbers and strings: min/max over them RAISE (owner ruling 2026-12-13, Q2), from the fused fold and
+      // the generic pipeline alike. `m` is numbers only, so it still answers, and its -0 / 0 tie is the point.
+      if (key === 'n') {
+        expect(() => taggedStartGroupCount(fused, t)).toThrow(/cannot compare across types/);
+        expect(() => toArray(generic, t)).toThrow(/cannot compare across types/);
+        continue;
+      }
+
       const [got] = taggedStartGroupCount(fused, t) ?? [];
       const [want] = toArray(generic, t);
 
@@ -422,12 +431,26 @@ describe('start-keyed groupCount from walk counts (item 2943)', () => {
     }
   });
 
-  test('min/max decline a list value (values(k) of a list is not one value); the pipeline still answers', () => {
+  test('min/max decline a list value (values(k) of a list is not one value); the pipeline decides', () => {
     const fused = traversal(V(), as_('t'), out('E'), select('t'), values('k'), min());
     const generic = traversal(V(), identity(), as_('t'), out('E'), select('t'), values('k'), min());
+    const outcome = (f: () => unknown): string => {
+      try {
+        return JSON.stringify(f());
+      } catch (error) {
+        return `RAISED ${(error as Error).message}`;
+      }
+    };
 
-    expect(taggedStartGroupCount(fused, g)).toBeUndefined();
-    expect(JSON.stringify(toArray(fused, g))).toBe(JSON.stringify(toArray(generic, g)));
+    // The rung must never ANSWER here: it declines on the list or, meeting the fixture's string beside a number first,
+    // raises the mutual-comparability fault (owner ruling 2026-12-13, Q2) — the pipeline's outcome either way.
+    // `JSON.stringify(undefined)` is `undefined`, not a string — so a decline reads back as `undefined` here.
+    const rung = outcome(() => taggedStartGroupCount(fused, g)) as string | undefined;
+
+    expect(
+      rung === undefined || rung.startsWith('RAISED min()/max() cannot compare across types'),
+    ).toBe(true);
+    expect(outcome(() => toArray(fused, g))).toBe(outcome(() => toArray(generic, g)));
   });
 
   test('dedup().count() declines a dedup with a by or labels, and a local count', () => {

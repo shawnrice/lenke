@@ -1934,6 +1934,46 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
                     .collect();
                 return Ok(Col::Gen(out));
             }
+            // Gremlin `min(local)` / `max(local)` (owner ruling 2026-12-13, Q2): the list's non-null elements must be
+            // MUTUALLY COMPARABLE, as TinkerPop's ClassCastException draws it (`min(local)` of `[1, 'a']` raises), and
+            // a homogeneous non-numeric list folds by the total order (`max(local)` of `['a', 'b']` is `'b'`). These used
+            // to keep the NUMBERS only, answering `[null]` for a list of strings. A scalar cell is a one-element list.
+            if matches!(name.as_str(), "list_min" | "list_max") {
+                let arg = eval(&args[0], store, batch)?;
+                let want_min = name == "list_min";
+                let n = batch.rows();
+                let mut out: Vec<Value> = Vec::with_capacity(n);
+                for i in 0..n {
+                    let cell = arg.value_at(i);
+                    let items: Vec<Value> = match cell {
+                        Value::List(items) => items,
+                        Value::Null => Vec::new(),
+                        other => vec![other],
+                    };
+                    let mut best: Option<Value> = None;
+                    for v in items {
+                        if v.is_null() {
+                            continue;
+                        }
+                        match &best {
+                            None => best = Some(v),
+                            Some(cur) => {
+                                if super::scalar::comparable_class(cur)
+                                    != super::scalar::comparable_class(&v)
+                                {
+                                    return Err(super::scalar::cross_type_error(cur, &v));
+                                }
+                                let ord = value::cmp_total(&v, cur);
+                                if (want_min && ord.is_lt()) || (!want_min && ord.is_gt()) {
+                                    best = Some(v);
+                                }
+                            }
+                        }
+                    }
+                    out.push(best.unwrap_or(Value::Null));
+                }
+                return Ok(Col::Gen(out));
+            }
             if matches!(
                 name.as_str(),
                 "list_sum" | "list_mean" | "list_min" | "list_max"

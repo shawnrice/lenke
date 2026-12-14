@@ -646,7 +646,7 @@ export const vertexDegreeTestOf = (
 // first emitted result. A projection that yields nothing — an absent property or an
 // empty sub-traversal — returns {@link NO_VALUE} (a stored `null` is a value, kept).
 /** What a by('k') fault says it got — the same names native uses (`gremlin_type_name`). */
-const gremlinTypeName = (v: unknown): string => {
+export const gremlinTypeName = (v: unknown): string => {
   if (v === null || v === undefined) {
     return 'null';
   }

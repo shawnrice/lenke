@@ -374,7 +374,7 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
         return `raised: ${String(error)}`;
       }
     };
-    const cases: [string, unknown, unknown, Record<string, boolean>][] = [
+    const cases: [string, unknown, unknown, Record<string, boolean | 'raises'>][] = [
       // [name, n(a), n(b), which reducers must DECLINE]
       ['small ints', 3, -4, { sum: false, mean: false, min: false, max: false }],
       ['fraction', 0.1, 0.2, { sum: true, mean: true, min: false, max: false }],
@@ -384,7 +384,9 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
         2 ** 52 + 2,
         { sum: true, mean: true, min: false, max: false },
       ],
-      ['string', 'x', 1, { sum: true, mean: true, min: false, max: false }],
+      // min/max over a number and a string RAISE (owner ruling 2026-12-13, Q2): the fusion does not decline them,
+      // it raises — exactly as the generic route, which the outcome comparison below checks.
+      ['string', 'x', 1, { sum: true, mean: true, min: 'raises', max: 'raises' }],
       ['-0 against 0', -0, 0, { sum: false, mean: false, min: true, max: true }],
       ['a list', [1], 2, { sum: true, mean: true, min: true, max: true }],
       ['nulls', null, null, { sum: false, mean: false, min: false, max: false }],
@@ -403,7 +405,12 @@ describe('both / multi-label hop chains under a values reducer, from walk counts
           const fast = traversal(V(), out('E'), out('E'), values('n'), reducer());
           const generic = traversal(V(), out('E'), identity(), out('E'), values('n'), reducer());
 
-          expect(walkCountReduce(fast, t) === undefined).toBe(declines[rn]);
+          if (declines[rn] === 'raises') {
+            expect(() => walkCountReduce(fast, t)).toThrow(/cannot compare across types/);
+          } else {
+            expect(walkCountReduce(fast, t) === undefined).toBe(declines[rn]);
+          }
+
           // `-0` TAGGED: `JSON.stringify` writes it as `0`, which would blind the comparison to the one value the
           // min / max gate exists for.
           const show = (x: unknown): string =>

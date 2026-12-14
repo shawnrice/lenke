@@ -263,9 +263,11 @@ describe('item 3075: a vertex-hop min / max from the dense neighbour table keeps
    * compare equal: `0` and `-0`. Each group here meets both, in both edge orders, so a dense path that took `-0` would
    * keep the wrong zero for one of them. Compared with `Object.is`, because an equality matcher may not separate them.
    */
-  const build = (): Graph => {
+  // `withString` puts a STRING among the numbers: min/max over a number and a string RAISES (owner ruling 2026-12-13,
+  // Q2), so the signed-zero rows use numbers only and the mixed case is its own test below.
+  const build = (withString = false): Graph => {
     const g = new Graph();
-    const vals: unknown[] = [0, -0, 0, -0, 5, -3, null, 'x'];
+    const vals: unknown[] = [0, -0, 0, -0, 5, -3, null, withString ? 'x' : 9];
 
     for (let i = 0; i < 8; i += 1) {
       g.addVertex({ id: `n${i}`, labels: ['N'], properties: { n: vals[i] } });
@@ -347,6 +349,38 @@ describe('item 3075: a vertex-hop min / max from the dense neighbour table keeps
       });
     }
   }
+
+  test('a group mixing a number and a string RAISES on both routes (Q2)', () => {
+    const mixed = build(true);
+    const raise = /cannot compare across types \(got a number and a string\)/;
+
+    for (const reducer of [min, max]) {
+      expect(() =>
+        toArray(
+          traversal(
+            V(),
+            hasLabel('S'),
+            group()
+              .by('k')
+              .by(traversal(out(), values('n'), reducer())),
+          ),
+          mixed,
+        ),
+      ).toThrow(raise);
+      expect(() =>
+        toArray(
+          traversal(
+            V(),
+            hasLabel('S'),
+            group()
+              .by('k')
+              .by(traversal(out(), identity(), values('n'), reducer())),
+          ),
+          mixed,
+        ),
+      ).toThrow(raise);
+    }
+  });
 
   test('per-member: each s-vertex alone keeps the zero its iterator meets first', () => {
     for (const [hop, reducer] of [

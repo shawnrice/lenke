@@ -141,11 +141,19 @@ describe('hardening G7-G9: comparison/order/aggregation reject incomparable type
     expect(arr(run(traversal(inject(3, 'a', 1), order()), new Graph()))).toEqual([1, 3, 'a']);
   });
 
-  test('min()/max() TOTAL-order any comparable (consistent with order(), like TinkerPop)', () => {
-    // Not numeric-only: min/max use the same total order as order() above — numbers
-    // before strings — so a mixed stream reduces deterministically instead of faulting.
-    expect(arr(run(traversal(inject(3, 'a'), min()), new Graph()))).toEqual([3]);
-    expect(arr(run(traversal(inject(3, 'a'), max()), new Graph()))).toEqual(['a']);
+  test('min()/max() over values that are NOT mutually comparable raise, like TinkerPop (Q2)', () => {
+    // A number and a string: TinkerPop throws ClassCastException, and so does native (owner ruling 2026-12-13, Q2).
+    // order() above keeps its total order — sorting is not min/max. Homogeneous strings still reduce.
+    expect(() => arr(run(traversal(inject(3, 'a'), min()), new Graph()))).toThrow(
+      /cannot compare across types/,
+    );
+    expect(() => arr(run(traversal(inject(3, 'a'), max()), new Graph()))).toThrow(
+      /cannot compare across types/,
+    );
+    expect(() => arr(run(traversal(inject('a', true), max()), new Graph()))).toThrow(
+      /cannot compare across types/,
+    );
+    expect(arr(run(traversal(inject('a', 'b'), max()), new Graph()))).toEqual(['b']);
   });
 
   test('sum() of a non-numeric value throws', () => {

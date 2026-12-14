@@ -70,7 +70,7 @@ const SHAPES: [string, Mk][] = [
     (o) => traversal(V(), out('E'), values('n'), order(), ...id(o), count()),
   ],
   [
-    'values(n).order().max() (strings beat numbers)',
+    'values(n).order().max() (numbers and strings: raises on both routes)',
     (o) => traversal(V(), values('n'), order(), ...id(o), max()),
   ],
   [
@@ -92,6 +92,15 @@ const SHAPES: [string, Mk][] = [
 ];
 
 // `toEqual` cannot tell -0 from 0; the tie cases are exactly where a dropped sort could pick the other one.
+/** A route's OUTCOME: its rows, or the message it raised — so two routes are compared even where both raise. */
+const outcomeOf = (f: () => unknown): { rows?: unknown; raised?: string } => {
+  try {
+    return { rows: f() };
+  } catch (error) {
+    return { raised: (error as Error).message };
+  }
+};
+
 const sameValues = (a: unknown[], b: unknown[]): boolean =>
   a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
 
@@ -105,7 +114,16 @@ describe('a sort before count / min / max (item 3233)', () => {
 
       expect(normalizePlanForRun(plan).steps.some((s) => s.kind === 'order')).toBe(false);
       expect(normalizeOrderBeforeReducer(oracle)).toBe(oracle);
-      expect(sameValues(toArray(plan, g), toArray(oracle, g))).toBe(true);
+      // The OUTCOME, not just the rows: `values(n)` mixes numbers and strings, so its max RAISES on both routes
+      // (owner ruling 2026-12-13, Q2), and a dropped sort must not change that either.
+      const got = outcomeOf(() => toArray(plan, g));
+      const want = outcomeOf(() => toArray(oracle, g));
+
+      expect(got.raised).toBe(want.raised);
+
+      if (want.raised === undefined) {
+        expect(sameValues(got.rows as unknown[], want.rows as unknown[])).toBe(true);
+      }
     });
   }
 

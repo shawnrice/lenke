@@ -2,6 +2,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Step } from '../ast.js';
 import { compareTotal, matches, specializePredicate } from '../predicates.js';
+import { assertMutuallyComparable } from './aggregation.js';
 import { allPass } from './all-pass.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { seekWorthTaking } from './index-seed.js';
@@ -410,6 +411,7 @@ export const folder = (key: string, reducer: Reducer, map?: (x: unknown) => numb
       best = x;
       seen = true;
     } else {
+      assertMutuallyComparable(x, best);
       const cmp = compareTotal(x, best);
 
       if (reducer === 'min' ? cmp < 0 : cmp > 0) {

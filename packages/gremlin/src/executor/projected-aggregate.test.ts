@@ -179,11 +179,19 @@ describe('a residual min/max over the fused values walk', () => {
 
       for (const kind of ['min', 'max'] as const) {
         const agg = kind === 'min' ? min : max;
-        const viaScan = toArray(traversal(V(), values('k'), agg()), g);
-        const viaHop = toArray(traversal(V(), out('E'), values('k'), agg()), g);
+        const show = (f: () => unknown[]): string => {
+          try {
+            return JSON.stringify(f()[0] ?? null);
+          } catch (error) {
+            return `RAISED ${(error as Error).message}`;
+          }
+        };
+        const viaScan = show(() => toArray(traversal(V(), values('k'), agg()), g));
+        const viaHop = show(() => toArray(traversal(V(), out('E'), values('k'), agg()), g));
 
-        // Every vertex has exactly one in-edge here, so the hop visits the same multiset.
-        expect(JSON.stringify(viaHop[0] ?? null)).toBe(JSON.stringify(viaScan[0] ?? null));
+        // Every vertex has exactly one in-edge here, so the hop visits the same multiset. The MIXED fixture raises on
+        // both (owner ruling 2026-12-13, Q2), with the same message, which is what this now compares there.
+        expect(viaHop).toBe(viaScan);
       }
     }
   });

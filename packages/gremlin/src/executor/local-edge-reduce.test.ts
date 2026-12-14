@@ -236,12 +236,14 @@ describe('local(<edge step>.values(w).<reducer>()) from the adjacency (item 3021
 describe('item 3076: local / project min / max past the dense threshold (256 vertices)', () => {
   /*
    * 900 vertices so the per-step dense read (item 3075's slot tables) switches on part-way: the first 256 take the
-   * iterator, the rest the tables, and both must equal the oracle. Values: numbers, signed zeros, nulls, strings and
-   * missing keys; edges include a two-label one and types created F-first.
+   * iterator, the rest the tables, and both must equal the oracle. Values: numbers, signed zeros, nulls and missing
+   * keys; edges include a two-label one and types created F-first. (A STRING used to sit among the numbers here, to
+   * cover the total order; min/max over a number and a string now RAISES — owner ruling 2026-12-13, Q2 — so the mixed
+   * case is its own test below, on both routes.)
    */
-  const build = (): Graph => {
+  const build = (withString = false): Graph => {
     const g = new Graph();
-    const vals: unknown[] = [0, -0, 7, null, 'x', 3.5, -2, undefined, 0, -0, 11];
+    const vals: unknown[] = [0, -0, 7, null, withString ? 'x' : 5.5, 3.5, -2, undefined, 0, -0, 11];
 
     for (let i = 0; i < 900; i += 1) {
       const x = vals[(i * 7) % vals.length];
@@ -318,4 +320,21 @@ describe('item 3076: local / project min / max past the dense threshold (256 ver
       }
     }
   }
+
+  test('a number and a string in one neighbourhood RAISE on both routes (Q2)', () => {
+    const mixed = build(true);
+    const raise = /min\(\)\/max\(\) cannot compare across types \(got a number and a string\)/;
+
+    for (const reducer of [min, max]) {
+      expect(() =>
+        toArray(traversal(V(), local(traversal(out('E'), values('w'), reducer()))), mixed),
+      ).toThrow(raise);
+      expect(() =>
+        toArray(
+          traversal(V(), local(traversal(out('E'), identity(), values('w'), reducer()))),
+          mixed,
+        ),
+      ).toThrow(raise);
+    }
+  });
 });

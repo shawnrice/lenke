@@ -133,28 +133,70 @@ suite('item 2621: min()/max() over a MIXED column', () => {
     ).toEqual([20]);
   });
 
-  test.failing('max() over a mixed column: the engines disagree', () => {
+  test('max() over a mixed column: both engines raise (owner ruling 2026-12-13, Q2)', () => {
     expect(ts(traversal(V(), values('k'), max()) as never)).toEqual(
       native("g.V().values('k').max()"),
     );
   });
 
-  test.failing('min() over a mixed column: the engines disagree', () => {
+  test('min() over a mixed column: both engines raise (owner ruling 2026-12-13, Q2)', () => {
     expect(ts(traversal(V(), values('k'), min()) as never)).toEqual(
       native("g.V().values('k').min()"),
     );
   });
 
-  test.failing('max() over a mixed column AFTER A HOP: the engines disagree', () => {
+  test('max() over a mixed column AFTER A HOP: both engines raise (owner ruling 2026-12-13, Q2)', () => {
     expect(ts(traversal(V(), out('R'), values('k'), max()) as never)).toEqual(
       native("g.V().out('R').values('k').max()"),
     );
   });
 
-  test('and the TS side is exactly the total order its docstrings promise', () => {
-    // Pinned so the decision has a before-picture: TS total-orders, putting the string above 30.
-    expect(ts(traversal(V(), values('k'), max()) as never)).toEqual(['zzz']);
-    expect(ts(traversal(V(), values('k'), min()) as never)).toEqual([10]);
-    expect(ts(traversal(V(), out('R'), values('k'), max()) as never)).toEqual(['zzz']);
+  test('DECIDED (owner ruling 2026-12-13, Q2): TS raises too, where it used to total-order', () => {
+    // The before-picture was ['zzz'], [10], ['zzz']: TS put the string above 30. TinkerPop and native raise.
+    expect(ts(traversal(V(), values('k'), max()) as never)).toBe('FAULT');
+    expect(ts(traversal(V(), values('k'), min()) as never)).toBe('FAULT');
+    expect(ts(traversal(V(), out('R'), values('k'), max()) as never)).toBe('FAULT');
+  });
+
+  // TinkerPop 3.7.3's rule is MUTUAL COMPARABILITY, not "numeric": a string beside a boolean throws too, and so does
+  // a mixed LIST under local scope; a homogeneous list of strings folds. Verified in gremlin-console; native used to
+  // miss the string/boolean case and answered `[null]` for `max(local)` over strings.
+  test('the fault reads the SAME in both engines, its type names in a fixed order', () => {
+    const want = 'min()/max() cannot compare across types (got a number and a string)';
+    const nativeMessage = (text: string): string => {
+      const h = backend!.graphFromNdjson(bytes);
+
+      try {
+        backend!.gremlinJson(h, text);
+
+        return '(no error)';
+      } catch (error) {
+        return (error as Error).message;
+      } finally {
+        backend!.graphFree(h);
+      }
+    };
+    const tsMessage = (plan: never): string => {
+      try {
+        run(plan, tsDeserialize(MIXED, 'ndjson', new Graph()));
+
+        return '(no error)';
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+
+    // Walk order decides which type a fold meets first; the message must not depend on it.
+    expect(nativeMessage("g.V().values('k').max()")).toContain(want);
+    expect(tsMessage(traversal(V(), values('k'), max()) as never)).toContain(want);
+    expect(nativeMessage("g.V().values('k').min()")).toContain(want);
+    expect(tsMessage(traversal(V(), values('k'), min()) as never)).toContain(want);
+  });
+
+  test('the class rule: a string beside a boolean raises, and local scope follows it, in both engines', () => {
+    expect(native("g.inject('a', true).max()")).toBe('FAULT');
+    expect(native("g.inject([1, 'a']).min(local)")).toBe('FAULT');
+    expect(native("g.inject(['a', 'b']).max(local)")).toEqual(['b']);
+    expect(native("g.inject(['a', 'b']).min(local)")).toEqual(['a']);
   });
 });
