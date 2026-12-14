@@ -98,6 +98,15 @@ export class Emitter<
     return set !== undefined && set.size > 0;
   }
 
+  /**
+   * How many listeners are subscribed to `type`. For a host that registers listeners of its OWN and needs to know
+   * whether anyone ELSE is listening: `Graph` subscribes two to each mutation event, so `hasListeners` cannot tell it
+   * whether a buffered transaction event would reach a host listener (owner ruling 2026-12-13, Q13).
+   */
+  listenerCount(type: Key): number {
+    return this.listeners.get(type)?.size ?? 0;
+  }
+
   on<TType extends Key, TEvent extends TypeMap[TType]>(
     type: TType,
     listener: Listener<TEvent>,

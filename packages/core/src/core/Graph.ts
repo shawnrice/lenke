@@ -871,7 +871,7 @@ export class Graph {
   // error) rolled back the caller's earlier writes, left the depth at 0 so every
   // later write escaped the transaction, and made the caller's own commit throw
   // "commit called with no open transaction". The native engine keeps the frame.
-  private txMarks: Array<{ undo: number; events: number; tokens: number }> = [];
+  private txMarks: Array<{ undo: number; events: number; tokens: number; skipped: number }> = [];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private txEvents: Array<EmitterEvent<any, any>> = [];
   // The reactive tokens of every buffered event, FLAT. They used to be an array hung off each
@@ -880,8 +880,16 @@ export class Graph {
   // item 316). Nothing needs them grouped by event: the drain bumps each occurrence once, in any
   // order. A nested frame's rollback truncates this to its savepoint mark alongside `txEvents`.
   private txTokens: string[] = [];
-  /** Hands a committed transaction's flat token buffer to the deferred reactive drain. */
-  private readonly absorbTokens: (tokens: readonly string[]) => void;
+  /**
+   * Mutation events the open transaction did NOT buffer because no host listener would have received them
+   * (owner ruling 2026-12-13, Q13). Each still counts as one committed write for `version`, which `markMutated` would
+   * have counted at commit; `absorbTokens` adds them. Truncated to a savepoint's mark like the buffers beside it.
+   */
+  private txSkipped = 0;
+  /** Hands a committed transaction's flat token buffer, and its unbuffered write count, to the deferred reactive drain. */
+  private readonly absorbTokens: (tokens: readonly string[], unbufferedWrites: number) => void;
+  /** The sixteen mutation event types, each carrying exactly the two internal listeners (`markMutated`, `onMutate`). */
+  private readonly mutationEventTypes: ReadonlySet<string>;
   private txTouched = new Set<string>();
   // Edge analogue of `txTouched`: edge ids whose built-in edge constraints must be
   // re-checked at commit (deferred for edge writes).
@@ -1117,10 +1125,12 @@ export class Graph {
     };
 
     // `pendingTokens` is local to this constructor, so commit reaches it through here.
-    this.absorbTokens = (tokens: readonly string[]) => {
+    this.absorbTokens = (tokens: readonly string[], unbufferedWrites: number) => {
       for (const token of tokens) {
         pendingTokens.push(token);
       }
+
+      pendingWrites += unbufferedWrites;
 
       if (!drainQueued) {
         drainQueued = true;
@@ -1156,7 +1166,7 @@ export class Graph {
       //
       // Deciding that from the CURRENT subscriber list is sound because `onMutate` only ever runs
       // while dispatching, never while buffering: inside a transaction the mutation event is held
-      // in `txEvents` and no listener is called at all, and `commitTransaction` zeroes `txDepth`
+      // in `txEvents` (only when a host listener would receive it, Q13) and no listener is called at all, and `commitTransaction` zeroes `txDepth`
       // BEFORE it flushes them. So a listener attached mid-transaction is already subscribed by
       // the time this runs, and there is no window in which the event is built for a subscriber
       // list that is not the one receiving it. (A `txDepth === 0` condition here was written
@@ -1214,6 +1224,7 @@ export class Graph {
     // non-monotone in its own superset relation — `notx` does strictly less work than `base` and
     // measured SLOWER in 6 of 6 rounds, across two different harnesses. Pricing those bodies needs
     // one BINARY per arm, not one env var.
+    this.mutationEventTypes = new Set(graphMutationEvents);
     graphMutationEvents.forEach((type) => {
       // The same listener is registered against many event types; we erase
       // the per-event listener type here.
@@ -4353,10 +4364,22 @@ export class Graph {
       // Capture the reactive tokens now, while the element is still live — a
       // removal evicts the element (nulls its graph ref) before this event is
       // dispatched at commit, after which its `labels` getter would throw.
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (event as any)[TX_TOKENS] = true;
       this.pushTokens(event, this.txTokens);
-      this.txEvents.push(event);
+
+      // ONLY BUFFER WHAT A HOST LISTENER WOULD RECEIVE (owner ruling 2026-12-13, Q13). A buffered event is held for
+      // the transaction's life only to be dispatched at commit; with no host listener its only consumers are the two
+      // internal ones, and all they do with it is count one write (`markMutated`) and relay to `@graph/mutate`
+      // subscribers (`onMutate`). The tokens are already in `txTokens` above, and the write is counted here, so the
+      // event object itself is dropped. A listener that subscribes LATER in the transaction does not see events
+      // emitted before it subscribed — that is the ruling: listeners get events emitted after they subscribe.
+      if (this.#hasHostListener(event.type)) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (event as any)[TX_TOKENS] = true;
+        this.txEvents.push(event);
+      } else if (this.emitter.isEnabled()) {
+        // A disabled emitter dispatches nothing at commit, so nothing is counted either — as before.
+        this.txSkipped += 1;
+      }
 
       return event;
     }
@@ -4422,6 +4445,18 @@ export class Graph {
    */
   public isReadOnlyTransaction = (): boolean => this.txReadOnly;
 
+  /**
+   * Would an event of `type` reach a listener other than the graph's own? The sixteen mutation types carry two
+   * internal listeners each, and `onMutate` relays them to `@graph/mutate` subscribers; any other type has none.
+   */
+  #hasHostListener(type: keyof GraphEvents): boolean {
+    if (!this.mutationEventTypes.has(type)) {
+      return this.emitter.hasListeners(type);
+    }
+
+    return this.emitter.listenerCount(type) > 2 || this.emitter.hasListeners('@graph/mutate');
+  }
+
   /** Set/clear the active transaction's READ ONLY access mode (see {@link isReadOnlyTransaction}). */
   public setTransactionReadOnly = (readOnly: boolean): void => {
     this.txReadOnly = readOnly;
@@ -4433,6 +4468,7 @@ export class Graph {
       undo: this.txUndo.length,
       events: this.txEvents.length,
       tokens: this.txTokens.length,
+      skipped: this.txSkipped,
     });
     this.txDepth += 1;
   };
@@ -4466,9 +4502,11 @@ export class Graph {
 
     const events = this.txEvents;
     const tokens = this.txTokens;
+    const skipped = this.txSkipped;
     this.txUndo = [];
     this.txEvents = [];
     this.txTokens = [];
+    this.txSkipped = 0;
     this.#txSchema = null; // committed — the schema declarations stand
     this.txTouched.clear();
     this.txTouchedEdges.clear();
@@ -4479,8 +4517,8 @@ export class Graph {
 
     // After the flush: every one of those events bumped `version` through `markMutated` and
     // contributed no tokens of its own, so the epochs they touched arrive here, once.
-    if (tokens.length > 0) {
-      this.absorbTokens(tokens);
+    if (tokens.length > 0 || skipped > 0) {
+      this.absorbTokens(tokens, skipped);
     }
   };
 
@@ -4497,11 +4535,12 @@ export class Graph {
     // so this is what gives a faulting statement per-statement atomicity without
     // destroying a transaction the caller opened.)
     if (this.txDepth > 1) {
-      const mark = this.txMarks.pop() ?? { undo: 0, events: 0, tokens: 0 };
+      const mark = this.txMarks.pop() ?? { undo: 0, events: 0, tokens: 0, skipped: 0 };
 
       this.undoTo(mark.undo);
       this.txEvents.length = mark.events; // discard the frame's buffered events
       this.txTokens.length = mark.tokens; // ...and the tokens they contributed
+      this.txSkipped = mark.skipped; // ...and the unbuffered writes it counted
       this.txDepth -= 1;
 
       return;
@@ -4602,6 +4641,7 @@ export class Graph {
     this.txUndo = [];
     this.txEvents = []; // discard everything buffered (forward writes and undo replay alike)
     this.txTokens = [];
+    this.txSkipped = 0;
     this.txTouched.clear();
     this.txTouchedEdges.clear();
   };

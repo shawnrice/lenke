@@ -249,13 +249,11 @@ describe('reactive counters', () => {
     expect(g.version).toBe(2);
   });
 
-  // `@graph/mutate` is a re-emission of each of the sixteen mutation events, so a caller can
-  // subscribe once instead of sixteen times. Item 313 skips BUILDING it when nobody is subscribed,
-  // which is unobservable by construction — except inside a transaction, where the event would be
-  // buffered rather than dispatched and the subscriber list at buffer time is not the one that
-  // will receive it. That is the whole reason the skip is conditioned on `txDepth === 0`, so it
-  // gets the test.
-  test('a @graph/mutate listener attached mid-transaction still sees the earlier writes', () => {
+  // OWNER RULING 2026-12-13 (Q13): a listener receives the events emitted AFTER it subscribes. Inside a transaction
+  // an event is buffered only if a host listener would receive it; otherwise it is dropped at emit time and only
+  // counted. So a `@graph/mutate` listener attached mid-transaction sees the writes made after it, not before. (It
+  // used to see both, because every event was buffered and dispatched to whoever was subscribed AT COMMIT.)
+  test('a @graph/mutate listener attached mid-transaction sees only the writes after it', () => {
     const g = new Graph();
     let mutations = 0;
 
@@ -267,9 +265,55 @@ describe('reactive counters', () => {
       g.addVertex({ id: 'b', labels: ['N'], properties: {} });
     });
 
-    // Two, not one: the first write's event was buffered before the listener existed, and a
-    // buffered event is dispatched to whoever is subscribed AT COMMIT.
-    expect(mutations).toBe(2);
+    expect(mutations).toBe(1);
+  });
+
+  test('a listener subscribed BEFORE the transaction receives every write, at commit', () => {
+    const g = new Graph();
+    const seen: string[] = [];
+
+    g.on('@graph/VertexAdded', (e) => {
+      seen.push((e.value as { id: string }).id);
+    });
+    g.transaction(() => {
+      g.addVertex({ id: 'a', labels: ['N'], properties: {} });
+      g.addVertex({ id: 'b', labels: ['N'], properties: {} });
+      expect(seen).toEqual([]); // buffered, not dispatched, until commit
+    });
+
+    expect(seen).toEqual(['a', 'b']);
+  });
+
+  test('a transaction whose writes carry NO tokens still advances version', async () => {
+    // A bare vertex has no label and no property, so it contributes nothing to `txTokens`. Its write is counted only
+    // through the unbuffered-write count, which commit has to hand over even when the token buffer is empty.
+    const g = new Graph();
+
+    g.transaction(() => {
+      g.addVertex({ id: 'bare', labels: [], properties: {} });
+    });
+
+    await tick();
+
+    expect(g.version).toBe(1);
+  });
+
+  test('with no host listener a transaction holds NO event objects, and still counts every write', async () => {
+    const g = new Graph();
+    const buffered = (): number => (g as unknown as { txEvents: unknown[] }).txEvents.length;
+
+    g.beginTransaction();
+    g.addVertex({ id: 'a', labels: ['N'], properties: { k: 1 } });
+    g.addVertex({ id: 'b', labels: ['N'], properties: {} });
+    g.getVertexById('a')?.setProperty('k', 2);
+    expect(buffered()).toBe(0);
+    g.commitTransaction();
+
+    await tick();
+
+    expect(g.version).toBe(3);
+    expect(g.epoch('N')).toBe(2);
+    expect(g.epoch('k')).toBe(2);
   });
 
   test('a rolled-back transaction leaves nothing behind for the next one', async () => {

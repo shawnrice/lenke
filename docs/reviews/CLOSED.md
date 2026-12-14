@@ -109372,7 +109372,7 @@ items 2180 → 2181 followed exactly this shape and the build landed at 1.83x.
 GATES. No production change; the diagnostic deletion reverted, tree verified identical to pristine,
 item 2184's guard and its 15 tests intact. `bun run check` 0.
 
-## Item 2186 — **BUILT AND REVERTED: item 2185's host-listener gate is UNSOUND, and an EXISTING TEST is what proved it. The ~247 ns/op is real and NOT AVAILABLE — buffered events must reach a listener that subscribes mid-transaction**
+## Item 2186 — **SUPERSEDED BY OWNER RULING 2026-12-13 (Q13), SHIPPED AT ITEM 3706: a listener gets only events emitted AFTER it subscribes, so the gate is sound by contract.** ~~**BUILT AND REVERTED: item 2185's host-listener gate is UNSOUND, and an EXISTING TEST is what proved it. The ~247 ns/op is real and NOT AVAILABLE — buffered events must reach a listener that subscribes mid-transaction**~~
 
 Item 2185 priced buffered-event retention at the whole residual transaction penalty and wrote down the
 gate: skip `txEvents.push` when no HOST listener is subscribed. This built it properly and it does not work.
@@ -134160,6 +134160,54 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3706: SHIPPED (owner ruling 2026-12-13, Q13; TS core) — a transaction buffers an event only if a HOST listener would receive it: 200,000 `setProperty`s in one transaction hold 55.6 -> 32.0 MiB (-42%), adds 122.5 -> 108.1, commit 7.4-10.6 -> 2.5-4.6 ms; `version` and every epoch unchanged
+
+The owner's ruling: "Emitting them does really nothing yet." A listener receives the events emitted after it
+subscribes. Item 2186 built this gate and reverted it, because the then-contract said a buffered event must reach a
+listener that subscribes mid-transaction, and an existing test pinned that. The ruling replaces that contract, so the
+gate is now sound by definition.
+
+**THE CHANGE.**
+
+- `Graph.emit` inside a transaction still collects each event's reactive tokens, flat, into `txTokens`.
+- It pushes the event object onto `txEvents` only when `#hasHostListener(type)` says a host listener would receive it.
+  For the sixteen mutation types, that means more than the two internal listeners (`markMutated`, `onMutate`), or any
+  `@graph/mutate` subscriber, since `onMutate` relays to those. For any other type, it means any listener at all.
+- An unbuffered event is only COUNTED (`txSkipped`), because counting one write is all `markMutated` would have done
+  with it at commit. `absorbTokens` now takes that count, so `version` lands on the same number.
+- `txSkipped` is truncated to a savepoint's mark alongside the other two buffers, and is not counted when the emitter is
+  disabled, since a disabled emitter dispatches nothing at commit.
+- A new `Emitter.listenerCount(type)`, because `hasListeners` is always true for the mutation types (item 862).
+
+**MEASURED** (200,000 writes in ONE transaction, no host listener, one arm per process, three rounds; the arms are
+identified by the buffer itself, 200,000 events vs 0, and `version` is identical):
+
+```text
+                          held mid-tx (after GC)      commit             writes
+    setProperty  pre      55.6 / 55.6 / 55.6 MiB      7.8 / 7.7 / 7.4    82.5 / 66.1 / 66.0 ms
+                 post     32.0 / 32.0 / 32.0          2.6 / 2.8 / 2.5    72.3 / 72.5 / 68.8
+    addVertex    pre     122.5 / 122.5 / 122.5        10.6 / 9.5 / 9.4   238.9 / 233.1 / 237.1
+                 post    108.1 / 108.1 / 108.1        4.6 / 4.2 / 3.8    245.4 / 202.3 / 213.1
+```
+
+About 124 B per update and 75 B per create are no longer held. That matches item 2509, which found `txEvents`
+dominating updates while `txUndo` dominates creates. Write time is within noise. The ~247 ns/op that item 2185 priced
+did not appear as a write-time win at this size. The win here is memory and commit.
+
+**TESTS** (`reactive-counters.test.ts`):
+
+- The row that pinned the old contract now asserts the new one: a mid-transaction `@graph/mutate` listener sees 1 write,
+  not 2.
+- New: a listener subscribed BEFORE the transaction still gets every write, and only at commit.
+- New: with no host listener the buffer holds 0 events, and `version` and the epochs are exact.
+- New: a write that carries no tokens (a bare vertex) still advances `version`.
+- Six mutants, all KILLED: skipped writes not counted; savepoint not restoring `txSkipped`; always buffer; never buffer;
+  the `@graph/mutate` relay ignored; commit not absorbing when the token buffer is empty. The last one survived until the
+  bare-vertex test was added.
+
+GATES. `fmt` / `fmt:check` / `lint` / `typecheck` 0; core 566, gremlin 12318, gql 11826, sync 179, native 3087,
+react 25, all 0 fail; emitter 15 / 0; `bun run fuzz` 57 / 0.
 
 ## Item 3705: FIXED (owner ruling 2026-12-13, Q12; `@lenke/react`) — `GraphContext` has no default graph: every graph hook outside a `<GraphProvider>` THROWS, as `useStore` and `useSyncClient` do
 
@@ -185461,7 +185509,7 @@ same and both are bounded** — which is the `ir::Plan` design's claim, measured
 
 The memory thread's curated targets are exhausted: the streamed fold (2639-2649) is done; the
 node-first grouped `sum` needs an exactness argument or an owner ruling; the write path is closed by
-design; `txEvents` is owner decision #8; ~~the Gremlin `repeat` frontier is owner decision (item 2476)~~ (decided 2026-12-13, shipped at item 3703).
+design; ~~`txEvents` is owner decision #8~~ (decided, shipped at item 3706); ~~the Gremlin `repeat` frontier is owner decision (item 2476)~~ (decided 2026-12-13, shipped at item 3703).
 Further allocation work needs DISCOVERY — sweeping the instruments over shapes they have not yet seen
 (DISTINCT and `count(DISTINCT)` over multi-hop chains, OPTIONAL chains, var-length) — rather than
 re-pricing a recorded lever.
