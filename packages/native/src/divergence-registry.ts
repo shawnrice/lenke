@@ -88,9 +88,10 @@ export type Entry = {
   matches: (c: DivergenceCase) => boolean;
 };
 
-const isEmptyResult = (o: Outcome): boolean => o.ok && (o.json === '[]' || o.json === '');
+/** Matcher building blocks for an entry's `matches`. Exported so the registry's own test can build a fixture entry while the real registry is empty. */
+export const isEmptyResult = (o: Outcome): boolean => o.ok && (o.json === '[]' || o.json === '');
 
-const erroredWith = (o: Outcome, code: string): boolean => !o.ok && o.code === code;
+export const erroredWith = (o: Outcome, code: string): boolean => !o.ok && o.code === code;
 
 /** The error codes that mean "this engine declined to do the work", not "this input is bad". */
 const RESOURCE_CODES: ReadonlySet<string> = new Set(['E_RESOURCE_EXHAUSTED']);
@@ -268,8 +269,9 @@ export const resetUsage = (): void => {
  * describes and should be deleted, so a deterministic suite can assert this is empty.
  * `deterministicOnly` limits it to the entries that promise to be reachable every run.
  */
-export const unused = (deterministicOnly = true): string[] =>
-  REGISTRY.filter((e) => (deterministicOnly ? e.deterministic === true : true))
+export const unused = (deterministicOnly = true, registry: readonly Entry[] = REGISTRY): string[] =>
+  registry
+    .filter((e) => (deterministicOnly ? e.deterministic === true : true))
     .filter((e) => (usage.get(e.id) ?? 0) === 0)
     .map((e) => e.id);
 
@@ -279,7 +281,7 @@ export const unused = (deterministicOnly = true): string[] =>
  * A `value` difference is refused unconditionally — before the registry is even consulted —
  * because no entry may excuse the engines disagreeing about an answer.
  */
-export const accept = (c: DivergenceCase): Verdict => {
+export const accept = (c: DivergenceCase, registry: readonly Entry[] = REGISTRY): Verdict => {
   const observed = classify(c);
 
   if (observed === 'value') {
@@ -292,7 +294,7 @@ export const accept = (c: DivergenceCase): Verdict => {
     };
   }
 
-  for (const entry of REGISTRY) {
+  for (const entry of registry) {
     if (entry.axis !== observed) {
       continue;
     }
@@ -350,39 +352,12 @@ export const accept = (c: DivergenceCase): Verdict => {
  *
  * Pinned by `and-short-circuit-conformance.test.ts`, which holds both as AGREEMENTS now, plus a
  * value-position case that must keep written order — the bound on the rule above.
+ *
+ * EMPTY AGAIN as of 2026-12-14 (item 3713). The entry added after the paragraph above was
+ * `static-bool-check-misses-inline-pattern-predicates`: a statically non-boolean operand in an
+ * INLINE pattern WHERE (`(n:T WHERE (n.n IS NULL) AND ((3.14 OR 'a') < 3))`), which native rejected
+ * at plan time on a quantified-path endpoint while TS answered no rows, ~1 per 120,000 generated
+ * queries. Owner ruling Q10 settled it: the static boolean-context check covers every WHERE, clause
+ * and inline, in both engines (`parseWherePredicate` in TS, `parse_captured_pred` in native).
  */
-export const REGISTRY: readonly Entry[] = [
-  {
-    id: 'static-bool-check-misses-inline-pattern-predicates',
-    axis: 'evaluation-order',
-    direction: 'either',
-    recorded: 'docs/reviews/2026-08-31-ts-audit.md, item 259',
-    reason:
-      'A STATICALLY non-boolean operand inside an INLINE PATTERN predicate — ' +
-      "`(n:T WHERE ((n.n IS NULL) AND ((3.14 OR 'a') < 3)))` — where `3.14 OR 'a'` has " +
-      'literal operands in a truth position. Both engines run the same plan-time ' +
-      'boolean-context check, but they disagree about WHERE it applies. This engine does not ' +
-      'apply it to inline pattern predicates at all, only to clause-level ones. The Rust ' +
-      'engine applies it to whatever lowers to a `Plan::Filter`, which an inline predicate on ' +
-      'a QUANTIFIED-path endpoint (`->*(n WHERE …)`, `ANY SHORTEST`) does and one on a plain ' +
-      'node pattern does not — so the Rust engine rejects this at plan time and this engine ' +
-      'reorders the filter, loses every row on the safe conjunct, and never reaches the ' +
-      'operand. ISO US008/UA004 make both conformant. ' +
-      "MEASURED, not assumed, and the obvious fix is the wrong one: extending this engine's " +
-      'check to inline pattern predicates was tried on 2026-10-09 and made things WORSE — it ' +
-      'then rejected `(n WHERE CAST(x AS STRING))` and `(n WHERE n.n - head(n.n))` at plan ' +
-      'time where the Rust engine answers no rows, turning 1 divergence a run into 7. The ' +
-      "real inconsistency is the Rust engine's position-dependence, and closing it properly " +
-      'means deciding whether a static boolean-context check covers inline pattern ' +
-      'predicates in BOTH engines — which would reject queries that answer today, so it is a ' +
-      'conformance decision and not a bug fix. ' +
-      'Frequency: ~1 per 120,000 generated queries (6 runs of 20,000).',
-    // NARROW: `E_INVALID_VALUE` on one side against an EMPTY result on the other. "Malformed
-    // predicate" against "no rows" — never wrong data, and never rows. An error against a
-    // NON-EMPTY result is a different thing entirely (that is the `CALL`-body laziness bug)
-    // and is NOT covered here.
-    matches: (c) =>
-      (erroredWith(c.ts, 'E_INVALID_VALUE') && isEmptyResult(c.native)) ||
-      (erroredWith(c.native, 'E_INVALID_VALUE') && isEmptyResult(c.ts)),
-  },
-];
+export const REGISTRY: readonly Entry[] = [];

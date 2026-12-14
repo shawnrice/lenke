@@ -20,7 +20,10 @@
 // second case is asserted below. Observed rate across both: **2 in ~28 runs of 20,000 queries**
 // (~1 per 280,000), the same order as the registry's documented sibling.
 //
-// **A THIRD OPERAND KIND AT 2026-11-29 — a LIST literal**, from `FUZZ_SEED=4132461413`:
+// **A THIRD OPERAND KIND AT 2026-11-29 — a LIST literal**, from `FUZZ_SEED=4132461413`. CLOSED at
+// item 3713 (owner ruling Q10): a list is statically non-boolean, so both engines now reject it at
+// plan time. The first two kinds (a function call, a temporal constructor) are dynamic and stay open.
+//
 //
 //     MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE ([1e400, true] AND (n.m.k >= null)))
 //       RETURN t.n AS x, n.n AS y ORDER BY x, y
@@ -186,8 +189,13 @@ test('the SECOND operand kind — a temporal literal in a truth position (item 2
   expect(rows.every((r) => r.y === null)).toBe(true);
 });
 
-test('the THIRD operand kind — a LIST literal in a truth position (seed 4132461413)', () => {
+test('the THIRD operand kind — a LIST literal in a truth position (seed 4132461413): CLOSED by Q10', () => {
   /*
+   * CLOSED (item 3713, owner ruling Q10). A list literal is STATICALLY non-boolean, and the static
+   * boolean-context check now covers inline pattern WHEREs in both engines, so this engine raises at
+   * plan time too and the engines agree. The temporal case above stays open: `date(…)` is a function
+   * call, which neither engine classifies statically. The original record follows.
+   *
    * RECORDED, NOT ASSERTED AS CORRECT, exactly like the first two. `[1e400, true] AND (n.m.k >= null)`
    * puts a LIST in a truth position; `n.m.k >= null` is UNKNOWN, which settles nothing but means the
    * AND cannot be TRUE, so this engine never evaluates the list. The Rust engine evaluates it and
@@ -198,16 +206,13 @@ test('the THIRD operand kind — a LIST literal in a truth position (seed 413246
    * list, and BOTH engines raise — the divergence vanishes. Items 258/259 settled `AND` on FALSE in
    * both engines; this is the UNKNOWN path, which that closure does not cover.
    */
-  const rows = [
-    ...query(
+  expect(() =>
+    query(
       build(),
       'MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE ([1e400, true] AND (n.m.k >= null))) ' +
         'RETURN t.n AS x, n.n AS y ORDER BY x, y',
     ),
-  ] as { x: number; y: unknown }[];
-
-  expect(rows.map((r) => r.x)).toEqual([3, 5, 7]);
-  expect(rows.every((r) => r.y === null)).toBe(true);
+  ).toThrow('a boolean is required');
 });
 
 test('the list is reached, and BOTH engines raise, once the sibling conjunct is decidable', () => {

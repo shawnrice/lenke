@@ -8447,3 +8447,33 @@ fn unaliased_computed_columns_are_named_by_source_text() {
         );
     }
 }
+
+/// Owner ruling Q10 (item 3713): the static boolean-context check applies to EVERY inline WHERE
+/// (node, edge, quantified endpoint and sub-path, subquery bodies), not only to a clause WHERE.
+#[test]
+fn a_statically_non_boolean_inline_where_is_rejected_at_parse() {
+    for q in [
+        "MATCH (n:T WHERE 1) RETURN n",
+        "MATCH (n:T WHERE n.n - 1) RETURN n",
+        "MATCH (n:T WHERE CAST(n.n AS STRING)) RETURN n",
+        "MATCH (a:T)-[e:E WHERE 'x']->(b) RETURN a",
+        "MATCH (a:T)-[:E]->(b:T WHERE [1]) RETURN a",
+        "MATCH (a:T)-[:E]->{1,2}(b:T WHERE 2) RETURN a",
+        "MATCH (a:T) ((x)-[e:E]->(y) WHERE 3){1,2} (b) RETURN a",
+        "MATCH (a:T) RETURN COUNT { MATCH (a)-[:E]->(b WHERE 1) } AS c",
+    ] {
+        let err = super::parse(q).unwrap_err();
+        assert!(err.contains("boolean"), "{q}: {err}");
+    }
+    // A dynamic or boolean inline WHERE still parses.
+    for q in [
+        "MATCH (n:T WHERE n.n > 1) RETURN n",
+        "MATCH (n:T WHERE n.s) RETURN n",
+        "MATCH (n:T WHERE CAST(n.n AS BOOLEAN)) RETURN n",
+        "MATCH (a:T)-[e:E WHERE e.w = 1]->(b) RETURN a",
+    ] {
+        assert!(super::parse(q).is_ok(), "{q}");
+    }
+    // A property VALUE is not a boolean context.
+    assert!(super::parse("MATCH (a:T)-[:E]->(b {n: a.n + 1}) RETURN a").is_ok());
+}

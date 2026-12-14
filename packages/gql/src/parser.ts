@@ -777,9 +777,24 @@ export const parse = (
     return props;
   };
 
+  /**
+   * A WHERE (or HAVING) in ANY position, held to the static boolean-context check as it is read.
+   * Owner ruling Q10 (item 3713): clause and inline WHEREs alike (node, edge, quantified sub-path,
+   * subquery body, `_ON_UPDATE`), in both engines; native's twin is `parse_captured_pred` and
+   * `bool_pred`. A TS-only attempt (2026-10-09) went from 1 fuzzer divergence to 7, because native
+   * then did not check a plain node's inline WHERE.
+   */
+  const parseWherePredicate = (): Expr => {
+    const e = parseExpr();
+
+    checkBoolCtx(e, true);
+
+    return e;
+  };
+
   const parsePredicate = (): { properties?: PropertyConstraint[]; where?: Expr } => {
     const properties = check('lbrace') ? parsePropertyMap() : undefined;
-    const where = checkKeyword('where') ? (advance(), parseExpr()) : undefined;
+    const where = checkKeyword('where') ? (advance(), parseWherePredicate()) : undefined;
 
     return { properties, where };
   };
@@ -1004,7 +1019,7 @@ export const parse = (
       const inner = parseQuantifiedSubpath();
       // An optional per-OUTER-rep `WHERE` over the inner subpath's group variables (bound
       // as lists per outer rep, e.g. `WHERE size(e) = 2`).
-      const subpathWhere = checkKeyword('where') ? (advance(), parseExpr()) : undefined;
+      const subpathWhere = checkKeyword('where') ? (advance(), parseWherePredicate()) : undefined;
       expect('rparen', "')' to close a quantified subpath");
       const quantifier = parseQuantifier();
 
@@ -1069,7 +1084,7 @@ export const parse = (
 
     // The subpath-level `WHERE` — a PER-REPETITION predicate over the unit's group
     // variables, kept SEPARATE from any inline `-[e WHERE …]->` edge predicate.
-    const subpathWhere = checkKeyword('where') ? (advance(), parseExpr()) : undefined;
+    const subpathWhere = checkKeyword('where') ? (advance(), parseWherePredicate()) : undefined;
 
     expect('rparen', "')' to close a quantified subpath");
     const quantifier = parseQuantifier();
@@ -1228,7 +1243,7 @@ export const parse = (
 
         if (checkKeyword('where')) {
           advance();
-          attachSubpathWhere(inner, parseExpr());
+          attachSubpathWhere(inner, parseWherePredicate());
         }
 
         expect('rparen', "')' to close a parenthesized subpath");
@@ -1938,7 +1953,7 @@ export const parse = (
 
       if (checkKeyword('where')) {
         advance();
-        wheres.push(parseExpr());
+        wheres.push(parseWherePredicate());
       }
     } while (checkKeyword('match'));
 
@@ -2185,7 +2200,7 @@ export const parse = (
 
       if (checkKeyword('where')) {
         advance();
-        where = parseExpr();
+        where = parseWherePredicate();
       }
     }
 
@@ -2933,7 +2948,7 @@ export const parse = (
 
         if (checkKeyword('where')) {
           advance();
-          where = parseExpr();
+          where = parseWherePredicate();
         }
 
         onUpdate = { kind: 'set', items, where };
@@ -3071,7 +3086,7 @@ export const parse = (
     }
 
     // `HAVING h` — the post-aggregation group filter (SELECT-statement only).
-    const having = checkSoft('having') ? (advance(), parseExpr()) : undefined;
+    const having = checkSoft('having') ? (advance(), parseWherePredicate()) : undefined;
 
     let orderBy: SortItem[] | undefined;
 

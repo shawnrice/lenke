@@ -2266,7 +2266,7 @@ impl Parser {
             let saved_slots = self.slots;
             self.scope = HashMap::from([(evar, 0usize)]);
             self.slots = 1;
-            let pred = self.parse_captured_where(r)?;
+            let pred = self.parse_captured_pred(r)?;
             self.scope = saved_scope;
             self.slots = saved_slots;
             Some(Box::new(pred))
@@ -2279,7 +2279,7 @@ impl Parser {
         let mut plan = node_prop_filters(Plan::Scan { label: la }, 0, va_props);
         if let Some(r) = va_where {
             let saved = std::mem::replace(&mut self.scope, scope.clone());
-            let pred = self.parse_captured_where(r)?;
+            let pred = self.parse_captured_pred(r)?;
             self.scope = saved;
             plan = plan.filter(pred);
         }
@@ -2319,7 +2319,7 @@ impl Parser {
         // against the scope now holding both `a` (0) and the endpoint var (1).
         if let Some(r) = vb_where {
             let saved = std::mem::replace(&mut self.scope, scope.clone());
-            let pred = self.parse_captured_where(r)?;
+            let pred = self.parse_captured_pred(r)?;
             self.scope = saved;
             plan = plan.filter(pred);
         }
@@ -3042,6 +3042,15 @@ impl Parser {
         })
     }
 
+    /// A captured INLINE `WHERE` (node, edge, quantified sub-path, endpoint): parsed like any
+    /// captured span, then held to the same static boolean-context check as a clause `WHERE`
+    /// (owner ruling Q10, item 3713). A captured property VALUE uses `parse_captured_where`.
+    fn parse_captured_pred(&mut self, range: (usize, usize)) -> Result<Expr, String> {
+        let e = self.parse_captured_where(range)?;
+        check_bool_ctx(&e, true)?;
+        Ok(e)
+    }
+
     fn parse_captured_where(&mut self, range: (usize, usize)) -> Result<Expr, String> {
         let saved = self.pos;
         self.pos = range.0;
@@ -3268,7 +3277,7 @@ impl Parser {
         }
         if let Some(r) = where_range {
             self.scope = scope.clone();
-            seed = seed.filter(self.parse_captured_where(r)?);
+            seed = seed.filter(self.parse_captured_pred(r)?);
         }
         seed = self.apply_prop_exprs(seed, from, prop_exprs, &scope)?;
         // Item 3700: under a WRITTEN restrictive mode, record this pattern's element slots while it is lowered.
@@ -3318,7 +3327,7 @@ impl Parser {
         }
         if let Some(r) = where_range {
             self.scope = scope.clone();
-            seed = seed.filter(self.parse_captured_where(r)?);
+            seed = seed.filter(self.parse_captured_pred(r)?);
         }
         seed = self.apply_prop_exprs(seed, from, prop_exprs, scope)?;
         let mut plan = self.extend_chain(seed, scope, slots, from)?;
@@ -3424,7 +3433,7 @@ impl Parser {
                         // siblings are load-bearing and an inconsistent pattern is the thing
                         // that produced this bug — not because a test proves it matters.
                         let saved_scope = std::mem::replace(&mut self.scope, scope.clone());
-                        let pred = self.parse_captured_where(r);
+                        let pred = self.parse_captured_pred(r);
 
                         self.scope = saved_scope;
                         plan = plan.filter(pred?);
@@ -3489,7 +3498,7 @@ impl Parser {
                     // the chain's scope in `self.scope` for the caller to join on (item 157).
                     // Also unreachable by mutation, and kept for the same consistency reason.
                     let saved_scope = std::mem::replace(&mut self.scope, scope.clone());
-                    let pred = self.parse_captured_where(r);
+                    let pred = self.parse_captured_pred(r);
 
                     self.scope = saved_scope;
                     plan = plan.filter(pred?);
@@ -3574,7 +3583,7 @@ impl Parser {
                         }
                         self.scope = mini;
                         self.slots = 4;
-                        let w = self.parse_captured_where(r)?;
+                        let w = self.parse_captured_pred(r)?;
                         self.scope = saved_scope;
                         self.slots = saved_slots;
                         pred = and(pred, w);
@@ -3662,7 +3671,7 @@ impl Parser {
                     // chain's scope in `self.scope` made the caller's join key pair the chain's
                     // own slots with themselves.
                     let saved_scope = std::mem::replace(&mut self.scope, scope.clone());
-                    let pred = self.parse_captured_where(r);
+                    let pred = self.parse_captured_pred(r);
 
                     self.scope = saved_scope;
                     plan = plan.filter(pred?);
@@ -3721,7 +3730,7 @@ impl Parser {
                 // instead of 16, by leaving the chain's scope behind for the caller's join
                 // key to match against itself (item 157).
                 let saved_scope = std::mem::replace(&mut self.scope, scope.clone());
-                let pred = self.parse_captured_where(r);
+                let pred = self.parse_captured_pred(r);
 
                 self.scope = saved_scope;
                 plan = plan.filter(pred?);
@@ -4059,7 +4068,7 @@ impl Parser {
             }
             self.scope = mini;
             self.slots = slot + 1;
-            let w = self.parse_captured_where(r)?;
+            let w = self.parse_captured_pred(r)?;
             self.scope = saved;
             self.slots = saved_slots;
             pred = and(pred, w);
@@ -4336,7 +4345,7 @@ impl Parser {
                             }
                             self.scope = mini;
                             self.slots = 2 * inner.len() + 1;
-                            let pred = self.parse_captured_where(*r)?;
+                            let pred = self.parse_captured_pred(*r)?;
                             self.scope = saved_scope;
                             self.slots = saved_slots;
                             Some(Box::new(pred))
@@ -4375,7 +4384,7 @@ impl Parser {
                 self.group_var_depth.insert(s, d.saturating_sub(1));
             }
             self.scope = scope.clone();
-            let pred = self.parse_captured_where(r)?;
+            let pred = self.parse_captured_pred(r)?;
             for (s, d) in saved {
                 self.group_var_depth.insert(s, d);
             }
@@ -4402,7 +4411,7 @@ impl Parser {
         plan = node_prop_filters(plan, node_slot, t_props);
         if let Some(r) = t_where {
             self.scope = scope.clone();
-            plan = plan.filter(self.parse_captured_where(r)?);
+            plan = plan.filter(self.parse_captured_pred(r)?);
         }
         Ok((plan, node_slot))
     }
@@ -4591,7 +4600,7 @@ impl Parser {
             );
         }
         if let Some(r) = v2_where {
-            landing_pred = and(landing_pred, self.parse_captured_where(r)?);
+            landing_pred = and(landing_pred, self.parse_captured_pred(r)?);
         }
         // A trailing `WHERE` on the OPTIONAL MATCH belongs to the optional pattern (ISO nests the
         // `<graph pattern where clause>` inside `<optional operand>`): it decides which candidate
@@ -4666,7 +4675,7 @@ impl Parser {
                 // why it survived: only a continuing MATCH whose fresh start carries an inline
                 // WHERE reaches this line (audit item 157).
                 let saved_scope = std::mem::replace(&mut self.scope, sub_scope.clone());
-                let pred = self.parse_captured_where(r);
+                let pred = self.parse_captured_pred(r);
 
                 self.scope = saved_scope;
                 seed = seed.filter(pred?);
@@ -4686,7 +4695,7 @@ impl Parser {
             // The correlated predicate, now that both slot spaces are in one scope. Applied
             // BEFORE any trailing clause `WHERE`, which is the order the two were written in.
             if let Some(r) = deferred_where {
-                plan = plan.filter(self.parse_captured_where(r)?);
+                plan = plan.filter(self.parse_captured_pred(r)?);
             }
 
             if self.eat_kw("WHERE") {
@@ -4719,7 +4728,7 @@ impl Parser {
         // scope is moved out for `extend_chain`.
         let mut plan = plan;
         if let Some(range) = start_where {
-            let pred = self.parse_captured_where(range)?;
+            let pred = self.parse_captured_pred(range)?;
             plan = plan.filter(pred);
         }
         // Move scope/slots out so `extend_chain` can borrow them while it also
@@ -5108,7 +5117,7 @@ impl Parser {
             let outer = std::mem::replace(&mut self.scope, sub_scope.clone());
             let saved_slots = self.slots;
             self.slots = sub_slots;
-            let pred = self.parse_captured_where(r);
+            let pred = self.parse_captured_pred(r);
             self.scope = outer;
             self.slots = saved_slots;
             body = body.filter(pred?);

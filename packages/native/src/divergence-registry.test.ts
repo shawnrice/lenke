@@ -1,14 +1,39 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 
 import {
-  accept,
+  accept as acceptReal,
   classify,
   type DivergenceCase,
+  erroredWith,
+  isEmptyResult,
   resetUsage,
-  unused,
+  unused as unusedReal,
   usageCounts,
   REGISTRY,
 } from './divergence-registry.js';
+
+/**
+ * The real registry is EMPTY since item 3713, so the machinery is exercised against a FIXTURE
+ * entry of the shape the last real one had: `E_INVALID_VALUE` on one side against an EMPTY result on
+ * the other, in either direction.
+ */
+const FIXTURE_ID = 'fixture-static-bool-residual';
+const FIXTURE: Parameters<typeof acceptReal>[1] = [
+  {
+    id: FIXTURE_ID,
+    axis: 'evaluation-order',
+    direction: 'either',
+    recorded: 'divergence-registry.test.ts (a fixture, not a declared divergence)',
+    reason:
+      'A fixture with the shape of the retired static-bool-check-misses-inline-pattern-predicates ' +
+      'entry, so the registry machinery stays tested while the real registry is empty.',
+    matches: (x) =>
+      (erroredWith(x.ts, 'E_INVALID_VALUE') && isEmptyResult(x.native)) ||
+      (erroredWith(x.native, 'E_INVALID_VALUE') && isEmptyResult(x.ts)),
+  },
+];
+const accept = (x: DivergenceCase): ReturnType<typeof acceptReal> => acceptReal(x, FIXTURE);
+const unused = (deterministicOnly?: boolean): string[] => unusedReal(deterministicOnly, FIXTURE);
 
 // A registry whose entries are never tested is a registry that excuses whatever it happens to
 // match. These prove the two properties that keep it honest: a VALUE divergence is refused
@@ -97,15 +122,13 @@ describe('accept refuses what no entry may excuse', () => {
   });
 });
 
-describe('the declared static-boolean-context residual', () => {
+describe('a fixture entry of the retired static-boolean-context residual', () => {
   beforeEach(resetUsage);
 
   test('is accepted in both directions, against an EMPTY result', () => {
     const tsRaised = accept(c(err('E_INVALID_VALUE'), ok('[]')));
     expect(tsRaised.accepted).toBe(true);
-    expect(tsRaised.accepted && tsRaised.by).toBe(
-      'static-bool-check-misses-inline-pattern-predicates',
-    );
+    expect(tsRaised.accepted && tsRaised.by).toBe(FIXTURE_ID);
 
     const nativeRaised = accept(c(ok('[]'), err('E_INVALID_VALUE')));
     expect(nativeRaised.accepted).toBe(true);
@@ -120,10 +143,10 @@ describe('the declared static-boolean-context residual', () => {
   });
 
   test('records its usage, so an entry that stops matching can be found', () => {
-    expect(usageCounts().get('static-bool-check-misses-inline-pattern-predicates') ?? 0).toBe(0);
+    expect(usageCounts().get(FIXTURE_ID) ?? 0).toBe(0);
     accept(c(err('E_INVALID_VALUE'), ok('[]')));
     accept(c(ok('[]'), err('E_INVALID_VALUE')));
-    expect(usageCounts().get('static-bool-check-misses-inline-pattern-predicates')).toBe(2);
+    expect(usageCounts().get(FIXTURE_ID)).toBe(2);
   });
 });
 
@@ -131,9 +154,9 @@ describe('the registry cannot rot unnoticed', () => {
   beforeEach(resetUsage);
 
   test('unused reports an entry nothing exercised', () => {
-    expect(unused(false)).toContain('static-bool-check-misses-inline-pattern-predicates');
+    expect(unused(false)).toContain(FIXTURE_ID);
     accept(c(err('E_INVALID_VALUE'), ok('[]')));
-    expect(unused(false)).not.toContain('static-bool-check-misses-inline-pattern-predicates');
+    expect(unused(false)).not.toContain(FIXTURE_ID);
   });
 
   test('every entry carries the reasoning a human needs to audit it', () => {
@@ -150,5 +173,12 @@ describe('the registry cannot rot unnoticed', () => {
     for (const e of REGISTRY) {
       expect(['resource', 'evaluation-order', 'order', 'float-reduction']).toContain(e.axis);
     }
+  });
+});
+
+describe('the real registry', () => {
+  test('is empty: item 3713 closed its last entry (owner ruling Q10)', () => {
+    expect(REGISTRY).toHaveLength(0);
+    expect(acceptReal(c(err('E_INVALID_VALUE'), ok('[]'))).accepted).toBe(false);
   });
 });
