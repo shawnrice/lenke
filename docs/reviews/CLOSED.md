@@ -179580,7 +179580,7 @@ compile — a `Value` has no `==` — and was rewritten and run on its own).
 GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1564 + 4 + 13 + 727 + 0,
 `bun run fuzz` 57 / 0 and native `bun test` 1478 / 0 (both logged), `bun run fmt` / `check` / `fmt:check` / `lint` 0.
 
-## Item 2767: PRICED, ~~OPEN~~ **LEVER 1 TAKEN at item 2768 (indexed keys); lever 2 an owner decision** — a native UNIQUE constraint re-validates its WHOLE LABEL on every write statement: one `SET` of one node under a unique constraint on a 20,000-node label costs ~0.1-0.15 ms more than without it, O(label size) per write. The TS engine's unique constraint is index-backed
+## Item 2767: PRICED, ~~OPEN~~ **LEVER 1 TAKEN at item 2768 (indexed keys); ~~lever 2 an owner decision~~ lever 2 DECIDED 2026-12-13 (owner): a native UNIQUE constraint auto-creates a visible hash index on the key, as TS does; not yet built** — a native UNIQUE constraint re-validates its WHOLE LABEL on every write statement: one `SET` of one node under a unique constraint on a 20,000-node label costs ~0.1-0.15 ms more than without it, O(label size) per write. The TS engine's unique constraint is index-backed
 
 ### ROUND 22 OPENED: writes under declared constraints (new rows in `foldtime-2639.mjs`, with a `CONSTRAINTS` hook)
 
