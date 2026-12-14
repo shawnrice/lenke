@@ -89,17 +89,18 @@ describe('identity groupCount over a projected walk (item 2898)', () => {
     expect(byJson.get('null')).toBe(1);
   });
 
-  test('a KEYED groupCount after values() is a different question, and still answers generically', () => {
-    // `by(k)` on a scalar value reads no property, so every value is skipped: an EMPTY map. Fusing it
-    // as identity would tally the values themselves, a wrong answer.
+  test('a KEYED groupCount after values() is a different question: it RAISES on both routes', () => {
+    // `by(k)` on a scalar value: TinkerPop raises (owner ruling 2026-12-13, Q3), where this used to skip every value
+    // and answer an EMPTY map. Fusing it as identity would tally the values themselves — a wrong answer where the
+    // right one is an error — so the fused spelling must raise exactly as the generic one does.
     const g = fixture();
-    const keyed = toArray(traversal(V(), out('E'), values('k'), groupCount({ by: 'k' })), g);
-    const generic = toArray(
-      traversal(V(), out('E'), values('k'), identity(), groupCount({ by: 'k' })),
-      g,
-    );
 
-    expect(entries(keyed)).toBe(entries(generic));
+    expect(() =>
+      toArray(traversal(V(), out('E'), values('k'), groupCount({ by: 'k' })), g),
+    ).toThrow(/can only be applied to a traverser that is an Element or a Map/);
+    expect(() =>
+      toArray(traversal(V(), out('E'), values('k'), identity(), groupCount({ by: 'k' })), g),
+    ).toThrow(/can only be applied to a traverser that is an Element or a Map/);
   });
 
   test('THE GATE: identity only — a keyed groupCount keeps its own route', () => {

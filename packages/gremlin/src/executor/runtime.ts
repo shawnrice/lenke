@@ -19,6 +19,7 @@ import {
 } from '@lenke/core';
 import type { TemporalKeyNode } from '@lenke/core';
 import type { Edge, Graph, Vertex } from '@lenke/core';
+import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import type { By, Plan, Predicate } from '../ast.js';
 import { matches } from '../predicates.js';
@@ -644,6 +645,32 @@ export const vertexDegreeTestOf = (
 // the sub-plan with `value` as the starting traverser and projects to its
 // first emitted result. A projection that yields nothing — an absent property or an
 // empty sub-traversal — returns {@link NO_VALUE} (a stored `null` is a value, kept).
+/** What a by('k') fault says it got — the same names native uses (`gremlin_type_name`). */
+const gremlinTypeName = (v: unknown): string => {
+  if (v === null || v === undefined) {
+    return 'null';
+  }
+
+  if (Array.isArray(v)) {
+    return 'a list';
+  }
+
+  if (isTemporal(v)) {
+    return 'a temporal value';
+  }
+
+  switch (typeof v) {
+    case 'string':
+      return 'a string';
+    case 'number':
+      return 'a number';
+    case 'boolean':
+      return 'a boolean';
+    default:
+      return 'an unsupported value';
+  }
+};
+
 export const evalBy = (by: By, value: unknown, graph: Graph, ctx: RunContext): unknown => {
   switch (by.kind) {
     case 'identity':
@@ -669,13 +696,26 @@ export const evalBy = (by: By, value: unknown, graph: Graph, ctx: RunContext): u
         return value.has(by.key) ? value.get(by.key) : NO_VALUE;
       }
 
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      if (
+        value !== null &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        !isTemporal(value)
+      ) {
         const obj = value as Record<string, unknown>;
 
         return Object.hasOwn(obj, by.key) ? obj[by.key] : NO_VALUE;
       }
 
-      return value;
+      // ANYTHING ELSE RAISES (owner ruling 2026-12-13, Q3), as TinkerPop 3.7.3 does for every step that takes a
+      // `by()` — dedup, order, group, groupCount, select, project, where, math, path — verified in gremlin-console:
+      // `The by("k") modulator can only be applied to a traverser that is an Element or a Map`. It used to pass the
+      // scalar through (dedup/order) or skip it (groupCount), and native answered differently again.
+      throw new LenkeError(
+        `The by("${by.key}") modulator can only be applied to a traverser that is an Element or a Map ` +
+          `(got ${gremlinTypeName(value)})`,
+        { code: ErrorCode.InvalidValue },
+      );
     case 'traversal': {
       // Item 2988: `by(out|in|both(labels).count())` over a vertex is its DEGREE, a bucket size.
       const hop = isVertex(value) ? degreeHopOf(by.plan) : undefined;

@@ -53,6 +53,38 @@ pub(crate) fn type_name(v: &Value) -> &'static str {
 /// NON-temporal argument (a number or string — never coerced) is ALSO a data
 /// exception (matching the TS engine); only a NULL arg yields NULL (nullish propagation).
 pub(super) fn call_scalar_checked(name: &str, args: &[Value]) -> Result<Value, String> {
+    // Gremlin `by('k')` on a value that is not an Element or a Map RAISES, as TinkerPop does (owner ruling 2026-12-13,
+    // Q3). Lowered by `gremlin::guarded_by_key` as `_gremlin_by_key(value, value.k, 'k')`: the property read is
+    // passed through for an element or a map, and anything else faults with TinkerPop's wording and the TS engine's
+    // type names (`gremlinTypeName` in `executor/runtime.ts`).
+    // `_gremlin_by_present(value, presence, 'k')` is the guarded twin of the absent-key gate (`key_present_gate`):
+    // the presence test for an element or a map, the same raise as `_gremlin_by_key` for anything else.
+    if name == "_gremlin_by_key" || name == "_gremlin_by_present" {
+        return match &args[0] {
+            Value::Node(_) | Value::Edge(_) | Value::Record(_) | Value::Map(_) => {
+                Ok(args[1].clone())
+            }
+            other => {
+                let key = match &args[2] {
+                    Value::Str(k) => k.to_string(),
+                    _ => String::new(),
+                };
+                let got = match other {
+                    Value::Null => "null",
+                    Value::List(_) => "a list",
+                    Value::Temporal(_) => "a temporal value",
+                    Value::Str(_) => "a string",
+                    Value::Num(_) => "a number",
+                    Value::Bool(_) => "a boolean",
+                    _ => "an unsupported value",
+                };
+                Err(format!(
+                    "E_INVALID_VALUE: The by(\"{key}\") modulator can only be applied to a traverser that is an \
+                     Element or a Map (got {got})"
+                ))
+            }
+        };
+    }
     if matches!(
         name,
         "_year" | "_month" | "_day" | "_hour" | "_minute" | "_second"

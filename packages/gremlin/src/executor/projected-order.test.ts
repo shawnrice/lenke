@@ -279,15 +279,16 @@ describe('the fusion declines what it must, and the answer is unchanged', () => 
     ]);
   });
 
-  test('the legacy `key` form declines — and a mutant admitting it SURVIVES', () => {
+  test('the legacy `key` form declines, and RAISES on a value stream (owner ruling 2026-12-13, Q3)', () => {
     /**
-     * MEASURED, not assumed: `order({key: 'k'})` over a stream of numbers answers EXACTLY `ASC`,
-     * because `evalBy` falls back to the value itself when the key cannot be projected off a
-     * non-element. So admitting the key form into a sort-by-value is answer-equivalent on any
-     * fixture this walk can produce, and the gate's `key` check is a narrowing choice rather than a
-     * correctness one. The literal is here so the DECLINED path's answer is pinned either way.
+     * `order({key: 'k'})` over a stream of NUMBERS keys each number by a property it cannot carry. It used to answer
+     * `ASC` because `evalBy` fell back to the value itself; TinkerPop raises, and so does this engine now. The gate's
+     * `key` check is now a CORRECTNESS one: a fusion admitting the key form would sort values the general path
+     * refuses, so a mutant admitting it no longer survives.
      */
-    expect(toArray(traversal(V(), out('E'), values('k'), order({ key: 'k' })), g)).toEqual(ASC);
+    expect(() => toArray(traversal(V(), out('E'), values('k'), order({ key: 'k' })), g)).toThrow(
+      /can only be applied to a traverser that is an Element or a Map/,
+    );
   });
 
   test('the ROUTE is asserted through `drain`, not inferred from the answer', () => {

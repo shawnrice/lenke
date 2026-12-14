@@ -124,13 +124,17 @@ describe('the element top-k residual (item 3568)', () => {
   // The element gate (`ELEMENT_STEPS`) admits only a stream of ELEMENTS. A tail-less VALUE page answers the same either
   // way, since `orderStep` reads the same `evalBy`, and `id()` / `values()` after `values()` is rejected statically, so the
   // gate is pinned by its ROUTE: a value stream must not take the element arm (item 1016's rule for a perf guard).
-  test('a VALUE stream keeps its own route, with the same page', () => {
+  test('a VALUE stream keeps its own route, and raises on both spellings', () => {
+    // `order().by('w')` over VALUES keys each by a property it cannot carry: TinkerPop raises (owner ruling
+    // 2026-12-13, Q3). The element top-k must not take it, and both spellings must raise.
     const before = elementTopKRunsForTest();
-    const page = json(traversal(V(), outE('E'), values('w'), order().by('w'), limit(3)));
 
-    expect(elementTopKRunsForTest()).toBe(before);
-    expect(page).toBe(
-      json(traversal(V(), outE('E'), values('w'), identity(), order().by('w'), limit(3))),
+    expect(() => json(traversal(V(), outE('E'), values('w'), order().by('w'), limit(3)))).toThrow(
+      /can only be applied to a traverser that is an Element or a Map/,
     );
+    expect(elementTopKRunsForTest()).toBe(before);
+    expect(() =>
+      json(traversal(V(), outE('E'), values('w'), identity(), order().by('w'), limit(3))),
+    ).toThrow(/can only be applied to a traverser that is an Element or a Map/);
   });
 });

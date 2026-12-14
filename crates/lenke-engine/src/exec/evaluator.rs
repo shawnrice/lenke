@@ -1002,21 +1002,34 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
                                 } else {
                                     &bys[p % bys.len()]
                                 };
-                                match tag {
+                                Ok(match tag {
                                     crate::batch::STEP_NODE => {
                                         render_gpath_elem(store, num_as_u32(v), false, by)
                                     }
                                     crate::batch::STEP_EDGE => {
                                         render_gpath_elem(store, num_as_u32(v), true, by)
                                     }
-                                    // A projected scalar is its own path element (no `by`).
-                                    _ => v.clone(),
-                                }
+                                    // A projected scalar is its own path element — but a PROPERTY `by` cannot be
+                                    // applied to it: TinkerPop raises (owner ruling 2026-12-13, Q3), and so does TS.
+                                    _ => match by {
+                                        crate::ir::GPathBy::Prop(k) => {
+                                            return crate::exec::scalar::call_scalar_checked(
+                                                "_gremlin_by_key",
+                                                &[
+                                                    v.clone(),
+                                                    Value::Null,
+                                                    Value::Str(k.as_str().into()),
+                                                ],
+                                            );
+                                        }
+                                        _ => v.clone(),
+                                    },
+                                })
                             })
-                            .collect();
-                        Value::List(out)
+                            .collect::<Result<_, String>>()?;
+                        Ok(Value::List(out))
                     })
-                    .collect(),
+                    .collect::<Result<_, String>>()?,
             ),
             None => Col::Gen(vec![Value::Null; batch.rows()]),
         },

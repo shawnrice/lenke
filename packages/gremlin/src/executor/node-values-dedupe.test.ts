@@ -206,16 +206,21 @@ describe('the fused scan dedupe refuses what it must', () => {
    * and a mutant admitting the shape SURVIVED. Over temporals it does not: `by('k')` on a
    * `LocalDate` yields NO_VALUE, which `dedupe` FILTERS, so the pipeline keeps only the raw number.
    */
-  test('a by-modulated dedupe is refused, and the by is applied', () => {
+  test('a by-modulated dedupe is refused, and the by is applied: on VALUES it raises', () => {
+    // `dedupe().by('k')` over a stream of values keys each value by a property it cannot carry. TinkerPop raises
+    // (owner ruling 2026-12-13, Q3); this used to pass a number through and drop a date. A rung that ignored the
+    // modulator would answer the distinct values instead of raising.
     const numeric = build([3, 1, 3, 2]);
 
-    expect(toArray(traversal(V(), values('k'), dedupe().by('k')), numeric)).toEqual([3, 1, 2]);
+    expect(() => toArray(traversal(V(), values('k'), dedupe().by('k')), numeric)).toThrow(
+      /can only be applied to a traverser that is an Element or a Map/,
+    );
 
     const mixed = build([new LocalDate(5), new LocalDate(5), 5, new LocalDate(6)]);
 
-    // The three dates are dropped by the `by`; only the raw 5 survives. A rung that ignored the
-    // modulator would answer all three distinct values.
-    expect(toArray(traversal(V(), values('k'), dedupe().by('k')), mixed)).toEqual([5]);
+    expect(() => toArray(traversal(V(), values('k'), dedupe().by('k')), mixed)).toThrow(
+      /can only be applied to a traverser that is an Element or a Map/,
+    );
   });
 
   /**

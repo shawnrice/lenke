@@ -465,16 +465,15 @@ describe('hopValuesDedupe — what it declines', () => {
     expect(declines(traversal(V(), out('E'), dedupe('x').by('n'), values('n')))).toStrictEqual([2]);
   });
 
-  it('declines a trailing `by` on the `values` spelling, which dedupes the VALUES by a key', () => {
-    // THIS ONE IS ANSWER-EQUIVALENT — a `by` over a scalar stream lands on the scalar itself, so
-    // it agrees with the fused walk. It is therefore caught ONLY by the gate assertion inside
-    // `declines`, which is the whole reason that helper asserts the route as well as the rows.
-    expect(declines(traversal(V(), out('E'), values('n'), dedupe().by('n')))).toStrictEqual([
-      2,
-      null,
-      3,
-      1,
-    ]);
+  it('declines a trailing `by` on the `values` spelling, which keys VALUES by a property: it raises', () => {
+    // A `by('n')` over a scalar stream RAISES (owner ruling 2026-12-13, Q3; it used to land on the scalar itself).
+    // The gate must still decline, or the fused walk would answer the distinct values where the pipeline raises.
+    const plan = traversal(V(), out('E'), values('n'), dedupe().by('n'));
+
+    expect(hopValuesDedupe(plan, g)).toBeUndefined();
+    expect(() => toArray(plan, g)).toThrow(
+      /can only be applied to a traverser that is an Element or a Map/,
+    );
   });
 
   it('declines a multi-key projection in the `by` spelling too', () => {

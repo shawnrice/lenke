@@ -2987,9 +2987,11 @@ fn order_over_elements_faults_pure_and_mixed() {
         "g.V().both('CREATED', 'KNOWS').inject(1).order().by(desc)"
     ));
     assert!(rejects("g.V().inject(1).order()"));
-    // A `by('<key>')`/`by(id)` projection yields a comparable scalar and is still fine.
+    // A `by('<key>')`/`by(id)` projection yields a comparable scalar and is still fine on ELEMENTS.
     assert!(!rejects("g.V().order().by('name')"));
-    assert!(!rejects("g.V().inject(1).order().by('name')"));
+    // But on a MIXED stream the injected `1` reaches `by('name')`, and TinkerPop raises — "The by(\"name\") modulator
+    // can only be applied to a traverser that is an Element or a Map" (owner ruling 2026-12-13, Q3). TS raises too.
+    assert!(rejects("g.V().inject(1).order().by('name')"));
 }
 
 #[test]

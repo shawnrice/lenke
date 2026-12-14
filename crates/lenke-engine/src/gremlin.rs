@@ -159,6 +159,8 @@ pub fn parse(query: &str) -> Result<Plan, String> {
         current_is_element: false,
         current_is_path: false,
         current_is_scalar: false,
+        tag_is_element: std::collections::HashMap::new(),
+        select_frontier_element: false,
         edge_scope: None,
         last_arm_edge_scope: None,
         last_arm_frontier: (false, false, false),
@@ -571,6 +573,34 @@ enum GroupBy {
 fn key_present_gate(key_exprs: &[&Expr]) -> Option<Expr> {
     let mut gate: Option<Expr> = None;
     for e in key_exprs {
+        // A GUARDED key (`_gremlin_by_key`, owner ruling 2026-12-13, Q3) gets a guarded gate: the presence test for an
+        // element or a map, exactly the gate a bare `Prop` gets, and the same raise for anything else. A bare
+        // `PROPERTY_EXISTS` here would FILTER a scalar row before its key's guard ever saw it — dropping the row
+        // where TinkerPop raises.
+        if let Expr::Call { name, args } = e {
+            if name == "_gremlin_by_key" {
+                if let (Some(value), Some(Expr::Prop { slot, key }), Some(lit)) =
+                    (args.first(), args.get(1), args.get(2))
+                {
+                    let g = Expr::Call {
+                        name: "_gremlin_by_present".into(),
+                        args: vec![
+                            value.clone(),
+                            Expr::PropertyExists {
+                                slot: *slot,
+                                key: key.clone(),
+                            },
+                            lit.clone(),
+                        ],
+                    };
+                    gate = Some(match gate {
+                        Some(acc) => Expr::And(Box::new(acc), Box::new(g)),
+                        None => g,
+                    });
+                }
+                continue;
+            }
+        }
         if let Expr::Prop { slot, key } = e {
             let g = Expr::PropertyExists {
                 slot: *slot,
@@ -1103,6 +1133,12 @@ struct Parser {
     /// Read by the element-type-algebra guard in [`step`] (adjacency/edge-hop/endpoint/
     /// projection on a scalar faults), mirroring the pure-TS engine's `Frontier` classifier.
     current_is_scalar: bool,
+    /// Whether each `as()` tag was bound on a DEFINITE element frontier (last binding wins, as `select` reads the last
+    /// binding by default). Lets a bare single-tag `select('a')` restore `current_is_element`, which keeps a following
+    /// `by('k')` an unguarded property read (owner ruling 2026-12-13, Q3) and every fast path that matches one.
+    tag_is_element: std::collections::HashMap<String, bool>,
+    /// Set by a bare single-tag `select` of an element tag; the post-step classifier consumes it.
+    select_frontier_element: bool,
     /// Tri-state "is an EDGE in scope for an endpoint move (`inV`/`outV`/`bothV`/`otherV`)",
     /// a faithful port of the pure-TS engine's `hasEdge`: `Some(true)` an edge is reachable,
     /// `Some(false)` definitely none, `None` unknown (never faults). An edge source sets true,
@@ -1288,7 +1324,7 @@ impl Parser {
             } else {
                 false
             };
-            return Ok((Expr::Prop { slot: current, key }, descending));
+            return Ok((self.guarded_by_key(current, key), descending));
         }
         // A bare direction (asc/desc/Order.*) on the current value.
         if matches!(self.peek(), Some(Tok::Ident(s)) if {
@@ -1433,6 +1469,30 @@ impl Parser {
         }
     }
 
+    /// `by('k')`'s read of `k` off the value in `slot` (owner ruling 2026-12-13, Q3). TinkerPop RAISES when the
+    /// value is not an Element or a Map (`The by("k") modulator can only be applied to a traverser that is an
+    /// Element or a Map`); a bare `Prop` read off a scalar answered NULL and keyed every row by it (`[3]`,
+    /// `{"null":3}`). So the read is wrapped in `_gremlin_by_key`, which raises at RUN time (an empty scalar stream
+    /// answers `[]` in TinkerPop, so a plan-time fault would be wrong) — EXCEPT when `slot` is the current frontier
+    /// and that frontier is DEFINITELY elements or a map, where the guard could never fire and a bare `Prop` keeps
+    /// every fast path that recognizes one.
+    fn guarded_by_key(&self, slot: usize, key: String) -> Expr {
+        by_key_read(slot, key, self.unguarded_by_slot())
+    }
+
+    /// `by('k')` off a TAG's slot: unguarded when the tag was bound on elements (`tag_is_element`), else guarded.
+    fn tag_by_key(&self, tag: &str, slot: usize, key: String) -> Expr {
+        if self.tag_is_element.get(tag) == Some(&true) {
+            return Expr::Prop { slot, key };
+        }
+        self.guarded_by_key(slot, key)
+    }
+
+    /// The slot whose `by('k')` needs no guard: the current frontier, when it is DEFINITELY elements or a map.
+    fn unguarded_by_slot(&self) -> Option<usize> {
+        (self.current_is_element || self.current_is_map).then_some(self.current)
+    }
+
     fn by_key_expr(&mut self, slot: usize) -> Result<(String, Expr), String> {
         // Item 2959: `by([__.]values('k'))` with ONE key is `by('k')` over an element: TS `evalBy`
         // takes the traversal's FIRST output, the stored value or nothing (NO_VALUE, which the
@@ -1454,7 +1514,8 @@ impl Parser {
                 return Err("by(values(...)): exactly one key is supported as a key".into());
             }
             self.expect(&Tok::RParen)?;
-            return Ok((k.clone(), Expr::Prop { slot, key: k }));
+            let e = self.guarded_by_key(slot, k.clone());
+            return Ok((k, e));
         }
         if matches!(self.peek(), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("T")) {
             self.bump();
@@ -1463,7 +1524,8 @@ impl Parser {
         match self.peek().cloned() {
             Some(Tok::Str(k)) => {
                 self.bump();
-                Ok((k.clone(), Expr::Prop { slot, key: k }))
+                let e = self.guarded_by_key(slot, k.clone());
+                Ok((k, e))
             }
             Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("id") => {
                 self.bump();
@@ -4106,18 +4168,17 @@ impl Parser {
                             return Err(format!("where('{start}', {other}(…)) needs a comparison"))
                         }
                     };
-                    let side = |slot: usize, idx: usize| match bys.get(idx).or_else(|| bys.first())
+                    let side = |tag: &str, slot: usize, idx: usize| match bys
+                        .get(idx)
+                        .or_else(|| bys.first())
                     {
-                        Some(k) => Expr::Prop {
-                            slot,
-                            key: k.clone(),
-                        },
+                        Some(k) => self.tag_by_key(tag, slot, k.clone()),
                         None => Expr::Slot(slot),
                     };
                     let pred = Expr::Compare {
                         op,
-                        left: Box::new(side(slot_of(&start)?, 0)),
-                        right: Box::new(side(slot_of(&end)?, 1)),
+                        left: Box::new(side(&start, slot_of(&start)?, 0)),
+                        right: Box::new(side(&end, slot_of(&end)?, 1)),
                     };
                     return Ok(plan.filter(pred));
                 }
@@ -4646,6 +4707,8 @@ impl Parser {
                     .entry(label.clone())
                     .or_default()
                     .push(self.current);
+                self.tag_is_element
+                    .insert(label.clone(), self.current_is_element);
                 self.labels.insert(label, self.current);
                 plan
             }
@@ -4813,16 +4876,21 @@ impl Parser {
                         .copied()
                         .ok_or_else(|| format!("select('{l}'): no step is labelled `{l}`"))
                 };
+                let unguarded = self.unguarded_by_slot();
+                let elem_tags = self.tag_is_element.clone();
                 let val_of = |i: usize, l: &str| -> Result<Expr, String> {
                     let slot = slot_of(l)?;
                     Ok(if bys.is_empty() {
                         Expr::Slot(slot)
                     } else {
                         match &bys[i % bys.len()] {
-                            SelBy::Key(k) => Expr::Prop {
+                            // A tag bound on ELEMENTS needs no guard: an unguarded `Prop` keeps the fast paths
+                            // that match one (`select('a').by('n')` measured 1 ms unguarded, 22-26 guarded).
+                            SelBy::Key(k) if elem_tags.get(l) == Some(&true) => Expr::Prop {
                                 slot,
                                 key: k.clone(),
                             },
+                            SelBy::Key(k) => by_key_read(slot, k.clone(), unguarded),
                             SelBy::Id => Expr::Call {
                                 name: "element_id".into(),
                                 args: vec![Expr::Slot(slot)],
@@ -4901,6 +4969,11 @@ impl Parser {
                     self.slots = 1;
                     return Ok(p);
                 }
+                self.select_frontier_element = labels.len() == 1
+                    && !pop_all
+                    && !pop_first
+                    && bys.is_empty()
+                    && self.tag_is_element.get(&labels[0]) == Some(&true);
                 let p = if pop_all {
                     // Pop.all: every binding of the (single) tag, as a list.
                     let slots = self.all_labels.get(&labels[0]).cloned().ok_or_else(|| {
@@ -5202,13 +5275,7 @@ impl Parser {
                 }
                 // Key-by (first modulator): a property, or the element itself.
                 let key_expr = match bys.first() {
-                    Some(GroupBy::Key(k)) => (
-                        k.clone(),
-                        Expr::Prop {
-                            slot: elem_slot,
-                            key: k.clone(),
-                        },
-                    ),
+                    Some(GroupBy::Key(k)) => (k.clone(), self.guarded_by_key(elem_slot, k.clone())),
                     Some(GroupBy::KeyExpr(name, e)) => (name.clone(), e.clone()),
                     // Item 2959: a bare single-key `values('k')` in the KEY position is the
                     // property `k` (TS `evalBy` takes a traversal by's FIRST output, which over
@@ -6162,6 +6229,10 @@ impl Parser {
                 self.current_is_scalar = false;
             }
             _ => {} // filters / barriers / side-effects / modulators preserve the frontier
+        }
+        // A bare single-tag `select` of an ELEMENT tag yields that element (see `tag_is_element`).
+        if lname == "select" && std::mem::take(&mut self.select_frontier_element) {
+            self.current_is_element = true;
         }
         // Edge-in-scope tracking (port of the pure-TS `nextHasEdge`): an edge source makes an
         // edge reachable, a vertex move / scalar producer consumes/clears it, a preserving
@@ -8089,3 +8160,19 @@ impl Parser {
 
 #[cfg(test)]
 mod tests;
+
+/// `by('k')`'s read of `k` off `slot` — guarded by `_gremlin_by_key` unless `slot` is `unguarded` (the current
+/// frontier, definitely elements or a map). See `Parser::guarded_by_key` (owner ruling 2026-12-13, Q3).
+fn by_key_read(slot: usize, key: String, unguarded: Option<usize>) -> Expr {
+    let prop = Expr::Prop {
+        slot,
+        key: key.clone(),
+    };
+    if unguarded == Some(slot) {
+        return prop;
+    }
+    Expr::Call {
+        name: "_gremlin_by_key".into(),
+        args: vec![Expr::Slot(slot), prop, Expr::Lit(Value::Str(key.into()))],
+    }
+}

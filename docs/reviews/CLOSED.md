@@ -134161,6 +134161,57 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3709: FIXED (owner ruling 2026-12-13, Q3; TS + Rust Gremlin) — `by('k')` on a value that is not an Element or a Map RAISES in both engines, as TinkerPop does: `The by("k") modulator can only be applied to a traverser that is an Element or a Map`
+
+**GROUND TRUTH** (gremlin-console 3.7.3, modern graph). It raises `IllegalStateException` for `dedup`, `order`,
+`groupCount`, `group`, `select`, `project`, `where`, `math` and `path`, over strings, integers and a folded list. An
+EMPTY scalar stream answers `[]`, so the fault is a RUN-time one, not a plan-time one. A `path().by('k')` whose ELEMENT
+lacks `k` is filtered (`[]`) before the by reaches the scalar; once it reaches it, it raises.
+
+**BEFORE.** TS passed the scalar through for dedup/order and skipped it for groupCount. Native read `k` off the scalar as
+NULL and keyed by it: `values(k).dedup().by(k)` gave `[3]`, `group().by(k)` gave `{"null":[3,1,3]}`,
+`project(x).by(k)` gave `{x:null}`, `path().by(k)` gave `[3,3]`.
+
+**TS** (`executor/runtime.ts` `evalBy`): the key arm's final `return value` now raises `InvalidValue` with TinkerPop's
+wording plus `(got <type>)`. A temporal no longer falls into the plain-object row branch, where it was silently
+NO_VALUE. Five tests pinned the pass-through, and each is re-pinned to the raise with its ROUTE assertion kept:
+`projected-order`, `projected-groupcount-identity`, `node-values-dedupe`, `element-top-k-residual`, `hop-values-dedupe`.
+Each also shows the fused route still declines.
+
+**NATIVE** (`gremlin.rs`):
+
+- `by('k')`'s read is `_gremlin_by_key(value, value.k, 'k')`. It passes the read through for a node / edge / map /
+  record, and raises otherwise with TS's type names.
+- It is applied in `by_key_expr` (dedup / groupCount / project), `order_by_body`, the `group` key, `select().by()`,
+  `where().by()`, and the scalar entries of `path().by()`.
+- **It is NOT applied where it could never fire**: a `by` on the current frontier when that frontier is DEFINITELY
+  elements or a map, and a `select` / `where` tag bound on elements. For the tag case, `as()` now records
+  `tag_is_element`, and a bare single-tag `select` restores `current_is_element`.
+- That matters: an unguarded `Prop` is what the fast paths match. The first version guarded every `select().by()`, and
+  `g.V().as('a').out().select('a').by('n').sum()` went **1.1 ms -> 22-26 ms** at 100,000 vertices (three rounds). With
+  the tag map it reads 0.80-0.84 against 0.79-1.05 before.
+- **Two matchers had to see through the wrapper.** `key_present_gate` gets a guarded twin, `_gremlin_by_present`. A bare
+  `PROPERTY_EXISTS` would have FILTERED scalar rows before their guard saw them. `prop_present_mask` unwraps, so
+  `project`'s absent-key omission still holds (`project_off_a_frontier_matches_the_stream` caught that the first build
+  lost it).
+- `gremlin_ported.rs`'s `g.V().inject(1).order().by('name')` asserted NO raise. Under the ruling the injected `1` reaches
+  the by, so it now asserts the raise, and TS raises identically.
+
+**COST, MEASURED** (FFI, 100,000 vertices out-degree 2, one shape per process, 14 reps drop 3, median, three
+order-alternated rounds): an element `order().by(n)` and `groupCount().by(n)` are unchanged (unguarded by
+construction). An UNKNOWN frontier pays the guard: `fold().unfold().order().by(n)` reads 212 -> 220 ms at 2,000
+vertices. That shape is pre-existingly very slow natively, which is noted here as a lead, not taken.
+
+**TESTS.** `native/src/by-key-on-scalar-q3.test.ts`, 14 rows on BOTH engines: nine TinkerPop-verified fault shapes, two
+MIXED-stream rows (vertices and their values through `union`), an element control, a Map-row control, and an element
+lacking the key (filtered, not raised). Mutants: guard never applied (8 native + 1 Rust fail); gate as a bare exists
+(2 Rust fails; native's `dedup`/`groupCount` after `union` do not route through that gate, so the native file cannot see
+it); the path scalar not raising (1); the mask not unwrapping (1 Rust); `select` not restoring the element flag (the
+route test); and the TS raise removed (native file). All KILLED.
+
+GATES. `cargo test --release` 1597 + 727 + 13 + 4; clippy / `cargo fmt --check` 0; `fmt:check` / `lint` / `typecheck`
+0; gremlin 12318, native 3129, 0 fail; `bun run fuzz` 57 / 0 twice.
+
 ## Item 3708: FIXED (Rust GQL, cross-engine WRONG ANSWERS found by item 3707) — a node or edge passed to a scalar function or arithmetic reached native AS ITS DENSE ID, A NUMBER: `abs(n)`, `n + 1`, `coalesce(n, 1)`, `to_integer(n)` ANSWERED with the internal id, `to_string(n)` gave "0". Now an element is an element, matching TS
 
 **THE DEFECT.** `Col::value_at` (`lenke-engine-core/src/batch.rs`) reads a `Nodes`/`Edges` column as `Value::Num(id)`.
@@ -134688,7 +134739,7 @@ THE CHANGE.
 - On an UNKNOWN frontier (a branch output), `values()` still skips a non-element, which is what native answers there.
 - Native `by_absent_gates(incoming_is_map)`: the step's INPUT frontier.
 
-NOT CHANGED, AND SURFACED FOR THE OWNER: `by('k')` on a SCALAR. TinkerPop raises (`The by("k") modulator can only be applied to a traverser that is an Element or a Map`, verified for `dedup`/`order` over strings and integers). Both engines answer instead, and differently: TS passes the scalar through for `dedup`/`order` and skips it for `groupCount`; native answers `[3]`, `["2"]`, `{"null":3}` on the shapes probed. Making it raise in TS alone broke six tests and diverged from native, so it was reverted.
+~~NOT CHANGED, AND SURFACED FOR THE OWNER~~ DECIDED 2026-12-13 (Q3) AND FIXED AT ITEM 3709: `by('k')` on a SCALAR. TinkerPop raises (`The by("k") modulator can only be applied to a traverser that is an Element or a Map`, verified for `dedup`/`order` over strings and integers). Both engines answer instead, and differently: TS passes the scalar through for `dedup`/`order` and skips it for `groupCount`; native answers `[3]`, `["2"]`, `{"null":3}` on the shapes probed. Making it raise in TS alone broke six tests and diverged from native, so it was reverted.
 
 TEETH (`packages/native/src/values-on-map-3171.test.ts`, new, 12 tests: six faults, three Map-row reads, `select` on an `elementMap` row, an unknown-frontier control, an element control; both engines each time).
 

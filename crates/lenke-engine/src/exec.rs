@@ -7781,6 +7781,13 @@ fn eval_all<'a>(
 /// value. Shared by the `MapLit` evaluator arm and the fused project JSON fast path so
 /// the two stay byte-identical.
 fn prop_present_mask(e: &Expr, store: &Store, batch: &Batch) -> Option<Vec<bool>> {
+    // A Gremlin `by('k')` on a frontier not known to be elements is `_gremlin_by_key(value, value.k, 'k')` (owner
+    // ruling 2026-12-13, Q3): it passes the property read through unchanged for an element or a map, so the read's
+    // presence is the entry's presence.
+    let e = match e {
+        Expr::Call { name, args } if name == "_gremlin_by_key" => args.get(1)?,
+        other => other,
+    };
     let Expr::Prop { slot, key } = e else {
         return None;
     };
