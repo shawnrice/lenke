@@ -12,7 +12,11 @@ import {
   Scope,
   T,
   V,
+  aggregate,
+  as_,
+  barrier,
   count,
+  dedupe,
   elementMap,
   has,
   hasLabel,
@@ -26,12 +30,16 @@ import {
   outE,
   path,
   project,
+  order,
   propertyMap,
+  skip,
   sum,
+  take,
   toArray,
   traversal,
   valueMap,
   values,
+  where,
 } from '../index.js';
 import { normalizeElementMapBeforeCount } from './index.js';
 
@@ -114,6 +122,31 @@ const SHAPES: [string, Mk][] = [
   [
     'E().inV().valueMap(n).count() (edges to vertices)',
     (o) => traversal(E(), inV(), valueMap('n'), ...id(o), count()),
+  ],
+  // Item 3715 (owner direction Q15): behind steps that keep the traverser's object and cannot raise.
+  [
+    "V().out().as('a').valueMap().count()",
+    (o) => traversal(V(), out('E'), as_('a'), valueMap(), ...id(o), count()),
+  ],
+  [
+    'V().out().dedup().valueMap().count()',
+    (o) => traversal(V(), out('E'), dedupe(), valueMap(), ...id(o), count()),
+  ],
+  [
+    'V().take(7).elementMap().count()',
+    (o) => traversal(V(), take(7), elementMap(), ...id(o), count()),
+  ],
+  [
+    'V().skip(3).out().valueMap().count()',
+    (o) => traversal(V(), skip(3), out('E'), valueMap(), ...id(o), count()),
+  ],
+  [
+    'V().out().barrier().valueMap().count()',
+    (o) => traversal(V(), out('E'), barrier(), valueMap(), ...id(o), count()),
+  ],
+  [
+    "V().aggregate('x').outE().elementMap().count()",
+    (o) => traversal(V(), aggregate('x'), outE('E'), elementMap(), ...id(o), count()),
   ],
 ];
 
@@ -212,6 +245,29 @@ describe('a map step before a global count is removed over elements (item 3220)'
     const plan = traversal(E(), out('E'), elementMap(), count());
 
     expect(normalizeElementMapBeforeCount(plan)).toBe(plan);
+    // Item 3715: nor behind a step that preserves the frontier — the wrong-kind hop still decides it.
+    const behind = traversal(E(), as_('a'), out('E'), dedupe(), elementMap(), count());
+
+    expect(normalizeElementMapBeforeCount(behind)).toBe(behind);
+  });
+
+  test('item 3715: NOT folded behind a step that could RAISE, which a count rung might then skip', () => {
+    // A `where` / `order` / a `by`-modulated dedup can raise in the generic walk; without the map the rest of the plan
+    // could reach a count rung that does not run that step. The map stays, so the generic walk keeps the raise.
+    for (const [i, plan] of [
+      traversal(V(), where(traversal(out('E'))), valueMap(), count()),
+      traversal(V(), order().by('n'), valueMap(), count()),
+      traversal(V(), dedupe().by('n'), valueMap(), count()),
+      // A BARE order() raises over elements (no natural order), so it is refused too.
+      traversal(V(), order(), valueMap(), count()),
+    ].entries()) {
+      expect(`${i} ${normalizeElementMapBeforeCount(plan) === plan}`).toBe(`${i} true`);
+    }
+
+    // End to end: the query still raises.
+    expect(() => toArray(traversal(V(), order(), valueMap(), count()), build())).toThrow(
+      'no natural order',
+    );
   });
 
   test('NOT folded: a LOCAL count, and a path-reading plan', () => {

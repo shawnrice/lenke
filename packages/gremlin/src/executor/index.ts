@@ -181,6 +181,7 @@ import { taggedNeqCount } from './tagged-neq-count.js';
 import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
 import { twoHopPathCount } from './two-hop-path-count.js';
 import { unionCountSplit, unionSumSplit } from './union-count-split.js';
+import { normalizeUniqueStartDedupe } from './unique-start-dedupe.js';
 import { normalizeValuesIsToHas } from './values-is-has.js';
 import { vertexOrderPage } from './vertex-order-page.js';
 import { bare as bareStep, headOf, walkCountReduce } from './walk-count-reduce.js';
@@ -2893,6 +2894,78 @@ const oneMapPerElement = (
         (by) => plainBy(by) || (frontier === 'vertex' && (degreeBy(by) || extremumBy(by))),
       );
 
+/**
+ * Owner direction Q15 (item 3715): the map is also dropped behind steps that hand on the traverser's own object and
+ * CANNOT RAISE: the `has*` filters, `is`, a bare `dedup`, `range`/`limit`/`skip`/`tail`, `sample`, `simplePath`/
+ * `cyclicPath`, `identity`, `as`, `barrier` and a bare `aggregate`/`store`. Item 3220's `frontierOf` admitted only
+ * `has*` and hops, which left `V().out().as('a').valueMap().count()` at 183 ms against `V().out().count()`'s 0.03,
+ * and `out().dedup().valueMap().count()` at 182 (200,000 vertices / fanout 4).
+ *
+ * "CANNOT RAISE" IS LOAD-BEARING, and the first version of this pass got it wrong. Removing the map does not change
+ * what an earlier step does in the GENERIC walk, but it can make the rest of the plan a shape a COUNT RUNG answers
+ * without running that step at all, so a step that would have raised no longer runs. Item 3220's own test caught it:
+ * `E().out().valueMap().count()` faults (a vertex hop on an edge) and folded to `E().out().count()` it did not. So
+ * a hop must be type-correct for the frontier, and a step carrying a sub-traversal (`where`, `filter`, `not`, `and`,
+ * `or`), a `by` modulator, or `order` (which raises on an incomparable key) ends the analysis, and the map stays.
+ *
+ * NOT `PRESERVE_STEPS` (the static fault check's list) for the same reason: it admits `repeat`, `where`, `order` and
+ * more, which is right where an unknown frontier only forgoes a fault and wrong here.
+ */
+const RAISE_FREE_PRESERVING = new Set([
+  'has',
+  'hasId',
+  'hasKey',
+  'hasLabel',
+  'hasLabelAnd',
+  'hasNot',
+  'is',
+  'dedupe',
+  'range',
+  'skip',
+  'take',
+  'tail',
+  'sample',
+  'simplePath',
+  'cyclicPath',
+  'identity',
+  'as',
+  'barrier',
+  'aggregate',
+  'store',
+]);
+
+const elementFrontierOf = (
+  steps: readonly Step[],
+  start: 'vertex' | 'edge',
+): 'vertex' | 'edge' | undefined => {
+  let at: 'vertex' | 'edge' = start;
+
+  for (const s of steps) {
+    if (RAISE_FREE_PRESERVING.has(s.kind)) {
+      if (((s as { bys?: readonly unknown[] }).bys?.length ?? 0) > 0) {
+        return undefined;
+      }
+
+      continue;
+    }
+
+    if (at === 'vertex' && (s.kind === 'out' || s.kind === 'in' || s.kind === 'both')) {
+      at = 'vertex';
+    } else if (at === 'vertex' && (s.kind === 'outE' || s.kind === 'inE' || s.kind === 'bothE')) {
+      at = 'edge';
+    } else if (
+      at === 'edge' &&
+      (s.kind === 'inV' || s.kind === 'outV' || s.kind === 'otherV' || s.kind === 'bothV')
+    ) {
+      at = 'vertex';
+    } else {
+      return undefined;
+    }
+  }
+
+  return at;
+};
+
 export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
   const { steps } = plan;
   const at = steps.findIndex((s, i) => {
@@ -2917,9 +2990,9 @@ export const normalizeElementMapBeforeCount = (plan: Plan): Plan => {
   const prefix = steps.slice(1, at);
   // Item 3224: an `E()` start too, whose frontier begins on EDGES (`E().elementMap().count()` read 460 ms,
   // `E().project(a).by(w).count()` 111).
-  const frontier = frontierOf(prefix, steps[0].kind === 'E' ? 'edge' : 'vertex');
+  const frontier = elementFrontierOf(prefix, steps[0].kind === 'E' ? 'edge' : 'vertex');
 
-  if (frontier === undefined || frontier === 'value' || !oneMapPerElement(map, frontier)) {
+  if (frontier === undefined || !oneMapPerElement(map, frontier)) {
     return plan;
   }
 
@@ -3392,6 +3465,10 @@ export const normalizeRepeatUnderReducer = (plan: Plan): Plan => {
     : withSteps(plan, [...expanded, ...steps.slice(lastRepeat + 1)]);
 };
 
+// Item 3715: the unique-start `dedup` cut runs FIRST, so `normalizeEdgeSourceDedup` and every outer pass see its result.
+const normalizeEdgeSourceDedupAfterUniqueStart = (plan: Plan): Plan =>
+  normalizeEdgeSourceDedup(normalizeUniqueStartDedupe(plan));
+
 const normalizePlanChain = (plan: Plan): Plan =>
   // Item 3371: OUTERMOST, so the union's two filtered branches are what every rung sees.
   normalizeChooseGateAsUnion(
@@ -3409,7 +3486,7 @@ const normalizePlanChain = (plan: Plan): Plan =>
                           normalizePropertiesValue(
                             normalizeMapOneToLocal(
                               normalizeAggregateCapCount(
-                                normalizeEdgeSourceDedup(
+                                normalizeEdgeSourceDedupAfterUniqueStart(
                                   normalizeFlatMapInline(
                                     normalizePureSideEffect(
                                       normalizeBarrierBeforeReducer(

@@ -134162,6 +134162,67 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3715: SHIPPED (owner direction Q15, "cut the steps that don't matter"; TS Gremlin) — a map before `count()` is now dropped behind `as` / `dedup` / slices / filters, and a bare `dedup()` behind a unique `V()` / `E()` start is cut for any continuation. The rung audit found no count rung left redundant by either
+
+**WHAT WAS ALREADY THERE.** The owner's example (drop `valueMap` / `elementMap` before a global
+`count()`) existed as item 3220's `normalizeElementMapBeforeCount`, alongside `dropCountedProjection`
+(`id` / `label`, item 2170), `dropCountedSelect` / `normalizeSelectBeforeCount`, `normalizePathBeforeCount` and
+`normalizeOneToOneLocalBeforeCount`. Item 3220's frontier analysis (`frontierOf`) admitted only `has*` and
+hops in front of the map, so any other step kept the maps being built. Measured at 200,000 vertices /
+fanout 4:
+
+| query                                  | before    | after |
+| -------------------------------------- | --------- | ----- |
+| `V().out().as('a').valueMap().count()` | 182.84 ms | 0.02  |
+| `V().out().dedup().valueMap().count()` | 182.29    | 5.82  |
+| `V().as('a').valueMap().count()`       | 13.52     | 0.02  |
+| `V().dedup().count()`                  | 10.61     | 0.03  |
+| `E().dedup().count()` (800,000 edges)  | 92.21     | 0.03  |
+| `V().dedup().values(n).count()`        | 22.73     | 2.96  |
+| control `V().out().count()`            | 0.03      | 0.03  |
+
+**1. The map drop reaches further** (`elementFrontierOf`, `executor/index.ts`): behind steps that hand on the
+traverser's own object AND CANNOT RAISE (`has*`, `is`, a bare `dedup`, `range`/`limit`/`skip`/`tail`, `sample`,
+`simplePath`/`cyclicPath`, `identity`, `as`, `barrier`, a bare `aggregate`/`store`), with each hop type-correct
+for its frontier.
+
+**"CANNOT RAISE" WAS LEARNED THE HARD WAY.** The first version admitted every object-preserving step, on the
+argument that removing a LATER step cannot change what an earlier one does. That is true of the generic walk
+and false of the engine: without the map, the remaining plan can be a shape a COUNT RUNG answers WITHOUT running
+the earlier step, so a step that would have raised no longer runs. Item 3220's own test caught it
+(`E().out().valueMap().count()` faults; folded, it did not). So `where` / `filter` / `not` / `and` / `or` (a
+sub-traversal), any `by`, and `order` (a bare `order()` over elements raises "no natural order") end the
+analysis and keep the map. That is why `where(out())` and `order().by(n)` rows are unchanged.
+
+**2. `normalizeUniqueStartDedupe`** (new, `executor/unique-start-dedupe.ts`): a bare `dedup()` that a bare
+`V()` / `E()` reaches through non-duplicating steps (filters, slices, `as`, `identity`, `barrier`) is the
+identity, since each element is emitted once and those steps only drop. It is cut for ANY continuation, before
+`normalizeEdgeSourceDedup` and every outer pass. A `dedup` cannot raise, so this cut cannot hide a fault. It is
+refused for `dedup('a')` (tags), `dedup().by(k)` (one per key), a hop in between, and a start with ids.
+
+**THE RUNG AUDIT ("then delete count rungs that become redundant").** No count rung matches a map step
+(`valueMap` / `elementMap` / `propertyMap`) in front of `count`. The only matchers on those kinds are row
+projections (`hop-chain-values`), the `valueMap().dedup().count()` distinct-map rung (item 3504, a
+different question: the map feeds the dedup), and the static fault check. So nothing became dead. Of the
+count-adjacent passes, the two `select`-before-`count` passes were tested for overlap by disabling each in turn:
+each one alone fails 4-6 tests the other does not cover, so neither subsumes the other. **What stays open:**
+the plan chain holds ~30 nested normalizations, several "drop X before `count`" passes each with its own frontier
+analysis. Folding those into one fixpoint pass, "remove the step before a global count while it is 1:1 and
+raise-free", is the collapse the direction points at. It is a refactor of six passes and was not done here.
+
+**TESTS.** `element-map-before-count.test.ts`: six new fold rows (through `as`, `dedup`, `take`, `skip`,
+`barrier`, `aggregate`; each against an `identity()` oracle), a wrong-kind hop BEHIND a preserving step refused,
+and `where` / `order().by` / `dedup().by` / bare `order()` refused, with the bare-`order()` query still raising
+end to end. New `unique-start-dedupe.test.ts`: five cut shapes against the plan written without the `dedup`, and
+four refusals with the answers they protect.
+
+**MUTANTS (8, under timeout + cgroup cap): all killed.** Admitting `order` SURVIVED the first version of the
+refusal rows, which used `order().by(n)` and was already refused by the `by` check. A bare `order()` row was
+added for it.
+
+GATES. gremlin 12333/0; native 3225/0; `bun run fmt`/`lint`/`typecheck`/`fmt:check` 0; `bun run fuzz` 57/0,
+plus `fuzz gremlin` x3 (45/0 each).
+
 ## Item 3714: SHIPPED (owner rulings 2026-12-12 Q8 + 2026-12-13 Q17; TS core, BREAKING API) — the vertex and edge `labels` SETTERS are removed; `labels` returns an interned `ReadOnlySet`; `Graph.setVertexLabels` / `setEdgeLabels` replace labels wholesale. Closes item 1553/1917's wrong answer and transaction violation, and retained heap with labels read drops 41%
 
 **BEFORE.** `v.labels = [...]` (and the edge twin) wrote the label box and nothing else: no
