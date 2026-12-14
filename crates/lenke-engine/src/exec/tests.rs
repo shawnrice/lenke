@@ -6434,6 +6434,81 @@ fn where_rejects_a_non_boolean_condition() {
     );
 }
 
+/// Item 3718 (owner ruling Q9): the STREAMING var-length route (`try_stream_varlen_json`, which
+/// answers `RETURN y.k` over a plain var-length) walks, so it counts hops against
+/// `limits.trail_hops` like every other walking route. Before, its only guard was a 256 MiB output
+/// cap, and a walk that emits nothing never fills that: `{7,7}` over layers that dead-end at depth
+/// 6 walked every hop for an empty answer, where the TS walker refuses at the budget. Width 4,
+/// six layers: one source walks 4 + 16 + ... + 4^6 = 5460 hops and emits zero rows.
+#[test]
+fn the_streaming_varlen_route_counts_hops_and_refuses_a_dead_end_walk() {
+    use crate::store::ConfigId;
+    let mut b = Builder::default();
+    let s = b.node(&["S"], &[]);
+    let mut prev = vec![s];
+    for _ in 0..6 {
+        let layer: Vec<u32> = (0..4).map(|_| b.node(&["L"], &[])).collect();
+        for &p in &prev {
+            for &n in &layer {
+                b.edge(p, n, "R");
+            }
+        }
+        prev = layer;
+    }
+    let mut st = b.build();
+    let q = "MATCH (x:S)-[:R]->{7,7}(y) RETURN y.k AS k";
+    let plan = opt_plan(q, &st);
+    assert!(
+        super::varlen::try_stream_varlen_json(&plan, &st, true).is_some(),
+        "the fixture must reach the streaming route, or this test pins nothing"
+    );
+    st.set_limit(ConfigId::LimitsTrailHops, 5460);
+    assert_eq!(
+        try_run_gql_json(&plan, &st),
+        Ok(r#"{"columns":["k"],"rows":[]}"#.to_string())
+    );
+    st.set_limit(ConfigId::LimitsTrailHops, 5459);
+    let err = try_run_gql_json(&plan, &st).expect_err("one hop over the budget must refuse");
+    assert!(
+        err.starts_with("E_RESOURCE_EXHAUSTED") && err.contains("5459 hops"),
+        "{err}"
+    );
+    // The row cap is not this route's guard: it holds output text, not rows.
+    st.set_limit(ConfigId::LimitsTrailHops, 1_000_000);
+    st.set_limit(ConfigId::LimitsTrailRows, 1);
+    let rows = opt_plan("MATCH (x:S)-[:R]->{1,2}(y) RETURN y.k AS k", &st);
+    assert!(try_run_gql_json(&rows, &st).is_ok());
+}
+
+/// The stall itself, which an answer cannot show: with the budget reported only AFTER the walk,
+/// the error is identical and the walk still runs to the end. Thirty wide and eight layers deep is
+/// ~6.6e11 hops from the one source, so this test finishes only if the walk STOPS at the budget.
+/// (Under the mutation harness a walk that does not stop is a timeout, exit 124.)
+#[test]
+fn the_streaming_varlen_route_stops_walking_at_the_budget() {
+    let mut b = Builder::default();
+    let s = b.node(&["S"], &[]);
+    let mut prev = vec![s];
+    for _ in 0..8 {
+        let layer: Vec<u32> = (0..30).map(|_| b.node(&["L"], &[])).collect();
+        for &p in &prev {
+            for &n in &layer {
+                b.edge(p, n, "R");
+            }
+        }
+        prev = layer;
+    }
+    let st = b.build();
+    let plan = opt_plan("MATCH (x:S)-[:R]->{9,9}(y) RETURN y.k AS k", &st);
+    let t = std::time::Instant::now();
+    let err = try_run_gql_json(&plan, &st).expect_err("over the default budget");
+    assert!(err.starts_with("E_RESOURCE_EXHAUSTED"), "{err}");
+    assert!(
+        t.elapsed().as_secs() < 30,
+        "the walk must stop at the budget, not run out"
+    );
+}
+
 /// A temporal renders TAGGED in a query result (`{"@duration":"P1D"}`), matching
 /// the TS engine — not a bare ISO string. Covers every temporal kind.
 #[test]

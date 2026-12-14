@@ -90,6 +90,16 @@ suite('Q9: trailHops / trailRows read the same way in both engines', () => {
     expect(run({ trailHops: 119 }, unit)).toEqual({ ts: OVER, native: OVER });
   });
 
+  // Item 3718: native answers `RETURN y.k` over a plain var-length on a STREAMING route that
+  // writes JSON without building rows. It walks, so it must count hops; before, it never did,
+  // and answered at any limit where TS refused.
+  test('the streaming endpoint-property route counts hops like TS', () => {
+    const prop = 'MATCH (x:V)-[:R]->{1,4}(y) RETURN y.k AS k';
+    const rows = N * 120;
+    expect(run({ trailHops: 120 }, prop)).toEqual({ ts: rows, native: rows });
+    expect(run({ trailHops: 119 }, prop)).toEqual({ ts: OVER, native: OVER });
+  });
+
   test('trail is the alias: it sets the hop budget', () => {
     expect(run({ trail: PER_SOURCE - 1 }, ROWS)).toEqual({ ts: OVER, native: OVER });
   });
@@ -112,5 +122,55 @@ suite('Q9: trailHops / trailRows read the same way in both engines', () => {
     expect(run({ trailRows: ROW_COUNT }, ROWS).native).toBe(ROW_COUNT);
     expect(run({ trailRows: ROW_COUNT - 1 }, ROWS).native).toBe(OVER);
     expect(run({ trailRows: ROW_COUNT - 1, trailHops: 1_000 }, ROWS).native).toBe(OVER);
+  });
+});
+
+// The stall the hop budget exists for: a walk that emits NOTHING. One source, six layers of four,
+// fully connected layer to layer, so every path dead-ends at depth 6 and `{7,7}` has no answer.
+// One source walks 4 + 16 + ... + 4^6 = 5460 hops for an empty result.
+suite('Q9: a walk that emits nothing still stops at trailHops (item 3718)', () => {
+  const layered: string[] = [
+    JSON.stringify({ type: 'node', id: 's', labels: ['S'], properties: {} }),
+  ];
+  let prev = ['s'];
+  let e = 0;
+
+  for (let l = 0; l < 6; l++) {
+    const layer = [0, 1, 2, 3].map((i) => `l${l}_${i}`);
+
+    for (const id of layer) {
+      layered.push(JSON.stringify({ type: 'node', id, labels: ['L'], properties: {} }));
+    }
+
+    for (const from of prev) {
+      for (const to of layer) {
+        layered.push(
+          JSON.stringify({ type: 'edge', id: `e${e++}`, from, to, labels: ['R'], properties: {} }),
+        );
+      }
+    }
+
+    prev = layer;
+  }
+
+  const DOC = layered.join('\n');
+  const Q = 'MATCH (x:S)-[:R]->{7,7}(y) RETURN y.k AS k';
+  const at = (trailHops: number): { ts: unknown; native: unknown } => {
+    const settle = (f: () => unknown): unknown => {
+      try {
+        return (f() as unknown[]).length;
+      } catch (err) {
+        return (err as { code?: unknown }).code;
+      }
+    };
+    const ts = tsDeserialize(DOC, 'ndjson', new Graph({ limits: { trailHops } }));
+    using native = graphFromNdjson(createFfiEngineBackend(LIB), DOC, { limits: { trailHops } });
+
+    return { ts: settle(() => tsQuery(ts, Q)), native: settle(() => native.query(Q)) };
+  };
+
+  test('both engines answer at the walk size and refuse one hop under it', () => {
+    expect(at(5460)).toEqual({ ts: 0, native: 0 });
+    expect(at(5459)).toEqual({ ts: OVER, native: OVER });
   });
 });

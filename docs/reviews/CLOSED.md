@@ -134162,6 +134162,82 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3718: FIXED (owner ruling Q9, part 2) — native's streaming var-length route (`RETURN y.k`, Gremlin `repeat(...).values(k)`) walked with NO hop budget, so it answered where TS refused, and a walk emitting nothing ran unbounded; it now counts `trailHops` like every walking route. Cost: none measurable
+
+**THE OWNER'S CLARIFICATION (2026-12-14), which governs the rest of Q9:** "if we can do less work without
+sacrificing accuracy, DO LESS WORK." A guard protects work ACTUALLY DONE:
+
+- Every route that walks counts hops.
+- A count computed without walking (degree algebra, level recurrence, the TS count shortcut) takes no hops and gets
+  no guard. Making it pretend to walk would be work that protects nothing.
+- The row cap applies where rows are actually HELD.
+
+Near the limit, then, the engines can disagree on whether a query raises when one computes and the other walks. That
+is a consequence of the rule, not an open question.
+
+**The bug.** Native picks a route from the whole query's shape. "Return one property of the endpoint of a plain
+var-length" goes to `try_stream_varlen_json`, which writes each value straight into the JSON output without building
+rows. Its sink, `StreamPropEmit`, never overrode `note_step` or `start_seed`, so the hop budget was never counted. Its
+only guard was a 256 MiB output cap. So:
+
+- The same query on the same graph raised in TS and answered on native. With `MATCH (x:V)-[:R]->{1,4}(y) RETURN y.k`
+  on 30 vertices of out-degree 3, TS stops at `trailHops` 119 and native answered at any limit.
+- Changing only the projection to `RETURN x, y` moved native to its collecting route, which does count hops. So on
+  native the projection decided whether the limit applied.
+- A walk that emits nothing never fills the byte cap. `{7,7}` over paths that all dead-end at depth 6 walked every hop
+  for an empty answer. At 30 edges per vertex that is ~7.5e8 hops from each source.
+
+**The fix.** `StreamPropEmit` carries a `StepBudget`, as `CollectEmit` and `CountEmit` already do:
+
+- it resets per source, counts each hop, and stops descending when exhausted;
+- the route returns the same `E_RESOURCE_EXHAUSTED` message as the collecting route.
+
+The byte cap stays as this route's memory guard. The route holds text, not rows, so `trailRows` does not apply.
+
+**BEHAVIOUR CHANGE.** Native used to answer streamed closures of more than 1,000,000 hops from one source. Now it
+refuses them at the default, exactly as TS always did. The route's own comment, which says it lets "a large closure
+complete where the materialized path would trip the 1M-row trail limit", still holds for ROWS. It no longer holds for
+per-source hops.
+
+**Priced.** The old and new `.so` alternated one arm per process, three rounds, median of 11 after 3 warm-up reps. The
+arms were asserted distinct by counting the new `StepBudget::new(store),` line: 1 old, 2 new.
+
+```text
+                            pre (3 rounds)            post (3 rounds)
+  5k deg3 {1,6} y.k  5.46M  364.9 372.3 386.3         360.2 367.0 355.8
+  300 deg4 {1,8} y.k 26.2M  1975.2 1979.8 1950.3      1923.3 1904.6 1937.8
+```
+
+No cost: the new binary is level or slightly faster on every round, inside the noise. One counter increment per hop is
+nothing next to writing a JSON value per row.
+
+**Tests.**
+
+- Rust:
+  - `the_streaming_varlen_route_counts_hops_and_refuses_a_dead_end_walk`: asserts the fixture reaches the streaming
+    route; answers `[]` at exactly 5460 hops and refuses at 5459; the row cap does not touch the route.
+  - `the_streaming_varlen_route_stops_walking_at_the_budget`: a 6.6e11-hop walk must return promptly.
+- `trail-limits-split-q9.test.ts` gains the `y.k` threshold in both engines (120 answers, 119 refuses) and the dead-end
+  walk in both (5460 answers `0` rows, 5459 refuses).
+
+**Mutants: 4, all killed.**
+
+- `note_step` does nothing.
+- No per-source reset.
+- Exhaustion not reported.
+- `should_stop` ignores the budget. This one first SURVIVED: the walk ran to the end and then reported the same error,
+  so no ANSWER changes. The stall itself is the symptom, so the second Rust test makes it a 124 timeout.
+
+GATES. `bun run fmt` / `fmt:check` / `lint` / `typecheck` 0; `cargo fmt --check` 0; clippy 0 (plain and `capi`);
+cargo 1603 + 4 + 13 + 727; native 3244, gremlin 12333; `bun run fuzz` 57/0. TS source unchanged.
+
+**Still open in Q9.**
+
+- The TS row cap where TS actually holds rows.
+- Hop guards on the remaining walking routes in both engines. The candidates are native's `varlen_scan_walk` DFS
+  fallback and the distinct-endpoint walk, plus whatever TS count routes walk rather than compute. Each needs checking
+  for whether it walks.
+
 ## Item 3717: SHIPPED (owner ruling Q9, part 1 of 4) — `limits.trail` split into `trailHops` (per source, the stall guard) and `trailRows` (per expansion, the OOM guard) in both engines; `trail` kept as a write-only alias setting both. Every existing read site now reads the knob its quantity names. No answer moves at the defaults
 
 The ruling: two knobs, always refuse, never truncate. `trailHops` applies on EVERY path, including the lean count walkers, with
@@ -134201,7 +134277,7 @@ out-degree 3 (`packages/native/zz-q9-thresh.ts` in the item scratchpad). A thres
 
 - The single-hop count runs NO hop guard in EITHER engine. On TS that is the level-count shortcut; on native it is the
   level recurrence or `varlen_scan_walk`. The ruling puts the guard there.
-- `RETURN y.k` is a LIVE cross-engine divergence: TS raises at `trailHops` 119 and native answers at any limit.
+- (FIXED by item 3718: native's streaming route now counts hops.) `RETURN y.k` was a LIVE cross-engine divergence: TS raises at `trailHops` 119 and native answers at any limit.
   Native's property-projection fast path walks without a guard.
 - `DISTINCT y` is unguarded in both, as `docs/design/trail-budget.md` §3 records for `DistinctEndpointEmit`.
 

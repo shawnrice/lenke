@@ -786,6 +786,11 @@ struct StreamPropEmit<'a> {
     // GQL rows wrap each value in a 1-column array (`[v]`); a Gremlin value stream does not.
     wrap_row: bool,
     byte_cap: usize,
+    // The per-source HOP budget (`limits.trail_hops`), the same one `CollectEmit` and `CountEmit`
+    // carry. This route had none until item 3718: its only guard was `byte_cap`, which a walk that
+    // emits little or nothing never fills, so `{7,7}` over paths that all dead-end at depth 6
+    // walked every hop with nothing to stop it, while the TS walker refused at the budget.
+    budget: StepBudget,
 }
 
 impl StreamPropEmit<'_> {
@@ -834,7 +839,15 @@ impl VarlenEmit for StreamPropEmit<'_> {
         }
     }
     fn should_stop(&self) -> bool {
-        self.out.len() > self.byte_cap
+        self.out.len() > self.byte_cap || self.budget.exhausted()
+    }
+
+    fn start_seed(&mut self) {
+        self.budget.start_seed();
+    }
+
+    fn note_step(&mut self) {
+        self.budget.note_step();
     }
 }
 
@@ -936,6 +949,7 @@ pub(super) fn try_stream_varlen_json(
         require_present,
         wrap_row: gql,
         byte_cap: BYTE_CAP,
+        budget: StepBudget::new(store),
     };
     run_varlen(
         src,
@@ -952,6 +966,14 @@ pub(super) fn try_stream_varlen_json(
         *double_loops,
         &mut sink,
     );
+    if sink.budget.exhausted() {
+        return Some(Err(format!(
+            "E_RESOURCE_EXHAUSTED: variable-length traversal exceeded the trail limit of \
+             {} hops from a single source; add a tighter bound/`LIMIT`, make the \
+             pattern more selective, or raise the limit (limits.trailHops)",
+            store.limits().trail_hops
+        )));
+    }
     if sink.out.len() > BYTE_CAP {
         return Some(Err(format!(
             "E_RESOURCE_EXHAUSTED: variable-length traversal output exceeded {BYTE_CAP} bytes; \
