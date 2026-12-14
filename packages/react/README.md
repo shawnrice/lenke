@@ -59,7 +59,7 @@ export function App() {
 ### In-process `Graph` connector
 
 - `GraphProvider({ graph, children })` — supplies a `@lenke/core` `Graph` to the hooks below.
-- `useGraphContext(): GraphState` — reads the `{ graph }` from context.
+- `useGraphContext(): GraphState` — reads the `{ graph }` from context. **Every graph hook needs a `<GraphProvider>` ancestor and throws without one**; there is no default graph, as with `useStore` / `useSyncClient`.
 - `useGraphSelector<T>(selector, isEqual?, deps?): T` — subscribes to a value derived from the graph. `selector: (graph: Graph) => T`. The result is stabilized by `isEqual` (default `Object.is`) so an equal value preserves the cached reference and React skips the re-render. Pass `deps` (label / edge-type / property-key names the selector reads) for selective invalidation; omit it for the always-correct coarse mode (recompute on any mutation). `deps` is not inferred — under-declaring it risks a stale value.
 - `useGraphTraversal<T>(query, isEqual?): T` — runs a Gremlin query against the current snapshot, re-running on each change. `query: (g: GremlinBound) => T` receives a facade closed over the latest snapshot; call `g.toArray(plan)`, `g.toSet(plan)`, or iterate `g.query(plan)`. Default `isEqual` is elementwise equality for arrays, otherwise `Object.is`.
 - `useGraphSubscription(listener: () => void): void` — runs a side-effect callback once per graph mutation. Returns nothing; for render-driving values use `useGraphSelector`.

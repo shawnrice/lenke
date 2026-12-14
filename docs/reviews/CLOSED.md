@@ -130914,7 +130914,7 @@ check converted a mangled needle into a loud failure.)
 GATES. `bun run build` 0; `fmt` 0; `lint` 0; `check` 0; core 497 / gremlin 2927 / gql 5666 / mcp
 **14** (+4) / errors 6 / cli **46** (+2) / serialization 144 / native 1438, all 0 fail.
 
-## Item 2520 — **`GraphContext` hands every provider-less component ONE SHARED module-level `Graph`**, so a write through one leaks into an unrelated other, while its two sibling contexts THROW on a missing provider and say in their own comments that silence is wrong. 4 tests pin it; making it throw costs exactly 3 rows. **TENTH OWNER DECISION**
+## Item 2520 — **FIXED at item 3705 (owner ruling 2026-12-13: no default graph; the hooks throw without a provider).** ~~**`GraphContext` hands every provider-less component ONE SHARED module-level `Graph`**~~, so a write through one leaks into an unrelated other, while its two sibling contexts THROW on a missing provider and say in their own comments that silence is wrong. 4 tests pin it; making it throw costs exactly 3 rows. **TENTH OWNER DECISION**
 
 ### FIRST, A CORRECTION I MADE ON MYSELF
 
@@ -134160,6 +134160,22 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3705: FIXED (owner ruling 2026-12-13, Q12; `@lenke/react`) — `GraphContext` has no default graph: every graph hook outside a `<GraphProvider>` THROWS, as `useStore` and `useSyncClient` do
+
+The owner's framing: this is a redux store pattern, and in redux a hook with no store fails. Item 2520 recorded two
+problems: the silent default, and the fact that it was a module-level SINGLETON shared by every provider-less component
+in the process. Both are gone. `GraphContext` is now `createContext<GraphState | null>(null)`, and `useGraphContext`
+throws an error that names `<GraphProvider>` and shows how to make one. `useGraphSelector`, `useGraphSubscription` and
+`useGraphTraversal` all read through it, so all of them throw.
+
+**A BREAKING CHANGE, accepted by the ruling:** a consumer that rendered graph hooks without a provider now gets the
+error instead of a shared graph. Nothing in the repo did. The search covered every `.ts`/`.tsx`/`.md` outside the
+package, and the only references were the audit's own notes. `README.md` now states the requirement.
+
+**TESTS.** `graph-context-default-2520.test.tsx` used to PIN the silent default (3 rows marked so). It now asserts:
+all four hooks throw outside a provider; the sibling `useStore` throws; and two providers give two trees their own graphs.
+`@lenke/react` vitest 25 / 0.
 
 ## Item 3704: SHIPPED (owner ruling 2026-12-13, Q18; Rust) — a native UNIQUE constraint CREATES a visible hash index on its key, as TS does: a one-row write under the constraint on a 20,000-node label 1.6 -> 0.1 ms (16x, level with no constraint); bulk writes to the key pay index upkeep, 2.6x. And a same-value write no longer re-indexes
 
