@@ -134161,6 +134161,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3707: FIXED (owner ruling 2026-12-13, Q6; TS + Rust GQL) — a type error NAMES THE ARGUMENT'S ACTUAL TYPE, identically in both engines: `upper([1])` now says "requires a string (got a list)", not "a number is not coerced". And it FOUND a cross-engine wrong answer, item 3708
+
+**THE CHANGE.**
+
+- One naming function per engine: TS `typeName` (`gql/src/executor/scalars.ts`) and Rust `type_name`
+  (`exec/scalar.rs`). They are kept in lockstep: `null`, `a boolean`, `a number`, `a string`, `a list`, `a map` (records
+  too), `a node`, `an edge`, `a path` (TS only; native has no path value), and a temporal by its kind: `a date`,
+  `a local time`, `a local datetime`, `a zoned time`, `a zoned datetime`, `a duration`.
+- TS's old `typeName` returned bare `string`/`number` from `typeof`, and called a TEMPORAL "a graph element".
+- Every hardcoded message now reads `<fn>() requires <type> (got <actual>)`. That covers string positions, numeric
+  positions, string-or-list, and the native temporal accessors. TS's temporal-accessor message keeps its own wording
+  and gains the same `got` clause.
+- **TS numeric functions now name the function too**, as native always did ("sqrt() requires a number (got a string)",
+  not "a number is required"). `numArg` takes an optional function name, passed through every numeric-function route:
+  `callScalar`'s unary and binary branches, `round`, and the specialized `unaryNumCall` / `binaryNumCall` / `roundCall`.
+  This was deliberately NOT done by adding the numeric family to `assertScalarArgTypes`: that gate would push every
+  numeric function off the specialized paths items 760 and 788 built.
+- Unchanged: the boolean-context message, which already says "a non-boolean value" truthfully, and arithmetic's
+  "a number is required (got X)", which has no function to name.
+
+**A MISTAKE CAUGHT BEFORE COMMIT.** The first version left three `requiresStringMessage(name)` call sites without the
+value. TS then said "got null" for `upper(1)`, and the existing pin in `scalar-functions.test.ts` caught it. Typecheck
+would have caught it too; it had not been run after that edit.
+
+**TESTS.** The two pinned TS rows are updated (with a list row added). The new `native/src/type-error-names-type.test.ts`
+runs 15 queries on BOTH engines and asserts the exact text in each: every type name, string / number / string-or-list
+positions, the numeric family, the specialized paths. A name added to one engine and not the other fails there. No Rust
+or cross-engine test pinned the old text; they match on the error CODE.
+
+**WHAT IT FOUND: item 3708.** A NODE or EDGE argument could not be added to the both-engine test. Natively an element
+reaches a scalar function as its dense id, a NUMBER (`Col::value_at` maps `Nodes`/`Edges` to `Value::Num`). So
+`upper(n)` says "got a number", and worse, `abs(n)`, `sqrt(n)` and `sign(e)` ANSWER the internal id (0, 1, ...) where
+TS raises. `to_string(n)` gives `"0"` where TS gives the element's id `"a"`.
+
+GATES. `cargo test --release` 1597 + 727 + 13 + 4; clippy / `cargo fmt --check` 0; `fmt:check` / `lint` /
+`typecheck` 0; gql 11826, core 566, gremlin 12318, native 3102, all 0 fail; `bun run fuzz` 57 / 0.
+
 ## Item 3706: SHIPPED (owner ruling 2026-12-13, Q13; TS core) — a transaction buffers an event only if a HOST listener would receive it: 200,000 `setProperty`s in one transaction hold 55.6 -> 32.0 MiB (-42%), adds 122.5 -> 108.1, commit 7.4-10.6 -> 2.5-4.6 ms; `version` and every epoch unchanged
 
 The owner's ruling: "Emitting them does really nothing yet." A listener receives the events emitted after it

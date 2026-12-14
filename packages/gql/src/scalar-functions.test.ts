@@ -373,10 +373,10 @@ describe('GQL: byte-identity regressions from the differential fuzzer', () => {
     // and the way it reads most naturally — passed all 2,589 tests and all seven fuzzers while
     // turning the first two cases below into nulls.
     expect(() => val(`RETURN starts_with(null, 5) AS x`)).toThrow(
-      'starts_with() requires a string (a number is not coerced)',
+      'starts_with() requires a string (got a number)',
     );
     expect(() => val(`RETURN starts_with(5, null) AS x`)).toThrow(
-      'starts_with() requires a string (a number is not coerced)',
+      'starts_with() requires a string (got a number)',
     );
     expect(val(`RETURN starts_with(null, 'a') AS x`)).toBeNull();
     expect(val(`RETURN contains('abc', null) AS x`)).toBeNull();
@@ -423,11 +423,12 @@ describe('GQL: byte-identity regressions from the differential fuzzer', () => {
     // the specialized one-argument string path before noticing that nothing pinned it. Both
     // paths are asserted here: `upper` is specialized at compile time, `replace` is not
     // (three string positions), and both must read identically.
-    expect(() => val(`RETURN upper(1) AS x`)).toThrow(
-      'upper() requires a string (a number is not coerced)',
-    );
+    // The message NAMES THE ARGUMENT'S ACTUAL TYPE (owner ruling 2026-12-13, Q6); it used to say "a number is not
+    // coerced" whatever the argument was.
+    expect(() => val(`RETURN upper(1) AS x`)).toThrow('upper() requires a string (got a number)');
+    expect(() => val(`RETURN upper([1]) AS x`)).toThrow('upper() requires a string (got a list)');
     expect(() => val(`RETURN replace(1, 'a', 'b') AS x`)).toThrow(
-      'replace() requires a string (a number is not coerced)',
+      'replace() requires a string (got a number)',
     );
     expect(() => val(`RETURN ({a: 1} || 'x') AS x`)).toThrow();
     // A record nested in a list goes through `str` too — `Array.join` would have

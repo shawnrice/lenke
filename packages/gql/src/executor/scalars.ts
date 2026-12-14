@@ -105,20 +105,63 @@ export const makeRecord = (fields: readonly (readonly [string, unknown])[]): Len
 export const recordGet = (rec: LenkeRecord, key: string): unknown =>
   rec.has(key) ? rec.get(key) : null;
 
+const TEMPORAL_TYPE_NAMES: Readonly<Record<string, string>> = {
+  date: 'a date',
+  localtime: 'a local time',
+  datetime: 'a local datetime',
+  zoned_time: 'a zoned time',
+  zoned_datetime: 'a zoned datetime',
+  duration: 'a duration',
+};
+
+/**
+ * The GQL type of a value, as a type error names it: `requires a number (got a string)` (owner ruling 2026-12-13,
+ * Q6). KEEP IN LOCKSTEP with the native `type_name` (`exec/scalar.rs`): the two engines name every type the same, so
+ * the same faulting query reads the same in both. A temporal is named by its kind; a record and a map are both
+ * `a map`, which is what the user wrote.
+ */
 export const typeName = (v: unknown): string => {
+  if (isNullish(v)) {
+    return 'null';
+  }
+
+  if (typeof v === 'string') {
+    return 'a string';
+  }
+
+  if (typeof v === 'number') {
+    return 'a number';
+  }
+
+  if (typeof v === 'boolean') {
+    return 'a boolean';
+  }
+
   if (Array.isArray(v)) {
     return 'a list';
   }
 
-  if (v instanceof LenkeRecord) {
+  if (v instanceof LenkeRecord || v instanceof Map) {
     return 'a map';
   }
 
-  if (v !== null && typeof v === 'object') {
-    return 'a graph element';
+  if (isTemporal(v)) {
+    return TEMPORAL_TYPE_NAMES[v.kind] ?? 'a temporal value';
   }
 
-  return typeof v;
+  if (v instanceof Path) {
+    return 'a path';
+  }
+
+  if (isVertex(v)) {
+    return 'a node';
+  }
+
+  if (isEdge(v)) {
+    return 'an edge';
+  }
+
+  return 'an unsupported value';
 };
 
 // ISO arithmetic operands must be numbers (or NULL, which propagates). A
@@ -1031,7 +1074,9 @@ export const lengthOf = (a: unknown): number | null => {
 // and single-element arrays ([5] → 5). Numbers pass through; booleans → 0/1; a
 // string parses under the strict decimal/scientific grammar (empty → 0); anything
 // else → NaN. So abs('0x10') / abs([5]) are NaN in both engines.
-export const numArg = (v: unknown): number => {
+// `name`, when given, is the numeric FUNCTION being called, so the type error reads `sqrt() requires a number (got a
+// string)` exactly as the native engine's does (owner ruling 2026-12-13, Q6). Arithmetic and internal callers omit it.
+export const numArg = (v: unknown, name?: string): number => {
   if (typeof v === 'number') {
     // Collapse -0 to +0: no negative zero in the numeric model (see native `num_of`).
     // This is the numeric-function path (cot, atan2, …), the last place a -0 could be
@@ -1044,7 +1089,11 @@ export const numArg = (v: unknown): number => {
   // for its numeric functions and aggregates). The only conversion path is an explicit
   // CAST / to_integer / to_float. A NULL never reaches here: every caller guards null
   // and short-circuits to NULL first, and the aggregates filter null out of the group.
-  return dataException(`a number is required, ${typeName(v)} is not coerced`);
+  return dataException(
+    name === undefined
+      ? `a number is required (got ${typeName(v)})`
+      : `${name}() requires a number (got ${typeName(v)})`,
+  );
 };
 
 // Strict argument typing for the string / byte functions and the polymorphic
@@ -1115,8 +1164,11 @@ const firstNonNullish = (args: readonly unknown[]): unknown => {
   return null;
 };
 
-const requiresStringMessage = (name: string): string =>
-  `${name}() requires a string (a number is not coerced)`;
+const requiresStringMessage = (name: string, v: unknown): string =>
+  `${name}() requires a string (got ${typeName(v)})`;
+
+const requiresNumberMessage = (name: string, v: unknown): string =>
+  `${name}() requires a number (got ${typeName(v)})`;
 
 const assertScalarArgTypes = (name: string, args: readonly unknown[]): void => {
   const strPos = STR_ARG_POSITIONS[name];
@@ -1126,7 +1178,7 @@ const assertScalarArgTypes = (name: string, args: readonly unknown[]): void => {
       const v = args[i];
 
       if (v !== undefined && !isNullish(v) && typeof v !== 'string') {
-        dataException(requiresStringMessage(name));
+        dataException(requiresStringMessage(name, v));
       }
     }
   }
@@ -1138,7 +1190,7 @@ const assertScalarArgTypes = (name: string, args: readonly unknown[]): void => {
       const v = args[i];
 
       if (v !== undefined && !isNullish(v) && typeof v !== 'number') {
-        dataException(`${name}() requires a number (a string is not coerced)`);
+        dataException(requiresNumberMessage(name, v));
       }
     }
   }
@@ -1149,7 +1201,7 @@ const assertScalarArgTypes = (name: string, args: readonly unknown[]): void => {
     const okPath = name === 'cardinality' && v instanceof Path;
 
     if (v !== undefined && !isNullish(v) && typeof v !== 'string' && !Array.isArray(v) && !okPath) {
-      dataException(`${name}() requires a string or list`);
+      dataException(`${name}() requires a string or list (got ${typeName(v)})`);
     }
   }
 };
@@ -1168,7 +1220,7 @@ export const callScalar = (
   const unaryNum = UNARY_NUM[name];
 
   if (unaryNum) {
-    return isNullish(a) ? null : unaryNum(numArg(a));
+    return isNullish(a) ? null : unaryNum(numArg(a, name));
   }
 
   const unaryStr = UNARY_STR[name];
@@ -1184,8 +1236,8 @@ export const callScalar = (
     // function faults on a non-numeric argument even beside a null (`atan2(null, duration)`
     // is a type error), matching the engine's gate. An arithmetic OPERATOR differs — it
     // propagates null before type-checking (see `arithStep`).
-    const na = isNullish(a) ? null : numArg(a);
-    const nb = isNullish(b) ? null : numArg(b);
+    const na = isNullish(a) ? null : numArg(a, name);
+    const nb = isNullish(b) ? null : numArg(b, name);
 
     return na === null || nb === null ? null : binaryNum(na, nb);
   }
@@ -1318,17 +1370,17 @@ export const toFloatScalar = (a: unknown): number | null => {
 // (a named function validates its non-null args even beside a null).
 export const roundScalar = (a: unknown, b: unknown): number | null => {
   if (!isNullish(b)) {
-    numArg(b);
+    numArg(b, 'round');
   }
 
   if (isNullish(a)) {
     return null;
   }
 
-  const digits = isNullish(b) ? 0 : Math.trunc(numArg(b));
+  const digits = isNullish(b) ? 0 : Math.trunc(numArg(b, 'round'));
   const f = 10 ** digits;
 
-  return roundHalfAway(numArg(a) * f) / f;
+  return roundHalfAway(numArg(a, 'round') * f) / f;
 };
 
 /**
@@ -2246,11 +2298,12 @@ export const callDatePartFn = (name: string, a: unknown): unknown => {
     }
   }
 
-  // A string is NOT coerced, and a temporal lacking the component faults loudly.
+  // A string is NOT coerced, and a temporal lacking the component faults loudly. The message names what it got
+  // (owner ruling 2026-12-13, Q6).
   throw new LenkeError(
     `${name}() requires a temporal value that carries that component ` +
-      `(a date carries year/month/day; a time carries hour/minute/second) — ` +
-      `a string is NOT coerced; wrap it with date()/local_datetime()/local_time() first`,
+      `(a date carries year/month/day; a time carries hour/minute/second; got ${typeName(a)}) — ` +
+      `wrap a string with date()/local_datetime()/local_time() first`,
     { code: ErrorCode.InvalidValue },
   );
 };
@@ -2339,11 +2392,11 @@ export const SCALAR_NEEDS_ARG_ASSERT: ReadonlySet<string> = new Set([
  * factory lives here and the compiler only calls it.
  */
 export const unaryNumCall =
-  <E>(f: (x: number) => number, a: (env: E) => unknown) =>
+  <E>(name: string, f: (x: number) => number, a: (env: E) => unknown) =>
   (env: E): unknown => {
     const v = a(env);
 
-    return isNullish(v) ? null : f(numArg(v));
+    return isNullish(v) ? null : f(numArg(v, name));
   };
 
 /**
@@ -2372,17 +2425,17 @@ export const roundCall =
 
     // BEFORE the null check on `x` — see above.
     if (!isNullish(y)) {
-      numArg(y);
+      numArg(y, 'round');
     }
 
     if (isNullish(x)) {
       return null;
     }
 
-    const digits = isNullish(y) ? 0 : Math.trunc(numArg(y));
+    const digits = isNullish(y) ? 0 : Math.trunc(numArg(y, 'round'));
     const f = 10 ** digits;
 
-    return roundHalfAway(numArg(x) * f) / f;
+    return roundHalfAway(numArg(x, 'round') * f) / f;
   };
 
 /**
@@ -2417,12 +2470,17 @@ export const nullifCall =
  * would propagate the null first.
  */
 export const binaryNumCall =
-  <E>(f: (x: number, y: number) => number, a: (env: E) => unknown, b: (env: E) => unknown) =>
+  <E>(
+    name: string,
+    f: (x: number, y: number) => number,
+    a: (env: E) => unknown,
+    b: (env: E) => unknown,
+  ) =>
   (env: E): unknown => {
     const x = a(env);
     const y = b(env);
-    const nx = isNullish(x) ? null : numArg(x);
-    const ny = isNullish(y) ? null : numArg(y);
+    const nx = isNullish(x) ? null : numArg(x, name);
+    const ny = isNullish(y) ? null : numArg(y, name);
 
     return nx === null || ny === null ? null : f(nx, ny);
   };
@@ -2542,15 +2600,15 @@ export const strNumCall =
     const z = c === undefined ? undefined : c(env);
 
     if (!isNullish(x) && typeof x !== 'string') {
-      dataException(requiresStringMessage(name));
+      dataException(requiresStringMessage(name, x));
     }
 
     if (!isNullish(y) && typeof y !== 'number') {
-      dataException(`${name}() requires a number (a string is not coerced)`);
+      dataException(requiresNumberMessage(name, y));
     }
 
     if (z !== undefined && !isNullish(z) && typeof z !== 'number') {
-      dataException(`${name}() requires a number (a string is not coerced)`);
+      dataException(requiresNumberMessage(name, z));
     }
 
     return f(x, y, z);
@@ -2564,7 +2622,7 @@ export const polyStrListCall =
     const okPath = name === 'cardinality' && v instanceof Path;
 
     if (!isNullish(v) && typeof v !== 'string' && !Array.isArray(v) && !okPath) {
-      dataException(`${name}() requires a string or list`);
+      dataException(`${name}() requires a string or list (got ${typeName(v)})`);
     }
 
     return f(v);
@@ -2580,7 +2638,7 @@ export const unaryStrCall =
     }
 
     if (typeof v !== 'string') {
-      dataException(requiresStringMessage(name));
+      dataException(requiresStringMessage(name, v));
     }
 
     return f(v as string);
@@ -2665,11 +2723,11 @@ export const binaryStrCall =
     const y = b(env);
 
     if (!isNullish(x) && typeof x !== 'string') {
-      dataException(requiresStringMessage(name));
+      dataException(requiresStringMessage(name, x));
     }
 
     if (!isNullish(y) && typeof y !== 'string') {
-      dataException(requiresStringMessage(name));
+      dataException(requiresStringMessage(name, y));
     }
 
     if (isNullish(x) || isNullish(y)) {

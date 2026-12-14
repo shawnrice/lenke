@@ -1925,13 +1925,13 @@ const compileFunc = (expr: FuncExpr): CompiledExpr => {
     const unary = UNARY_NUM[name];
 
     if (unary !== undefined && args.length === 1) {
-      return unaryNumCall(unary, args[0]);
+      return unaryNumCall(name, unary, args[0]);
     }
 
     const binary = BINARY_NUM[name];
 
     if (binary !== undefined && args.length === 2) {
-      return binaryNumCall(binary, args[0], args[1]);
+      return binaryNumCall(name, binary, args[0], args[1]);
     }
 
     // `round` and `nullif` (item 788), the two names in neither table — `round` because its

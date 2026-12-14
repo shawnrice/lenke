@@ -18,6 +18,32 @@ use crate::batch::Col;
 use crate::gstr::GStr;
 use crate::value::{self, Value};
 
+/// The GQL type of a value, as a type error names it: `requires a number (got a string)` (owner ruling 2026-12-13,
+/// Q6). KEEP IN LOCKSTEP with the TS `typeName` (`packages/gql/src/executor/scalars.ts`): the two engines name every
+/// type the same, so a faulting query reads the same in both. A temporal is named by its kind; a record and a map are
+/// both `a map`, which is what the user wrote.
+pub(crate) fn type_name(v: &Value) -> &'static str {
+    use crate::temporal::TemporalKind as K;
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Num(_) => "a number",
+        Value::Str(_) => "a string",
+        Value::List(_) => "a list",
+        Value::Record(_) | Value::Map(_) => "a map",
+        Value::Node(_) => "a node",
+        Value::Edge(_) => "an edge",
+        Value::Temporal(t) => match t.kind() {
+            K::Date => "a date",
+            K::Time => "a local time",
+            K::DateTime => "a local datetime",
+            K::ZonedTime => "a zoned time",
+            K::ZonedDateTime => "a zoned datetime",
+            K::Duration => "a duration",
+        },
+    }
+}
+
 /// Dispatch a scalar function over its already-evaluated argument row. Arity is
 /// enforced by the parser, so indexing `args` here is safe. NULL / wrong-type
 /// arguments yield NULL (no coercion, no throw).
@@ -41,9 +67,10 @@ pub(super) fn call_scalar_checked(name: &str, args: &[Value]) -> Result<Value, S
                     )
                 }),
             Value::Null => Ok(Value::Null),
-            _ => Err(format!(
-                "E_INVALID_VALUE: {}() requires a temporal value (a string is not coerced)",
-                name.trim_start_matches('_')
+            other => Err(format!(
+                "E_INVALID_VALUE: {}() requires a temporal value (got {})",
+                name.trim_start_matches('_'),
+                type_name(other)
             )),
         };
     }
@@ -82,13 +109,16 @@ pub(super) fn call_scalar_checked(name: &str, args: &[Value]) -> Result<Value, S
             | "power"
             | "mod"
             | "atan2"
-    ) && args
-        .iter()
-        .any(|a| !a.is_null() && !matches!(a, Value::Num(_)))
-    {
-        return Err(format!(
-            "E_INVALID_VALUE: {name}() requires a number (a string is not coerced)"
-        ));
+    ) {
+        if let Some(bad) = args
+            .iter()
+            .find(|a| !a.is_null() && !matches!(a, Value::Num(_)))
+        {
+            return Err(format!(
+                "E_INVALID_VALUE: {name}() requires a number (got {})",
+                type_name(bad)
+            ));
+        }
     }
     // String / byte scalar functions take strings — a non-null, non-string argument is a
     // data exception, never coerced (the same rule as the numeric functions above; only a
@@ -110,7 +140,8 @@ pub(super) fn call_scalar_checked(name: &str, args: &[Value]) -> Result<Value, S
             if let Some(a) = args.get(i) {
                 if !a.is_null() && !matches!(a, Value::Str(_)) {
                     return Err(format!(
-                        "E_INVALID_VALUE: {name}() requires a string (a number is not coerced)"
+                        "E_INVALID_VALUE: {name}() requires a string (got {})",
+                        type_name(a)
                     ));
                 }
             }
@@ -119,19 +150,22 @@ pub(super) fn call_scalar_checked(name: &str, args: &[Value]) -> Result<Value, S
             if let Some(a) = args.get(i) {
                 if !a.is_null() && !matches!(a, Value::Num(_)) {
                     return Err(format!(
-                        "E_INVALID_VALUE: {name}() requires a number (a string is not coerced)"
+                        "E_INVALID_VALUE: {name}() requires a number (got {})",
+                        type_name(a)
                     ));
                 }
             }
         }
-        if matches!(name, "reverse" | "size" | "cardinality")
-            && args
+        if matches!(name, "reverse" | "size" | "cardinality") {
+            if let Some(bad) = args
                 .first()
-                .is_some_and(|a| !a.is_null() && !matches!(a, Value::Str(_) | Value::List(_)))
-        {
-            return Err(format!(
-                "E_INVALID_VALUE: {name}() requires a string or list"
-            ));
+                .filter(|a| !a.is_null() && !matches!(a, Value::Str(_) | Value::List(_)))
+            {
+                return Err(format!(
+                    "E_INVALID_VALUE: {name}() requires a string or list (got {})",
+                    type_name(bad)
+                ));
+            }
         }
         // `||` concatenation (lowered to `concat`): operands must be homogeneous and
         // concatenable — all strings OR all lists. A NULL operand makes the whole result
