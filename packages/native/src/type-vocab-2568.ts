@@ -12,6 +12,9 @@
  * both engines the same question for every name in either vocabulary, plus two malformed controls,
  * and prints the accept/reject table.
  *
+ * CLOSED by item 3716 (owner ruling Q5): TS gained the three names, and this probe now reports
+ * 0 of 14 disagreeing. `type-names-q5.test.ts` is the test that pins it.
+ *
  * Run: bun packages/native/src/type-vocab-2568.ts
  */
 import { existsSync } from 'node:fs';
@@ -42,7 +45,7 @@ const NAMES: readonly string[] = [
   'datetime',
   'duration',
   'list',
-  // The three only the Rust table has.
+  // The three only the Rust table had, until item 3716.
   'localtime',
   'zoned_time',
   'zoned_datetime',

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { ErrorCode, hasErrorCode } from '@lenke/errors';
 
-import { parseDate } from '../temporal.js';
+import { LocalDateTime, LocalTime, ZonedDateTime, ZonedTime, parseDate } from '../temporal.js';
 import { Graph, parseTypeSpec, typeSpecName } from './Graph.js';
 
 const thrown = (fn: () => unknown): unknown => {
@@ -139,6 +139,35 @@ describe('type constraints', () => {
     expect(ok.getProperty<number>('age')).toBe(41);
     ok.setProperty('age', null); // exempt
     expect(ok.getProperty('age')).toBeNull();
+  });
+
+  // Owner ruling Q5 (item 3716): the three temporal names native always had. Before, TS
+  // refused them at declaration AND filed a stored time or zoned value under `string`, so a
+  // `string` constraint admitted a LocalTime.
+  test('localtime / zoned_time / zoned_datetime constrain exactly their own kind', () => {
+    const values = {
+      string: 's',
+      localtime: LocalTime.parse('10:11:12'),
+      datetime: LocalDateTime.parse('2024-01-02T10:11:12'),
+      zoned_time: ZonedTime.parse('10:11:12+01:00'),
+      zoned_datetime: ZonedDateTime.parse('2024-01-02T10:11:12+01:00'),
+    } as const;
+    const names = Object.keys(values) as Array<keyof typeof values>;
+
+    for (const name of names) {
+      const g = new Graph();
+      g.createTypeConstraint('P', 'v', name);
+      expect(g.typeConstraint('P', 'v')).toBe(name);
+
+      for (const other of names) {
+        const write = () => g.addVertex({ labels: ['P'], properties: { v: values[other] } });
+        expect({ name, other, rejected: isCV(write) }).toEqual({
+          name,
+          other,
+          rejected: other !== name,
+        });
+      }
+    }
   });
 
   test('the registry is queryable', () => {

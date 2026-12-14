@@ -134162,6 +134162,36 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3716: SHIPPED (owner ruling Q5, "add the three names to TS") — the TS type-constraint vocabulary has native's ten names; `localtime`, `zoned_time` and `zoned_datetime` were missing, and TS also filed a stored time or zoned value under `string`
+
+Closes the 16th divergence item 2568 surfaced. The owner chose the narrow fix: add the three names to TS and leave
+the copies of the list where they are, not one shared table per engine.
+
+**The change** (`packages/core/src/core/Graph.ts`): `ScalarTypeName` and `SCALARS` gain the three names, in
+native's `PropType` order. **A second defect sat behind the first:** `valueType` recognised only the `date`, `datetime` and
+`duration` kinds, so a stored `LocalTime`, `ZonedTime` or `ZonedDateTime` fell through to `'string'`. A `string`
+constraint therefore ADMITTED a `local_time(...)` value in TS and refused it natively. `valueType` now returns any temporal
+`kind` that is itself a scalar name. Core temporal `kind`s are spelled exactly as native's type names, so no map is needed.
+
+**Measured.** `packages/native/src/type-vocab-2568.ts` now reports 0 of 14 names disagreeing (was 3).
+
+**Tests.**
+
+- New `packages/native/src/type-names-q5.test.ts`: for each of the ten names, the same constraint plus one `INSERT` per
+  name on both engines. Every write must succeed exactly when the names match. 10 tests, 210 expects.
+- New core test in `constraints.test.ts`: the same matrix over `string` / `localtime` / `datetime` / `zoned_time` /
+  `zoned_datetime` through `addVertex`, so the TS side is pinned without the native build.
+
+**Mutants: 4, all killed** (core `constraints.test.ts` fails 1): the old three-kind `valueType`, and `SCALARS` dropping each
+of the three new names.
+
+**Left open.** The list of names is still copied in nine places across both engines (item 2568's survey), and nothing
+checks those copies agree except this test's ten-name matrix. One table per engine plus a cross-engine check was the
+alternative the owner did not choose.
+
+GATES. `bun run fmt` / `fmt:check` / `lint` / `typecheck` 0; core 575, gql 11924, serialization 150, gremlin 12333,
+native 3235; `bun run fuzz` 57/0. Rust untouched.
+
 ## Item 3715: SHIPPED (owner direction Q15, "cut the steps that don't matter"; TS Gremlin) — a map before `count()` is now dropped behind `as` / `dedup` / slices / filters, and a bare `dedup()` behind a unique `V()` / `E()` start is cut for any continuation. The rung audit found no count rung left redundant by either
 
 **WHAT WAS ALREADY THERE.** The owner's example (drop `valueMap` / `elementMap` before a global
@@ -191355,7 +191385,7 @@ or at least every pair a widening could plausibly reach.
 
 Counts: engine **1388** (was 1387) + 4 + 13 + 725; core 54; codec 57; native 1441.
 
-## Item 2568: the declared-type NAME vocabulary — nine copies, zero coverage, and a 16th divergence
+## Item 2568: the declared-type NAME vocabulary — nine copies, zero coverage, ~~and a 16th divergence~~ (the divergence CLOSED by item 3716, owner ruling Q5: TS gained the three names)
 
 **The survey found the tag/type-name vocabulary spelled in SHIPPED code in NINE files across all
 three crates** — codec `csv.rs` and `model.rs`, engine `store.rs`, `gql.rs`, `gremlin.rs` and

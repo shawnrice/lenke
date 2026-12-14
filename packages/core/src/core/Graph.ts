@@ -307,15 +307,20 @@ export type GraphOptions = {
 /**
  * The scalar type a TYPE constraint can require of a property
  * value — every stored non-null value maps to exactly one of these. `list` means
- * "an array" (element types are not constrained); the three temporals match the
- * `LocalDate`/`LocalDateTime`/`Duration` value classes.
+ * "an array" (element types are not constrained); the six temporals match the
+ * `LocalDate`/`LocalTime`/`LocalDateTime`/`ZonedTime`/`ZonedDateTime`/`Duration` value
+ * classes by their `kind`. The same ten names as native `PropType::from_name` (owner ruling
+ * Q5, item 3716: TS had seven and filed a stored time or zoned value under `string`).
  */
 export type ScalarTypeName =
   | 'string'
   | 'number'
   | 'boolean'
   | 'date'
+  | 'localtime'
   | 'datetime'
+  | 'zoned_time'
+  | 'zoned_datetime'
   | 'duration'
   | 'list';
 
@@ -335,7 +340,10 @@ const SCALARS = new Set<ScalarTypeName>([
   'number',
   'boolean',
   'date',
+  'localtime',
   'datetime',
+  'zoned_time',
+  'zoned_datetime',
   'duration',
   'list',
 ]);
@@ -3188,12 +3196,12 @@ export class Graph {
       return t;
     }
 
-    // Temporals carry a `kind` discriminant ('date' | 'datetime' | 'duration').
+    // Temporals carry a `kind` discriminant that IS the type name.
     if (typeof v === 'object' && 'kind' in v) {
       const k = v.kind;
 
-      if (k === 'date' || k === 'datetime' || k === 'duration') {
-        return k;
+      if (SCALARS.has(k as ScalarTypeName)) {
+        return k as ScalarTypeName;
       }
     }
 
