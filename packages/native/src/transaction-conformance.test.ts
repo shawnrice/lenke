@@ -375,3 +375,33 @@ const declareUnique = (e: Engine): void => {
   const g = (e as unknown as { _g: Graph | RustGraph })._g;
   g.createUniqueConstraint('Acct', 'id');
 };
+
+suite('transactions differential: an id freed and retaken inside a rolled-back transaction', () => {
+  // Native dropped the restored node's external-id lookup: the rollback popped the
+  // replacement (which removed the id from the lookup) and then un-deleted the original
+  // without putting it back. The original was then invisible to an id check, so a second
+  // INSERT of the same id was accepted where TS refuses it as a duplicate.
+  test('the original keeps its id after the rollback', () => {
+    differential(
+      (e) => e.query(`INSERT (:Acct {id: 'x', bal: 1})`),
+      [
+        {
+          label: 'delete x, insert a new x, then roll back',
+          run: (e) => {
+            try {
+              e.transaction(() => {
+                e.query(`MATCH (n:Acct {id: 'x'}) DETACH DELETE n`);
+                e.query(`INSERT (:Acct {id: 'x', bal: 2})`);
+
+                throw new Error('boom');
+              });
+            } catch {
+              /* rolled back */
+            }
+          },
+        },
+        { label: 'x is still taken', run: (e) => e.query(`INSERT (:Acct {id: 'x', bal: 3})`) },
+      ],
+    );
+  });
+});

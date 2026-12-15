@@ -7100,6 +7100,17 @@ impl Store {
                     self.deleted_count -= 1;
                 }
                 self.deleted[i] = false;
+                // The id resolves to this node again (item 3723). A delete leaves the lookup entry
+                // in place, but a transaction that deleted this node and then inserted a NEW node
+                // under the same id moved the entry to that node, and popping it on the way back
+                // here removed the entry outright: the restored node was unreachable by id and the
+                // id was free to be taken twice. `or_insert`, because an entry that is still there
+                // is either this node's own or (a document that repeated the id) the later copy's,
+                // which the lookup already answered before the transaction. (While the lookup is
+                // deferred for a bulk load this entry is harmless: `materialize_ext` rebuilds it.)
+                self.ext_to_node
+                    .entry(self.node_ext[i].clone())
+                    .or_insert(id);
                 // Restore mirrors on OTHER nodes; self-loops live in id's own
                 // lists and are restored by the assignments below.
                 for a in &out {

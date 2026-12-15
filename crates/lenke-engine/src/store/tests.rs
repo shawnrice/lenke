@@ -4271,3 +4271,48 @@ fn cardinality_check_on_moved_nodes_matches_the_full_pass() {
         }
     }
 }
+
+/// Item 3723: a rolled-back delete leaves the node resolvable by its id — including after the
+/// transaction inserted a new node under the same id, which used to leave the restored node
+/// unresolvable (and its id free to be taken twice).
+#[test]
+fn a_rolled_back_delete_keeps_the_node_resolvable_by_id() {
+    let mut s = Store::default();
+    let x = s.add_node_with_id("x", &["N"], &[]);
+    s.add_node_with_id("y", &["N"], &[]);
+
+    s.begin();
+    s.delete_node(x);
+    assert_eq!(s.node_by_ext("x"), None);
+    s.add_node_with_id("x", &["N"], &[]);
+    s.rollback();
+    assert_eq!(s.node_by_ext("x"), Some(x), "the restored node lost its id");
+
+    s.begin();
+    s.delete_node(x);
+    s.rollback();
+    assert_eq!(s.node_by_ext("x"), Some(x));
+
+    s.delete_node(x);
+    assert_eq!(s.node_by_ext("x"), None);
+}
+
+/// A document that repeats a node id loads both nodes and the lookup answers the later one.
+/// Deleting the EARLIER must leave that answer alone, committed or rolled back: the restore
+/// must not take the entry back.
+#[test]
+fn deleting_the_shadowed_copy_of_a_repeated_id_keeps_the_lookup() {
+    let doc = "{\"type\":\"node\",\"id\":\"x\",\"labels\":[\"N\"],\"properties\":{}}\n\
+               {\"type\":\"node\",\"id\":\"x\",\"labels\":[\"N\"],\"properties\":{}}\n";
+    let mut s = crate::ndjson::from_ndjson(doc).unwrap();
+    let ids = s.nodes_with_label("N");
+    let (old, new) = (ids[0], ids[1]);
+    assert_eq!(s.node_by_ext("x"), Some(new));
+    s.begin();
+    s.delete_node(old);
+    assert_eq!(s.node_by_ext("x"), Some(new));
+    s.rollback();
+    assert_eq!(s.node_by_ext("x"), Some(new));
+    s.delete_node(old);
+    assert_eq!(s.node_by_ext("x"), Some(new));
+}

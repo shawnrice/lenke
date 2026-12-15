@@ -134162,6 +134162,63 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3723: FIXED (A ROLLED-BACK DELETE LOST THE NODE'S ID; Q11 step 2, first half) — a transaction that deleted node `x` and then inserted a new `x` left the restored `x` unresolvable after a rollback, so a later `INSERT {id: 'x'}` was accepted as new where TS refuses it as a duplicate. The restore now puts the id back. Also PRICED and NOT SHIPPED: pruning on delete. Dropping the external id costs +16-20% per batch-deleted node for nothing a test can see, so it moves to slot reuse (step 3). Dropping deleted edges' property cells costs 3-4x on `DETACH DELETE`, so it gets its own design
+
+**Found while building step 2 (prune on delete).** Through the public API, both engines:
+
+```text
+  INSERT (:Acct {id: 'x', bal: 1})
+  transaction { MATCH (n:Acct {id: 'x'}) DETACH DELETE n;  INSERT (:Acct {id: 'x', bal: 2});  throw }
+  INSERT (:Acct {id: 'x', bal: 3})      TS: E_CONSTRAINT_VIOLATION    native: ok  <- two live nodes 'x'
+```
+
+The delete left `ext_to_node["x"]` in place (filtered at lookup by the tombstone). The new `x` re-pointed it to the new
+slot. Rollback replays in reverse, so `pop_last_node` removed the entry with the popped node, and `Undo::RestoreNode` then
+un-tombstoned the original without putting it back. **Fix:** `RestoreNode` does `entry(node_ext[id]).or_insert(id)`.
+`or_insert`, not `insert`, because a document that repeats an id loads BOTH nodes and the lookup answers the later one
+(verified: `from_ndjson` of two `"x"` lines gives two live nodes, `node_by_ext` = the second). Rolling back a delete of
+the EARLIER copy must not take the answer back. Cost: one hash insert per node restored by a rollback; nothing on any
+other path.
+
+**Tests.** `a_rolled_back_delete_keeps_the_node_resolvable_by_id` and
+`deleting_the_shadowed_copy_of_a_repeated_id_keeps_the_lookup` (`store/tests.rs`); cross-engine,
+`transaction-conformance.test.ts` "an id freed and retaken inside a rolled-back transaction" (failed before: native
+`ok`, TS `E_CONSTRAINT_VIOLATION`). **Mutants: 2, both killed:** no restore (Rust and cross-engine); `insert` in place of
+`or_insert` (Rust: the duplicate-id test; TS cannot load a repeated id, so only Rust can see it).
+
+**PRICED, NOT SHIPPED: pruning on delete.** Probe: 200,000 nodes, out-fanout 4 with xorshift targets (~8 incident edges
+per node), each edge carrying K numeric properties. Deleting 20,000 nodes, ns per deleted node, two alternated rounds,
+min:
+
+```text
+                                         pre        drop ext id     drop ext id + edge cells (key-grouped undo)
+  delete_nodes, no tx, K=0               446-461     534-536 (+18%)  -
+  delete_nodes, no tx, K=2               483-485        -            1248-1267 (2.6x)
+  delete_nodes, no tx, K=4               506-512        -            1756-1761 (3.4x)
+  delete_nodes in a tx, K=4              714-718        -            3190-3207 (4.4x)
+  GQL MATCH ... DETACH DELETE, K=0       741           758 (+2%, cells only)
+  GQL MATCH ... DETACH DELETE, K=2       762-766        -            2327-2382 (3.1x)
+  GQL MATCH ... DETACH DELETE, K=4       778           3167-3187 (4.1x)
+  edge add + K sets + delete, K=4        225-237        -            257-263 (+14%)
+```
+
+Every GQL write runs in an implicit transaction (`exec.rs:543-545`), so the transaction row is the ordinary
+`DETACH DELETE`. **Where it goes:** each dropped cell is one probe of a per-key `HashMap<eid, Value>` at a random eid,
+about 33 ns at this size (a cache miss). The undo capture roughly doubles that. Keying the capture once per key per delete,
+rather than cloning the key per cell, took the K=4 transaction row from 5,362-5,383 to 3,190-3,207 and no further. The
+probe cost is built into storing edge properties one map per key, so no tuning of the eager form removes it.
+
+- **External-id removal at delete: MOVED to slot reuse (step 3).** It costs +80-90 ns per batch-deleted node (the K=0
+  row: a probe into a 200k-entry string map) and fixes nothing observable: the rollback bug above needed only the
+  restore. Under reuse the stale entry would resolve to the new occupant, so step 3 must drop it, at REUSE, where the
+  work buys reclaimed memory.
+- **Edge property cells: OPEN, its own item.** Two things are wrong today, and neither is cheap eagerly. (a) The cells are
+  never reclaimed, so edge churn grows the property maps without bound. (b) `MATCH ()-[e:R]->() DELETE e RETURN e.w` and
+  `MATCH (a)-[e]-() DETACH DELETE a RETURN e.w` answer the stale value natively and `null` in TS. A deleted NODE reads
+  `null` in both, because its column cells are cleared at delete; that clear is an array write, not a hash probe. The
+  eager drop (above) fixes both at 3-4x. The next item tries a lazy form: mark deleted eids in a bitmap, sweep the maps in
+  bulk, and have reads of a marked eid answer null.
+
 ## Item 3722: FIXED (SILENT DUPLICATE IDS; Q11 step 1) — native minted a generated id from its SLOT count, and a reloaded snapshot is compacted, so after any delete + reload the next id-less `INSERT` reused an id still in use: two nodes answering to `"2"`. Edges (`e<n>`) had the same flaw. Now minted from counters that never go down and skip every id in the minted form. Cost: none (lazy)
 
 **Found while auditing Q11's id couplings (item 3721, point 2).** Reproduced through the public API:
@@ -134212,7 +134269,9 @@ into plain rows carrying EXTERNAL ids. So a free list cannot make anything outsi
 
 **Inside `store.rs`, what a reused slot would expose today:**
 
-1. **External-id maps are not pruned on delete.** `delete_node_inner` leaves `ext_to_node[ext]` in place; `node_by_ext`
+1. (Item 3723: the ROLLBACK half was a live bug and is FIXED; pruning at delete was priced at +18% per deleted node for
+   nothing observable and MOVED to slot reuse. Edge property cells are priced there too, 3-4x eagerly, and OPEN.)
+   **External-id maps are not pruned on delete.** `delete_node_inner` leaves `ext_to_node[ext]` in place; `node_by_ext`
    filters it only by `deleted[id]`. Under reuse that filter passes and the deleted node's external id resolves to the
    NEW node. `node_ext_id` / `edge_ext_id` read `node_ext` / `edge_ext` with no deleted check. `ext_to_edge` is built
    lazily first-eid-wins (`note_edge_ext` uses `or_insert`) and `edge_by_ext` checks liveness by scanning adjacency.
