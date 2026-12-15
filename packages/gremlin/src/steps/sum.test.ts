@@ -56,9 +56,15 @@ describe('Gremlin tests', () => {
       expect(r).toEqual([30.75]);
     });
 
-    // Empty folds → null (matches global-scope behavior on empty streams).
-    test('sum(Scope.local) on an empty fold yields null', () => {
+    // An empty fold emits NO ROW and a fold of only nulls `null`, as the global reducers do on an empty stream (owner
+    // ruling Q1, item 3727; TinkerPop 3.7.3 probed).
+    test('sum(Scope.local) on an empty fold yields no row', () => {
       const r = arr(run(traversal(inject([]), sum(Scope.local)), tinkerGraph));
+      expect(r).toEqual([]);
+    });
+
+    test('sum(Scope.local) on a fold of only nulls yields null', () => {
+      const r = arr(run(traversal(inject([null]), sum(Scope.local)), tinkerGraph));
       expect(r).toEqual([null]);
     });
   });

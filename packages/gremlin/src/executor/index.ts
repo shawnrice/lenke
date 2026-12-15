@@ -385,11 +385,12 @@ const nextFrontier = (kind: Step['kind'], prev: Frontier): Frontier => {
 
 const isElement = (f: Frontier): boolean => f === 'vertex' || f === 'edge';
 
-// An optional()/branch body ALWAYS produces one output per element when it ends in an
-// aggregate reducer (count/fold/sum/…, empty group → 0/[]/null) or is a bare id()/label()/
-// path() projection — the identity fallback is then dead and the branch takes the body's
-// frontier. (A leading hop can drop rows, so `out().id()` is NOT always-producing.)
-const AGG_TERMINAL = new Set(['count', 'fold', 'sum', 'min', 'max', 'mean']);
+// An optional()/branch body ALWAYS produces one output per element when it ends in `count`
+// or `fold` (an empty group → 0 / []) or is a bare id()/label()/path() projection — the
+// identity fallback is then dead and the branch takes the body's frontier. (A leading hop
+// can drop rows, so `out().id()` is NOT always-producing.) NOT `sum` / `mean` / `min` / `max`:
+// over nothing they emit NO row (owner ruling Q1, item 3727), so the fallback is live.
+const AGG_TERMINAL = new Set(['count', 'fold']);
 const bodyAlwaysProduces = (steps: readonly Step[]): boolean => {
   if (steps.length === 0) {
     return false;
@@ -5323,7 +5324,7 @@ const wholePlanShortcut = (planned: Plan, graph: Graph): Iterable<unknown> | und
   reducerIsSplit(planned, run, graph) ??
   // Item 3230: distinct labels as the size of the label groupCount.
   labelDedupeCountSplit(planned, run, graph) ??
-  // Item 3266: a sum of per-traverser counts, as the counted walk (an empty prefix answers null).
+  // Item 3266: a sum of per-traverser counts, as the counted walk (an empty prefix answers no row).
   localCountSumSplit(planned, run, graph) ??
   // Item 3278: a sum over coalesce(X, constant(0)) is X's sum (a fallback-only prefix answers 0).
   coalesceZeroSumSplit(planned, run, graph) ??

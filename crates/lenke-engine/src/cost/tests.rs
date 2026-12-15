@@ -217,5 +217,6 @@ fn agg_count() -> crate::ir::Agg {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     }
 }

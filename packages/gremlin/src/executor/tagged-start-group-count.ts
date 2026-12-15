@@ -505,8 +505,8 @@ const middlePairs = function* (
  * a fraction (re-association would round differently), a non-number (the generic `sum` RAISES, and this must not
  * answer instead), a stored `undefined`, or a total past 2^53.
  *
- * The generic semantics it reproduces: an absent key and a stored null contribute nothing, and no numeric value at
- * all answers `null`.
+ * The generic semantics it reproduces: an absent key and a stored null contribute nothing; no value at all answers
+ * NO ROW and only nulls answer `null` (owner ruling Q1, item 3727).
  */
 const exactWeightedReduce = (
   pairs: Iterable<readonly [unknown, number]>,
@@ -515,9 +515,17 @@ const exactWeightedReduce = (
   let total = 0;
   let magnitude = 0;
   let count = 0;
+  // A PRESENT value, a null included, with weight: none is no row, only nulls is `null` (Q1, item 3727).
+  let sawAny = false;
 
   for (const [x, w] of pairs) {
-    if (x === NO_VALUE || x === null || w === 0) {
+    if (x === NO_VALUE || w === 0) {
+      continue;
+    }
+
+    sawAny = true;
+
+    if (x === null) {
       continue;
     }
 
@@ -537,7 +545,7 @@ const exactWeightedReduce = (
   }
 
   if (count === 0) {
-    return [null];
+    return sawAny ? [null] : [];
   }
 
   return [reduce === 'sum' ? total : total / count];
@@ -547,7 +555,7 @@ const exactWeightedReduce = (
  * `values(k).min()` / `.max()` over the selected vertices (item 2949): a weight only repeats a value, and repeating
  * a value cannot move an extreme, so the walk counts reduce to "selected at all". The rules are
  * `aggregateComparable`'s: nulls and absent keys skipped, the engine's total order, and the FIRST-SEEN value kept
- * on a tie (`-0` against `0`). The pairs arrive in the generic pipeline's first-seen order, so the tie goes the
+ * on a tie (`-0` against `0`); no value at all is NO ROW and only nulls `null` (owner ruling Q1, item 3727). The pairs arrive in the generic pipeline's first-seen order, so the tie goes the
  * same way.
  *
  * A non-primitive value DECLINES: `values(k)` of a list property is not one value, and a stored `undefined` is
@@ -559,9 +567,17 @@ const firstSeenExtreme = (
 ): unknown[] | undefined => {
   let best: unknown = null;
   let seen = false;
+  // A PRESENT value, a null included, with weight: none is no row, only nulls is `null` (Q1, item 3727).
+  let sawAny = false;
 
   for (const [x, w] of pairs) {
-    if (x === NO_VALUE || x === null || w === 0) {
+    if (x === NO_VALUE || w === 0) {
+      continue;
+    }
+
+    sawAny = true;
+
+    if (x === null) {
       continue;
     }
 
@@ -582,5 +598,5 @@ const firstSeenExtreme = (
     }
   }
 
-  return [best];
+  return sawAny ? [best] : [];
 };

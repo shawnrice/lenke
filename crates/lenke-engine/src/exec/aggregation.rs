@@ -151,7 +151,30 @@ pub(super) fn aggregate(
         )?));
     }
 
-    Ok(Batch::of(slots))
+    let out = Batch::of(slots);
+    // A Gremlin `group().by(k).by(values(v).<sum|mean|min|max>())` DROPS a group whose members carry no `v` (owner
+    // ruling Q1, item 3727; TinkerPop 3.7.3 probed), where a group of only stored nulls still maps to `null`. Only
+    // the input knows absent from null, so the presence mask decides which groups saw a value.
+    if !keys.is_empty() {
+        if let Some(mask) = aggs
+            .iter()
+            .find(|a| a.empty_no_row)
+            .and_then(|a| a.arg.as_ref())
+            .and_then(|e| super::prop_present_mask(e, store, batch))
+        {
+            let mut saw = vec![false; n_groups];
+            for (i, &g) in group_of.iter().enumerate() {
+                if mask[i] {
+                    saw[g as usize] = true;
+                }
+            }
+            if saw.contains(&false) {
+                let keep: Vec<usize> = (0..n_groups).filter(|&g| saw[g]).collect();
+                return Ok(out.gather(&keep));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Group a node frontier by ONE of its properties, in first-seen order, reading the key
@@ -2466,6 +2489,7 @@ mod group_ix_tests {
             frac: None,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         };
         let xs: Vec<f64> = (0..50)
             .map(|i| 0.1 * i as f64 + 1e-3 * (i * i) as f64)

@@ -226,12 +226,12 @@ describe('choose(<vertex filters>, A, B).sum() as a weighted sum (item 3225)', (
     expect(chooseArmSum(plan, g)).toBeUndefined();
   });
 
-  test('the no-term case answers [null]', () => {
+  test('the no-term case answers NO ROW (owner ruling Q1, item 3727)', () => {
     const g = build(false);
 
     const noTerm = SHAPES.find(([name]) => name.includes('(no term at all: null)'));
 
-    expect(toArray(noTerm![1](false), g)).toEqual([null]);
+    expect(toArray(noTerm![1](false), g)).toEqual([]);
   });
 
   test('the second fixture really DECLINES (a null, float or string term is reached)', () => {

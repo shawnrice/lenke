@@ -25,6 +25,7 @@ import {
   minLocal,
   orderLocalStep,
   orderStep,
+  reduceLocalStream,
   sumLocal,
 } from './aggregation.js';
 import { connectedComponentStep, pageRankStep, peerPressureStep } from './algorithms.js';
@@ -314,19 +315,19 @@ export const applyStep = (
 
     case 'sum':
       return step.scope === 'local'
-        ? mapTraverser(stream, sumLocal)
+        ? reduceLocalStream(stream, sumLocal)
         : aggregateNumber(stream, 'sum');
     case 'min':
       return step.scope === 'local'
-        ? mapTraverser(stream, minLocal)
+        ? reduceLocalStream(stream, minLocal)
         : aggregateComparable(stream, 'min');
     case 'max':
       return step.scope === 'local'
-        ? mapTraverser(stream, maxLocal)
+        ? reduceLocalStream(stream, maxLocal)
         : aggregateComparable(stream, 'max');
     case 'mean':
       return step.scope === 'local'
-        ? mapTraverser(stream, meanLocal)
+        ? reduceLocalStream(stream, meanLocal)
         : aggregateNumber(stream, 'mean');
 
     case 'values':

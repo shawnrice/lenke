@@ -6787,9 +6787,12 @@ fn p5_sum_local_of_folded_list() {
 }
 
 #[test]
-fn p5_sum_local_empty_fold_yields_null() {
-    // inject([]).sum(Scope.local) — empty local fold → null.
+fn p5_sum_local_empty_fold_yields_no_row() {
+    // inject([]).sum(Scope.local) — an empty local fold emits NO ROW (owner ruling Q1, item 3727; TinkerPop 3.7.3).
     let r = inject_src(vec![GVal::list(vec![])]).sum_local();
+    assert!(q_eids(r).is_empty());
+    // A fold of only nulls still reduces to null.
+    let r = inject_src(vec![GVal::list(vec![GVal::Null])]).sum_local();
     assert_eq!(q_eids(r), vec![GVal::Null]);
 }
 
@@ -10173,11 +10176,12 @@ fn an_aggregate_over_an_absent_key_folds_the_empty_stream() {
     let mut graph = seeded();
     let none = || g().v_ids(&[]).has_label(&["P"]).values(&["nope"]);
 
-    // Nothing is not zero: TinkerPop folds an empty numeric aggregate to null.
-    assert_eq!(vals(&mut graph, none().sum()), vec!["Null".to_string()]);
-    assert_eq!(vals(&mut graph, none().mean()), vec!["Null".to_string()]);
-    assert_eq!(vals(&mut graph, none().min()), vec!["Null".to_string()]);
-    assert_eq!(vals(&mut graph, none().max()), vec!["Null".to_string()]);
+    // Nothing is not zero, and not null either: TinkerPop emits NO ROW for an empty numeric aggregate (owner
+    // ruling Q1, item 3727; TinkerPop 3.7.3 probed). `count` stays `[0]`.
+    assert!(vals(&mut graph, none().sum()).is_empty());
+    assert!(vals(&mut graph, none().mean()).is_empty());
+    assert!(vals(&mut graph, none().min()).is_empty());
+    assert!(vals(&mut graph, none().max()).is_empty());
     assert_eq!(
         vals(&mut graph, none().count()),
         vec!["Num(0.0)".to_string()]
@@ -10607,12 +10611,9 @@ fn sum_over_elements_faults_at_runtime_but_empty_branch_is_null() {
     assert!(rejects("g.V().max()"));
     assert!(rejects("g.E().sum()"));
     assert!(rejects("g.V().out().max()"));
-    // But a coalesce whose arms produce NOTHING has no element to sum, so it is [null] —
-    // a static parse fault would wrongly reject it (matches TS runtime typing).
-    assert_eq!(
-        qs("g.V().coalesce(outE('NOPE'), hasLabel('NOPE')).sum()"),
-        vec![GVal::Null]
-    );
+    // But a coalesce whose arms produce NOTHING has no element to sum, so it is no row (owner ruling Q1,
+    // item 3727) — a static parse fault would wrongly reject it (matches TS runtime typing).
+    assert!(qs("g.V().coalesce(outE('NOPE'), hasLabel('NOPE')).sum()").is_empty());
 }
 
 #[test]

@@ -98,9 +98,10 @@ describe('a sum of per-traverser counts as the counted walk (item 3266)', () => 
   }
 
   test('the empty and zero cases really differ', () => {
+    // The sum of nothing is NO ROW (owner ruling Q1, item 3727); of zero counts, 0.
     expect(
       toArray(t(V(), hasLabel('Z'), local(t(out('E'), count())), identity(), sum()), g),
-    ).toEqual([null]);
+    ).toEqual([]);
     expect(toArray(t(V(), local(t(out('Z'), count())), identity(), sum()), g)).toEqual([0]);
   });
 

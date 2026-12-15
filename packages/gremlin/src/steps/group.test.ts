@@ -93,7 +93,8 @@ describe('STEP, group', () => {
     );
     const map = result[0] as Map<unknown, number | null>;
     expect(map.get('PERSON')).toBe(29 + 27 + 32 + 35); // 123
-    expect(map.get('SOFTWARE')).toBeNull(); // no ages → sum of empty is null
+    // No ages: the sum emits no row, so the group is DROPPED (owner ruling Q1, item 3727; TinkerPop 3.7.3 probed).
+    expect(map.has('SOFTWARE')).toBe(false);
   });
 
   // doc: g.V().group().by('age').by('name') — [32:[josh],35:[peter],27:[vadas],29:[marko]]

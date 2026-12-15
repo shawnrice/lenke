@@ -1909,6 +1909,7 @@ fn gen_plan_one(rng: &mut Lcg) -> Plan {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     };
 
     // Aggregates beyond `count`, each of which has its own fast path in `exec`
@@ -1933,6 +1934,7 @@ fn gen_plan_one(rng: &mut Lcg) -> Plan {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     };
 
     match rng.below(11) {
@@ -3131,6 +3133,7 @@ fn the_sparse_and_dense_count_frontiers_agree() {
                 frac: None,
                 null_on_empty: false,
                 numeric_only: false,
+                empty_no_row: false,
             }],
         )
     };

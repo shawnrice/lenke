@@ -12,8 +12,8 @@ import type { Plan, Step } from '../ast.js';
  * exactly when the test sub-plan yields, and a chain of element filters yields the vertex or nothing.
  *
  * THE ARMS. `constant(c)` contributes `c`; `values(k)` contributes `props[k]` when `k in props` (`projectValues`' own
- * test) and NOTHING otherwise, so a vertex without `k` adds no term. An empty sum (no term at all) is `[null]`, as the
- * generic `sum` answers.
+ * test) and NOTHING otherwise, so a vertex without `k` adds no term. An empty sum (no term at all) is NO ROW, as the
+ * generic `sum` answers since owner ruling Q1 (item 3727).
  *
  * EXACT ONLY OVER SAFE INTEGERS: every contributed value, every `value · ways` product and the running total must be a
  * safe integer, and no value may be `-0`. Then the weighted sum equals the left fold bit for bit in any order. Anything
@@ -103,7 +103,7 @@ const gatesOf = (test: Plan): ((v: Vertex) => boolean)[] | undefined => {
 
 /**
  * The arm's contribution for `v` as `{ value, some }` (`some`: at least one term, summing to `value`), or `null` to
- * DECLINE (a non-safe-integer value or partial sum). Only "any term at all" is read (an empty sum is `[null]`), so a
+ * DECLINE (a non-safe-integer value or partial sum). Only "any term at all" is read (an empty sum is no row), so a
  * term COUNT is unobservable: one survived its mutant (item 1016).
  *
  * Item 3498: a one-hop arm emits `props[k]` of each neighbour `adjacentEdges` reaches (the iterator the hop itself
@@ -325,5 +325,6 @@ export const chooseArmSum = (plan: Plan, graph: Graph): unknown[] | undefined =>
     }
   }
 
-  return acc.terms === 0 ? [null] : [acc.total];
+  // No term at all is an EMPTY stream (a null declines above): no row (owner ruling Q1, item 3727).
+  return acc.terms === 0 ? [] : [acc.total];
 };

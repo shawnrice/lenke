@@ -4280,6 +4280,7 @@ impl Parser {
                             frac: None,
                             null_on_empty: false,
                             numeric_only: false,
+                            empty_no_row: false,
                         }],
                     );
                     self.current = 0;
@@ -4299,13 +4300,19 @@ impl Parser {
                         "sum" => "list_sum",
                         _ => "list_mean",
                     };
-                    let p = plan.project(vec![(
-                        lname.clone(),
-                        Expr::Call {
-                            name: fname.to_string(),
+                    // Over an EMPTY list there is nothing to reduce: no row (owner ruling Q1, item 3727).
+                    let p = plan
+                        .filter(Expr::Call {
+                            name: "list_nonempty".to_string(),
                             args: vec![Expr::Slot(self.current)],
-                        },
-                    )]);
+                        })
+                        .project(vec![(
+                            lname.clone(),
+                            Expr::Call {
+                                name: fname.to_string(),
+                                args: vec![Expr::Slot(self.current)],
+                            },
+                        )]);
                     self.current = 0;
                     self.slots = 1;
                     p
@@ -4346,11 +4353,13 @@ impl Parser {
                             distinct: false,
                             name: lname.clone(),
                             frac: None,
-                            // Gremlin numeric-agg semantics: sum() of nothing is NULL and
+                            // Gremlin numeric-agg semantics: sum() of only nulls is NULL and
                             // a non-numeric sum()/mean() propagates NaN (never faults).
                             null_on_empty: matches!(func, AggFn::Sum | AggFn::Avg),
                             // Gremlin min()/max() only compare numbers (GQL total-orders).
                             numeric_only: matches!(func, AggFn::Min | AggFn::Max),
+                            // ...and over NOTHING they emit no row (owner ruling Q1, item 3727).
+                            empty_no_row: true,
                         }],
                     );
                     self.current = 0;
@@ -4372,6 +4381,7 @@ impl Parser {
                         frac: None,
                         null_on_empty: false,
                         numeric_only: false,
+                        empty_no_row: false,
                     }],
                 );
                 self.current = 0;
@@ -5108,6 +5118,7 @@ impl Parser {
                             frac: None,
                             null_on_empty: false,
                             numeric_only: false,
+                            empty_no_row: false,
                         }],
                     )
                     // Gremlin groupCount() is a single {key: count} Map, not (k,c) rows.
@@ -5311,6 +5322,7 @@ impl Parser {
                         frac: None,
                         null_on_empty: false,
                         numeric_only: false,
+                        empty_no_row: false,
                     },
                     Some(GroupBy::Key(k)) => Agg {
                         func: AggFn::Collect,
@@ -5323,6 +5335,7 @@ impl Parser {
                         frac: None,
                         null_on_empty: false,
                         numeric_only: false,
+                        empty_no_row: false,
                     },
                     Some(GroupBy::KeyExpr(_, e)) => Agg {
                         func: AggFn::Collect,
@@ -5332,6 +5345,7 @@ impl Parser {
                         frac: None,
                         null_on_empty: false,
                         numeric_only: false,
+                        empty_no_row: false,
                     },
                     Some(GroupBy::Reduce(func, arg)) => Agg {
                         func: *func,
@@ -5339,11 +5353,16 @@ impl Parser {
                         distinct: false,
                         name: "value".into(),
                         frac: None,
-                        // Gremlin numeric-agg semantics: sum() of nothing is NULL, and a
+                        // Gremlin numeric-agg semantics: sum() of only nulls is NULL, and a
                         // non-numeric sum()/mean() propagates NaN (never faults).
                         null_on_empty: matches!(func, AggFn::Sum | AggFn::Avg),
                         // Gremlin min()/max() only compare numbers (GQL total-orders).
                         numeric_only: matches!(func, AggFn::Min | AggFn::Max),
+                        // A group whose reducer saw no value is DROPPED (owner ruling Q1, item 3727).
+                        empty_no_row: matches!(
+                            func,
+                            AggFn::Sum | AggFn::Avg | AggFn::Min | AggFn::Max
+                        ),
                     },
                     // Default (no second by) or bare by(): fold the group's elements.
                     _ => Agg {
@@ -5354,6 +5373,7 @@ impl Parser {
                         frac: None,
                         null_on_empty: false,
                         numeric_only: false,
+                        empty_no_row: false,
                     },
                 };
                 // A `by('k')` key that yields no value (absent property) filters the
@@ -6084,6 +6104,7 @@ impl Parser {
                         frac: None,
                         null_on_empty: false,
                         numeric_only: false,
+                        empty_no_row: false,
                     }],
                 );
                 self.current = 0;

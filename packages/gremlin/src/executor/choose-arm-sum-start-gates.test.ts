@@ -152,7 +152,7 @@ describe('start gates in chooseArmSum (item 3387)', () => {
     expect(route(plan, mixed)).toEqual(toArray(oracle, mixed));
   });
 
-  test('every start gated out sums to null, as the generic sum of nothing', () => {
+  test('every start gated out sums to NO ROW, as the generic sum of nothing (owner ruling Q1, item 3727)', () => {
     const plan = t(
       V(),
       has('k', lt(-1)),
@@ -161,8 +161,8 @@ describe('start gates in chooseArmSum (item 3387)', () => {
       sum(),
     );
 
-    expect(route(plan)).toEqual([null]);
-    expect(toArray(plan, g)).toEqual([null]);
+    expect(route(plan)).toEqual([]);
+    expect(toArray(plan, g)).toEqual([]);
   });
 
   // `chooseArmSum` reaches `orderedWalkWeights` only after `denseWeights` declined, when its dense-ordered arm declines

@@ -20,7 +20,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { By, Plan } from '../ast.js';
 import { topByBysCollector } from './aggregation.js';
-import { localEdgeReduceOf } from './iteration.js';
+import { localEdgeReduceOf, NO_ROW } from './iteration.js';
 import { projectStep } from './projection.js';
 import { evalBy, type RunContext, startTraverser } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
@@ -86,7 +86,8 @@ export const projectOrderPage = (
   const offer = (v: Vertex): void => {
     const r = reduced?.(v);
 
-    collector.offer(v, r === undefined ? evalBy(keyBy, v, graph, ctx) : r.value);
+    // No row from the reduction (Q1, item 3727) is the generic `by`'s business, as a decline is.
+    collector.offer(v, r === undefined || r === NO_ROW ? evalBy(keyBy, v, graph, ctx) : r.value);
   };
 
   if (head.label === undefined) {

@@ -203,11 +203,13 @@ describe('local(<edge step>.values(w).<reducer>()) from the adjacency (item 3021
       properties: { w: null },
     });
 
+    // `a` has no out-edge: its reduction emits NO ROW (owner ruling Q1, item 3727), so `local` emits nothing for it;
+    // `b`'s one edge holds a null, which reduces to `null`. `count` answers both.
     for (const [rn, reducer, want] of [
-      ['sum', sum, [null, null]],
-      ['mean', mean, [null, null]],
-      ['min', min, [null, null]],
-      ['max', max, [null, null]],
+      ['sum', sum, [null]],
+      ['mean', mean, [null]],
+      ['min', min, [null]],
+      ['max', max, [null]],
       ['count', count, [0, 1]],
     ] as const) {
       const generic = toArray(

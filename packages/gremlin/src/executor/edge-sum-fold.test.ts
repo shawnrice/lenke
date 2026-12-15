@@ -60,8 +60,17 @@ describe('the inline edge sum / mean fold (item 3300)', () => {
     }
   });
 
-  test('no value anywhere: null, as the generic fold answers', () => {
+  test('no value anywhere: NO ROW, as the generic fold answers (owner ruling Q1, item 3727)', () => {
     const g = build(() => undefined);
+
+    for (const mk of SHAPES) {
+      expect(toArray(mk(true), g)).toEqual([]);
+      expect(walkCountReduce(mk(false), g)).toEqual([]);
+    }
+  });
+
+  test('only NULL values: null, as the generic fold answers', () => {
+    const g = build(() => null);
 
     for (const mk of SHAPES) {
       expect(toArray(mk(true), g)).toEqual([null]);

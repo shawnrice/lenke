@@ -80,8 +80,8 @@ export const skipCountSplit = (
 };
 
 /**
- * Item 3214: `<pure prefix>.constant(c).sum()` is `c · <prefix>.count()`, and `[null]` for an EMPTY prefix (a `sum` of no
- * values is null here, probed at item 3186), with the prefix count taken by whatever rung counts it. `constant(c)` maps
+ * Item 3214: `<pure prefix>.constant(c).sum()` is `c · <prefix>.count()`, and NO ROW for an EMPTY prefix (a `sum` of no
+ * values emits nothing, owner ruling Q1, item 3727; it was null until then, probed at item 3186), with the prefix count taken by whatever rung counts it. `constant(c)` maps
  * every traverser to `c`, so the sum is `c` added once per traverser. EXACT ONLY for a safe-integer `c` (not `-0`) with
  * a safe-integer product: anything else declines to the general path. `out().constant(1).sum()` walked every traverser
  * (170 ms at 200,000 vertices / fanout 8) where `out().count()` takes a rung at ~0.
@@ -123,8 +123,9 @@ export const constantSumSplit = (
     return undefined;
   }
 
+  // An EMPTY prefix sums nothing: no row (owner ruling Q1, item 3727; TinkerPop `inject().sum()` is `[]`).
   if (n === 0) {
-    return [null];
+    return [];
   }
 
   return Number.isSafeInteger(c * n) ? [c * n] : undefined;
@@ -136,7 +137,7 @@ export const constantSumSplit = (
  * ONE value (a missing key maps to `null`, probed: `[[1, null, 3]]`; a TRAVERSAL `by` is refused, since it can raise on an
  * element and the generic pipeline must raise it), so `count(local)` is the path's length on every
  * traverser. The chain's count goes through `run`, so whatever rung counts it answers; an EMPTY chain declines (the
- * generic empty `sum` is `[null]`), as does an unsafe product. Census AY1 `hasLabel(Q).out().out().path().by(n)
+ * generic empty `sum` answers it: no row since owner ruling Q1, item 3727), as does an unsafe product. Census AY1 `hasLabel(Q).out().out().path().by(n)
  * .count(local).sum()` read 1,948 ms: every traverser built and counted a path.
  */
 /**
@@ -414,8 +415,9 @@ export const groupCountTailSplit = (
 /**
  * Item 3266: `<pure prefix>.local(<pure body>.count()).sum()` is `<prefix>.<body>.count()` when the prefix yields
  * anything: `local(X.count())` emits exactly ONE number per traverser (X's count from it, 0 included), and summing those
- * counts the `X` results over the whole prefix, an integer, so the sum is exact. An EMPTY prefix differs (probed: the
- * `sum` of nothing is `[null]`, the count `[0]`), so a zero total asks `<prefix>.count()` which of the two it is. Both
+ * counts the `X` results over the whole prefix, an integer, so the sum is exact. An EMPTY prefix differs: the `sum` of
+ * nothing is NO ROW (owner ruling Q1, item 3727; `[null]` before it), the count `[0]`, so a zero total asks
+ * `<prefix>.count()` which of the two it is. Both
  * runs go through `run`, where the count rungs answer them. `out().local(out().count()).sum()` read 908 ms (200,000
  * vertices / fanout 8). A raising prefix or body declines, so the generic path raises its own error.
  */
@@ -462,7 +464,12 @@ export const localCountSumSplit = (
 
     const [n] = [...run(planOf([...prefix, COUNT]), graph)];
 
-    return typeof n === 'number' ? [n === 0 ? null : 0] : undefined;
+    // An EMPTY prefix sums nothing: no row (Q1, item 3727). Otherwise every count was 0.
+    if (typeof n !== 'number') {
+      return undefined;
+    }
+
+    return n === 0 ? [] : [0];
   } catch {
     return undefined;
   }
@@ -472,8 +479,9 @@ export const localCountSumSplit = (
  * Item 3278: `<pure prefix>.coalesce(<pure X>, constant(0)).sum()` is `<prefix>.X.sum()` when X yields anything:
  * `coalesce` emits X's results when there are any and ONE `0` otherwise, and adding `0` leaves a sum bit-identical
  * (the same fold order, the zeros dropped), so the walk X's own sum rungs answer is the answer. The cases that differ
- * (probed): an EMPTY prefix is `[null]` both ways; a non-empty prefix whose X yields NOTHING anywhere is `[0]` against
- * X's `[null]`, so a `null` total asks `<prefix>.count()` which it is. A `-0` total declines (the generic sum adds a
+ * (owner ruling Q1, item 3727): an EMPTY prefix is no row both ways; a non-empty prefix whose X yields NOTHING anywhere
+ * is `[0]` against X's no row, so no row asks `<prefix>.count()` which it is; and X yielding only NULLS declines, since
+ * a fallback `0` may or may not have joined them. A `-0` total declines (the generic sum adds a
  * `0`, which turns `-0` into `0`), as does any non-number or raise, so the generic path answers. `out().coalesce(
  * out().values(n), constant(0)).sum()` read 5414 ms (200,000 vertices / fanout 8).
  */
@@ -515,19 +523,29 @@ export const coalesceZeroSumSplit = (
   }
 
   try {
-    const [total] = [...run(planOf([...prefix, ...x.steps, { kind: 'sum' }]), graph)];
+    const summed = [...run(planOf([...prefix, ...x.steps, { kind: 'sum' }]), graph)];
+
+    // X yielded NOTHING anywhere (no row, Q1 item 3727): every traverser fell back to `0`, so the sum is `0`, and an
+    // empty prefix is no row itself.
+    if (summed.length === 0) {
+      const [n] = [...run(planOf([...prefix, COUNT]), graph)];
+
+      if (typeof n !== 'number') {
+        return undefined;
+      }
+
+      return n === 0 ? [] : [0];
+    }
+
+    const [total] = summed;
 
     if (typeof total === 'number') {
       return Object.is(total, -0) ? undefined : [total];
     }
 
-    if (total !== null) {
-      return undefined;
-    }
-
-    const [n] = [...run(planOf([...prefix, COUNT]), graph)];
-
-    return typeof n === 'number' ? [n === 0 ? null : 0] : undefined;
+    // A `null` total means X yielded only nulls, and whether some traverser ALSO fell back to `0` (making the sum `0`)
+    // the total cannot say: the generic path answers.
+    return undefined;
   } catch {
     return undefined;
   }

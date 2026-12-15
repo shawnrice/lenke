@@ -201,6 +201,7 @@ fn counted(body: Plan) -> Plan {
             frac: None,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         }],
     }
 }
@@ -2081,6 +2082,7 @@ impl Parser {
             frac,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         });
         Ok(Expr::Slot(self.having_base + idx))
     }
@@ -5674,6 +5676,7 @@ impl Parser {
                         frac,
                         null_on_empty: false,
                         numeric_only: false,
+                        empty_no_row: false,
                     })
                 }
             } else {

@@ -1974,6 +1974,19 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
                 }
                 return Ok(Col::Gen(out));
             }
+            // Whether a `sum`/`mean`/`min`/`max(local)` has anything to reduce: false only for an EMPTY list (owner
+            // ruling Q1, item 3727 — that traverser emits no row). A scalar is a one-element local list, a null too.
+            if name == "list_nonempty" {
+                let arg = eval(&args[0], store, batch)?;
+                let out: Vec<Value> = (0..batch.rows())
+                    .map(|i| {
+                        Value::Bool(
+                            !matches!(arg.value_at(i), Value::List(items) if items.is_empty()),
+                        )
+                    })
+                    .collect();
+                return Ok(Col::Gen(out));
+            }
             if matches!(
                 name.as_str(),
                 "list_sum" | "list_mean" | "list_min" | "list_max"

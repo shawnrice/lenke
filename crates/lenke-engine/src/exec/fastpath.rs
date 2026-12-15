@@ -10340,6 +10340,7 @@ pub(super) fn try_frontier_aggregate(
             // Preserve min()/max()'s cross-type-fault contract: dropping it let a grouped
             // `by(__.values(v).max())` return a value where the streamed spelling faulted.
             numeric_only: a.numeric_only,
+            empty_no_row: a.empty_no_row,
         })
         .collect();
     Ok(Some(aggregate(&batch, store, &keys, &aggs)?))

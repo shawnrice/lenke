@@ -33,8 +33,8 @@ export type Reducer = 'sum' | 'mean' | 'min' | 'max';
  * - `min` / `max`: primitives only, and no `-0`, the one value that ties (`0`) yet is a different answer; the
  *   first-seen tie rule is then unobservable.
  *
- * An absent key and a stored null contribute nothing; nothing numeric answers `null` (`aggregateNumber` /
- * `aggregateComparable`). EXPORTED for its gate test: a route choice is answer-equivalent.
+ * An absent key and a stored null contribute nothing; no value at all answers NO ROW and only nulls answer `null`
+ * (`aggregateNumber` / `aggregateComparable`, owner ruling Q1, item 3727). EXPORTED for its gate test: a route choice is answer-equivalent.
  */
 export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined => {
   const shape = shapeOf(plan);
@@ -260,6 +260,8 @@ const edgeSumFold = (
   let total = 0;
   let magnitude = 0;
   let count = 0;
+  // Whether any reached edge CARRIES the key, a null included: none is no row, only nulls is `null` (Q1, item 3727).
+  let sawAny = false;
 
   for (let v = 0; v < vtx.length; v += 1) {
     const w = c[v];
@@ -289,6 +291,7 @@ const edgeSumFold = (
             continue;
           }
 
+          sawAny = true;
           const x = bag[key];
 
           if (x === null) {
@@ -318,7 +321,7 @@ const edgeSumFold = (
   }
 
   if (count === 0) {
-    return [null];
+    return sawAny ? [null] : [];
   }
 
   return [reducer === 'sum' ? total : total / count];
@@ -366,12 +369,15 @@ export const folder = (key: string, reducer: Reducer, map?: (x: unknown) => numb
   let count = 0;
   let best: unknown = null;
   let seen = false;
+  // Whether any weighted element CARRIES the key, a null included: none is no row, only nulls is `null` (Q1, item 3727).
+  let sawAny = false;
 
   const add = (bag: Readonly<Record<string, unknown>>, w: number): boolean => {
     if (w === 0 || !Object.hasOwn(bag, key)) {
       return true;
     }
 
+    sawAny = true;
     let x = bag[key];
 
     if (map !== undefined) {
@@ -423,6 +429,10 @@ export const folder = (key: string, reducer: Reducer, map?: (x: unknown) => numb
   };
 
   const result = (): unknown[] => {
+    if (!sawAny) {
+      return [];
+    }
+
     if (reducer === 'min' || reducer === 'max') {
       return [best];
     }

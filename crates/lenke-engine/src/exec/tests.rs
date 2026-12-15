@@ -7996,6 +7996,7 @@ fn agg(func: AggFn, arg: Option<Expr>, distinct: bool, name: &str) -> Agg {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     }
 }
 
@@ -12535,6 +12536,7 @@ fn the_algebraic_count_includes_the_zero_length_path() {
                 frac: None,
                 null_on_empty: false,
                 numeric_only: false,
+                empty_no_row: false,
             }],
         };
         let fast = match crate::exec::try_run(&counted, &store)
@@ -12585,6 +12587,7 @@ fn the_zero_length_term_counts_source_rows_not_nodes() {
             frac: None,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         }],
     };
     let num = |p: &Plan| -> f64 {
@@ -19172,6 +19175,7 @@ fn the_count_shortcut_declines_a_dotted_key() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     };
     assert!(
         crate::exec::fastpath::try_scan_count_prop(&scan, &[], &[agg("m.k")], &store).is_none(),
@@ -20032,6 +20036,7 @@ fn index_cost_by_list_length() {
                     frac: None,
                     null_on_empty: false,
                     numeric_only: false,
+                    empty_no_row: false,
                 }],
             };
             let mut best = u128::MAX;
@@ -20366,6 +20371,7 @@ fn plan_cost_by_operator() {
                     frac: None,
                     null_on_empty: false,
                     numeric_only: false,
+                    empty_no_row: false,
                 }],
             },
         ),
@@ -20382,6 +20388,7 @@ fn plan_cost_by_operator() {
                     frac: None,
                     null_on_empty: false,
                     numeric_only: false,
+                    empty_no_row: false,
                 }],
             },
         ),
@@ -20549,6 +20556,7 @@ fn plan_cost_by_operator() {
                         frac: None,
                         null_on_empty: false,
                         numeric_only: false,
+                        empty_no_row: false,
                     }],
                 }),
             },
@@ -25228,6 +25236,7 @@ fn the_frontier_count_prop_fast_path_declines_a_bare_scan() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     };
     let scan = Plan::Scan {
         label: Some("N".into()),
@@ -29706,6 +29715,7 @@ fn vacuous_label_hop_count() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     }];
 
     assert!(
@@ -29836,6 +29846,7 @@ fn edge_label_and_untyped_counts() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     }];
     let labelled = Plan::EdgeScan.filter(Expr::IsLabeled {
         slot: 0,
@@ -30684,6 +30695,7 @@ fn the_project_see_through_declines_a_projection_that_can_raise() {
                 frac: None,
                 null_on_empty: false,
                 numeric_only: false,
+                empty_no_row: false,
             }],
         );
 
@@ -30706,6 +30718,7 @@ fn the_bare_present_count_route_predicate_admits_only_that_shape() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     };
     let present_1 = Expr::PropertyExists {
         slot: 1,
@@ -30982,6 +30995,7 @@ fn the_streaming_see_through_declines_a_projection_that_can_raise() {
                 frac: None,
                 null_on_empty: false,
                 numeric_only: false,
+                empty_no_row: false,
             }],
         );
 
@@ -34062,6 +34076,7 @@ fn the_fused_hop_declines_a_bare_label_under_a_non_numeric_extremum() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     };
     let labelled = Expr::IsLabeled {
         slot: 1,
@@ -39068,6 +39083,7 @@ fn a_node_grouped_count_declines_a_label_filter_off_the_endpoint() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     }];
     assert!(try_node_grouped_count(&input, &keys, &aggs, &st).is_none());
     // CONTROL: the same filter on the endpoint is served.
@@ -41124,6 +41140,7 @@ fn a_row_count_is_blind_to_an_infallible_map_literal() {
             frac: None,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         }],
     };
     let opt =
@@ -42099,6 +42116,7 @@ fn a_grouped_count_takes_the_node_route_through_an_endpoint_exists() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     }];
     let render = |b: &Batch| {
         let mut r: Vec<String> = (0..b.rows())
@@ -42568,6 +42586,7 @@ fn a_source_distinct_count_is_computed_backward() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     }];
     assert!(try_source_distinct_count(&off, &[], &aggs, &st).is_none());
 }
@@ -43020,6 +43039,7 @@ fn a_node_grouped_count_keys_on_an_endpoint_expression() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     }];
     let render = |b: &Batch| {
         let mut r: Vec<String> = (0..b.rows())
@@ -43174,6 +43194,7 @@ fn an_aggregate_reads_through_an_id_or_label_projection() {
             frac: None,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         }],
     };
     assert!(
@@ -43229,6 +43250,7 @@ fn a_node_grouped_min_max_folds_once_per_node() {
         frac: None,
         null_on_empty: false,
         numeric_only,
+        empty_no_row: false,
     };
     use crate::ir::AggFn::*;
     let render = |b: &Batch| {
@@ -43340,6 +43362,7 @@ fn a_node_grouped_count_counts_non_null_values() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     };
     let render = |b: &Batch| {
         format!(
@@ -43615,6 +43638,7 @@ fn fold_unfold_under_an_aggregate_is_the_stream() {
         frac: None,
         null_on_empty: false,
         numeric_only: false,
+        empty_no_row: false,
     };
     let outer = |inner_func, distinct: bool, outer_arg: Expr| Plan::Aggregate {
         input: Box::new(Plan::Unwind {
@@ -43636,6 +43660,7 @@ fn fold_unfold_under_an_aggregate_is_the_stream() {
             frac: None,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         }],
     };
     use crate::ir::AggFn::*;
@@ -43753,6 +43778,7 @@ fn sample_under_a_bare_count_is_a_limit() {
             frac: None,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         }],
     };
     let opt = crate::opt::optimize_indexed(keyed.clone(), &st as &dyn crate::opt::IndexOracle);
@@ -44753,6 +44779,7 @@ fn an_aggregate_reads_through_a_coalesce_case() {
             frac: None,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         }],
     };
     assert!(
@@ -46973,5 +47000,51 @@ fn walk_level_count_typed_csr_respects_multi_label_edges() {
             format!("{:?}", walk.rows),
             "{q}"
         );
+    }
+}
+
+/// Owner ruling Q1 (item 3727): a Gremlin `group().by(k).by(values(n).<reducer>())` DROPS a group whose members
+/// carry no `n` and maps a group of only stored nulls to null — on every route that answers a grouped reducer,
+/// including the frontier folds that answer without the generic `aggregate` (a null cell sends those to it).
+#[test]
+fn a_gremlin_group_drops_a_valueless_group_on_every_route() {
+    let mut st = crate::store::Store::default();
+    let n = 400u32;
+    for i in 0..n {
+        let k = Value::Num(f64::from(i % 4));
+        let mut props: Vec<(&str, Value)> = vec![("k", k)];
+        match i % 4 {
+            0 => props.push(("n", Value::Num(f64::from(i % 9)))),
+            1 => props.push(("n", Value::Null)),
+            _ => {}
+        }
+        st.add_node(&["P"], &props);
+    }
+    for i in 0..n {
+        st.add_edge(i, (i * 7 + 1) % n, "R");
+        st.add_edge(i, (i + 3) % n, "R");
+    }
+    for q in [
+        "g.V().group().by('k').by(values('n').sum())",
+        "g.V().group().by('k').by(values('n').max())",
+        "g.V().out('R').group().by('k').by(values('n').sum())",
+        "g.V().out('R').group().by('k').by(values('n').min())",
+        "g.V().out('R').out('R').group().by('k').by(values('n').mean())",
+    ] {
+        let raw = crate::gremlin::parse(q).expect("parses");
+        let plan = crate::opt::optimize_indexed(raw, &st);
+        let rows = crate::exec::try_run(&plan, &st).unwrap().rows;
+        let Value::Map(m) = &rows[0][0] else {
+            panic!("{q}: not a map: {:?}", rows[0][0])
+        };
+        let keys: Vec<String> = m.iter().map(|(k, _)| format!("{k:?}")).collect();
+        assert_eq!(m.len(), 2, "{q}: groups {keys:?}");
+        for (k, v) in m.iter() {
+            match k {
+                Value::Num(x) if *x == 0.0 => assert!(matches!(v, Value::Num(_)), "{q}: {v:?}"),
+                Value::Num(x) if *x == 1.0 => assert!(v.is_null(), "{q}: {v:?}"),
+                other => panic!("{q}: group {other:?} should have been dropped"),
+            }
+        }
     }
 }

@@ -1980,6 +1980,31 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             } else {
                 aggregate(&pull(input, store, track)?, store, keys, aggs)?
             };
+            // Gremlin's `sum`/`mean`/`min`/`max` over NOTHING emit no row (owner ruling Q1, item 3727;
+            // `Agg::empty_no_row`). The generic `aggregate` knows its input count, but the thirty-odd
+            // routes above answer the scalar directly, as NULL for an empty input exactly as for one of
+            // only nulls. So ONE check here, after whichever route answered, instead of one per route:
+            // a NULL answer is the only ambiguous one (a number or a value proves a row), and only then
+            // is the input asked for a single row.
+            if keys.is_empty()
+                && aggs.iter().any(|a| a.empty_no_row)
+                && out.rows() == 1
+                && out.slots.iter().all(|c| c.value_at(0).is_null())
+                && reducer_input_holds_no_value(input, aggs, store)?
+            {
+                out = Batch::of(aggs.iter().map(|_| Col::Gen(Vec::new())).collect());
+            }
+            // Grouped, the same ambiguity per group: a NULL value cell may be a group that saw no value (dropped) or one of
+            // only nulls (kept). The routes above do not tell them apart, so a null cell sends the plan to the generic
+            // `aggregate`, which drops by presence. A grouped answer without one stands as it is.
+            if !keys.is_empty()
+                && aggs.iter().any(|a| a.empty_no_row)
+                && out.slots[keys.len()..]
+                    .iter()
+                    .any(|c| (0..out.rows()).any(|i| c.value_at(i).is_null()))
+            {
+                out = aggregate(&pull(input, store, track)?, store, keys, aggs)?;
+            }
             // A GLOBAL reducer (`count()`/`sum()`/`fold()`/… — no group keys, one agg) collapses
             // the stream to a single value; TinkerPop RESETS the traverser path to [that value],
             // so a following `path()` reads it (`count().path()` → [7], and `count().path().path()`
@@ -3987,6 +4012,7 @@ fn try_optional_grouped_count(
             frac: None,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         })
         .collect();
     #[cfg(test)]
@@ -7639,6 +7665,16 @@ fn pull_body(plan: &Plan, store: &Store, seed: &Batch) -> Result<Batch, String> 
         // sub-frontier; run the general aggregate over the pulled body.
         Plan::Aggregate { input, keys, aggs } => {
             let b = pull_body(input, store, seed)?;
+            // A Gremlin reducer over no VALUE emits no row (owner ruling Q1, item 3727), in a branch body too
+            // (`coalesce(values(k).sum(), constant(0))` falls through; `union(values(k).sum(), …)` drops the arm).
+            if keys.is_empty()
+                && aggs.iter().any(|a| a.empty_no_row)
+                && batch_holds_no_value(&b, aggs, store)
+            {
+                return Ok(Batch::of(
+                    aggs.iter().map(|_| Col::Gen(Vec::new())).collect(),
+                ));
+            }
             let mut out = aggregate(&b, store, keys, aggs)?;
             // A GLOBAL reducer resets the traverser path (see the main Aggregate arm): seed a
             // fresh step-history [agg value] so a following path() reads the reduced value
@@ -7775,6 +7811,33 @@ fn eval_all<'a>(
     batch: &Batch,
 ) -> Result<Vec<Col>, String> {
     exprs.into_iter().map(|e| eval(e, store, batch)).collect()
+}
+
+/// Whether a Gremlin reducer's input batch holds NO value (owner ruling Q1, item 3727): no row at all, or — where the
+/// lowering folded `values(k)` straight over the chain as a property read (`unwrap_values_fold`) — no row whose element
+/// CARRIES `k`. An absent property is no value; a stored null is one (`sum` of only nulls is `null`, not no row).
+fn batch_holds_no_value(batch: &Batch, aggs: &[Agg], store: &Store) -> bool {
+    if batch.rows() == 0 {
+        return true;
+    }
+    aggs.first()
+        .and_then(|a| a.arg.as_ref())
+        .and_then(|e| prop_present_mask(e, store, batch))
+        .is_some_and(|mask| !mask.contains(&true))
+}
+
+/// [`batch_holds_no_value`] for an input not yet pulled (the main `Aggregate` arm, whose routes answer without one):
+/// asks for ONE row that carries the reducer's property, or any row when the argument is not a property read. Run only
+/// after a route answered NULL, the one answer that cannot tell "nothing" from "only nulls".
+fn reducer_input_holds_no_value(input: &Plan, aggs: &[Agg], store: &Store) -> Result<bool, String> {
+    let probe = match aggs.first().and_then(|a| a.arg.as_ref()) {
+        Some(Expr::Prop { slot, key }) => input.clone().filter(Expr::PropertyExists {
+            slot: *slot,
+            key: key.clone(),
+        }),
+        _ => input.clone(),
+    };
+    Ok(pull(&probe.order_page(Vec::new(), None, Some(1)), store, false)?.rows() == 0)
 }
 
 /// Per-row presence mask for a Gremlin `project()` map entry under `omit_absent`.

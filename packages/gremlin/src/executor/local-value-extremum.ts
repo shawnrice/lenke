@@ -25,13 +25,13 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
 import {
-  finishGroupReducer,
+  groupReducerRows,
   newGroupReducerAcc,
   stepGroupReducer,
   type GroupReducerAcc,
 } from './aggregation.js';
 import { startGatesOf } from './element-group-count.js';
-import { localEdgeReduceOf } from './iteration.js';
+import { localEdgeReduceOf, NO_ROW } from './iteration.js';
 import type { RunContext } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
@@ -48,8 +48,13 @@ let scanAcc: GroupReducerAcc = newGroupReducerAcc();
 
 const visitStart = (v: Vertex): void => {
   if (scanTest === undefined || scanTest(v)) {
-    // A vertex never declines (`localEdgeReduceOf` declines only a non-vertex).
-    stepGroupReducer(scanKind, scanAcc, scanReduce(v)?.value);
+    // A vertex never declines (`localEdgeReduceOf` declines only a non-vertex). One whose neighbourhood held no
+    // value emits NO row (Q1, item 3727), so it reaches the outer reducer not at all — not even as a counted null.
+    const r = scanReduce(v);
+
+    if (r !== NO_ROW) {
+      stepGroupReducer(scanKind, scanAcc, r?.value);
+    }
   }
 };
 
@@ -105,5 +110,5 @@ export const localValueExtremum = (
   scanTest = undefined;
   localValueExtremumRuns += 1;
 
-  return [finishGroupReducer(scanKind, scanAcc)];
+  return groupReducerRows(scanKind, scanAcc);
 };

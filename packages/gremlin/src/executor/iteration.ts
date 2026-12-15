@@ -827,6 +827,12 @@ const localEdgeShapeOf = (plan: Plan) => {
 /** The per-value reduction, or `undefined` when the plan is not the shape; the function declines (`undefined`) on a non-vertex. */
 const DENSE_AFTER = 256;
 
+/**
+ * What a local reduction answers for a vertex whose neighbourhood held NO value (owner ruling Q1, item 3727): `sum` /
+ * `mean` / `min` / `max` over nothing emit no row, so `local(...)` emits nothing for that vertex. Compared by identity.
+ */
+export const NO_ROW: { value: unknown } = Object.freeze({ value: undefined });
+
 export const localEdgeReduceOf = (
   plan: Plan,
   graph: Graph,
@@ -873,7 +879,10 @@ export const localEdgeReduceOf = (
       }
     }
 
-    return result(finishGroupReducer(reducer, acc));
+    // No value at all: no row (Q1). Only nulls: `null`, as `finishGroupReducer` answers.
+    return reducer !== 'count' && acc.emitted === 0
+      ? NO_ROW
+      : result(finishGroupReducer(reducer, acc));
   };
 
   // Item 3172: a `sum` takes the dense read too, over exactly ONE named label. The tables list an edge carrying two
@@ -939,8 +948,10 @@ export const localEdgeReduceOf = (
 
       const answered = dense?.(value, takeSum);
 
-      return answered === true && integral && magnitude <= Number.MAX_SAFE_INTEGER
-        ? result(n === 0 ? null : total)
+      // Nothing taken is left to the exact walk (item 3727): the tables carry numbers only, so they cannot tell a
+      // neighbourhood with no value (no row) from one holding only nulls (`null`), and the walk can.
+      return answered === true && integral && magnitude <= Number.MAX_SAFE_INTEGER && n > 0
+        ? result(total)
         : exact(value, newGroupReducerAcc());
     }
 
@@ -950,7 +961,8 @@ export const localEdgeReduceOf = (
     shared.best = undefined;
 
     // The fallback reads the SAME accumulator, as before: whatever `dense` stepped before declining stays stepped.
-    return dense?.(value, takeShared) === true
+    // As the dense `sum`: a vertex the tables reached no value for is left to the exact walk (item 3727).
+    return dense?.(value, takeShared) === true && shared.emitted > 0
       ? result(finishGroupReducer(reducer, shared))
       : exact(value, shared);
   };
@@ -1003,7 +1015,7 @@ export const localStep = function* (
       yield startTraverser(d);
     } else if (r === undefined) {
       yield* applyPlanToStream(plan, [t], graph, ctx);
-    } else {
+    } else if (r !== NO_ROW) {
       yield startTraverser(r.value);
     }
   }

@@ -796,6 +796,7 @@ fn orient_does_not_rename_across_an_aggregate() {
                 frac: None,
                 null_on_empty: false,
                 numeric_only: false,
+                empty_no_row: false,
             }],
         }),
         // Reads the AGGREGATE's output column, not the pattern's slot 0.

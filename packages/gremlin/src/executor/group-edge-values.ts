@@ -588,6 +588,13 @@ export const groupEdgeValues = (
   const result = new Map<unknown, unknown>();
 
   for (const { key, acc } of buckets.values()) {
+    // A group whose reducer saw NO value is dropped (owner ruling Q1, item 3727), and one that saw only nulls maps to
+    // `null`. The dense and memoized folds above may skip a stored null without counting it, so "emitted nothing" is
+    // not proof of "no value": such a group sends the whole plan to the generic `group`, which tells the two apart.
+    if (reducer !== 'count' && acc.emitted === 0) {
+      return undefined;
+    }
+
     result.set(key, finishGroupReducer(reducer, acc));
   }
 

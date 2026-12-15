@@ -86,7 +86,8 @@ describe('a sum over coalesce(X, constant(0)) as the sum of X (item 3278)', () =
   }
 
   test('the fallback-only and empty cases really differ from X alone', () => {
-    expect(toArray(t(V(), out('E'), out('E'), values('missing'), sum()), g)).toEqual([null]);
+    // X alone over nothing is NO ROW (owner ruling Q1, item 3727); the coalesce's fallback makes it 0.
+    expect(toArray(t(V(), out('E'), out('E'), values('missing'), sum()), g)).toEqual([]);
     expect(toArray(t(V(), out('E'), ...tail(t(out('E'), values('missing')), true)), g)).toEqual([
       0,
     ]);

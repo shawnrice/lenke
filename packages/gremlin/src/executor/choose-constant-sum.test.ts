@@ -82,10 +82,8 @@ describe('choose(test, constant, constant).sum() (item 3186)', () => {
     });
   }
 
-  test('the empty start set sums to null', () => {
-    expect(toArray(shape([V(), hasLabel('Z')], traversal(out('E')), 1, 0, false), g)).toEqual([
-      null,
-    ]);
+  test('the empty start set sums to NO ROW (owner ruling Q1, item 3727)', () => {
+    expect(toArray(shape([V(), hasLabel('Z')], traversal(out('E')), 1, 0, false), g)).toEqual([]);
   });
 
   test('declines: a non-integer constant, a missing else', () => {

@@ -35,15 +35,25 @@ const asNumber = (v: unknown): number => {
   });
 };
 
+/**
+ * What a `sum` / `mean` / `min` / `max` over no NUMBER answers (owner ruling Q1, item 3727, TinkerPop 3.7.3 probed): an
+ * EMPTY stream emits NO ROW, and a stream that held only nulls emits `null` (`inject(null).sum()` is `[null]`).
+ * `count` is not a reducer of this kind: it is `[0]` over nothing.
+ */
+export const nothingToReduce = (sawAny: boolean): unknown[] => (sawAny ? [null] : []);
+
 export const aggregateNumber = function* (
   stream: Iterable<Traverser<unknown>>,
   kind: 'sum' | 'mean',
 ): Iterable<Traverser<unknown>> {
   let sum = 0;
   let count = 0;
+  let sawAny = false;
   let sawNonNull = false;
 
   for (const t of stream) {
+    sawAny = true;
+
     if (t.value == null) {
       continue;
     }
@@ -54,7 +64,9 @@ export const aggregateNumber = function* (
   }
 
   if (!sawNonNull) {
-    yield startTraverser(null);
+    if (sawAny) {
+      yield startTraverser(null);
+    }
 
     return;
   }
@@ -117,9 +129,12 @@ export const aggregateComparable = function* (
   kind: 'min' | 'max',
 ): Iterable<Traverser<unknown>> {
   let best: unknown;
+  let sawAny = false;
   let sawNonNull = false;
 
   for (const t of stream) {
+    sawAny = true;
+
     if (t.value == null) {
       continue;
     }
@@ -138,7 +153,10 @@ export const aggregateComparable = function* (
   }
 
   if (!sawNonNull) {
-    yield startTraverser(null);
+    // Empty: no row. Only nulls: `null` (see `nothingToReduce`).
+    if (sawAny) {
+      yield startTraverser(null);
+    }
 
     return;
   }
@@ -191,6 +209,14 @@ export const stepGroupReducer = (
 
   acc.folded += 1;
 };
+
+/**
+ * The ROWS a whole-stream reducer answers from its accumulator (owner ruling Q1, item 3727): none when no value was
+ * emitted at all — `sum` / `mean` / `min` / `max` over nothing emit no row, as `nothingToReduce` — and otherwise the one
+ * value `finishGroupReducer` gives (`null` when every emitted value was null). `count` always answers its one row.
+ */
+export const groupReducerRows = (kind: GroupReducerKind, acc: GroupReducerAcc): unknown[] =>
+  kind !== 'count' && acc.emitted === 0 ? [] : [finishGroupReducer(kind, acc)];
 
 export const finishGroupReducer = (kind: GroupReducerKind, acc: GroupReducerAcc): unknown => {
   if (kind === 'count') {
@@ -371,6 +397,7 @@ export const fusableProjectedAggregate = (
 export const foldProjectedNumeric = (values: HopWalk, kind: 'sum' | 'mean'): unknown[] => {
   let total = 0;
   let count = 0;
+  let sawAny = false;
   let sawNonNull = false;
 
   // NAMED `drained` RATHER THAN `src`, which is the twin's name for the same thing, so that a
@@ -383,6 +410,8 @@ export const foldProjectedNumeric = (values: HopWalk, kind: 'sum' | 'mean'): unk
     const buf = cursorBuffer();
 
     for (let m = next(buf); m > 0; m = next(buf)) {
+      sawAny = true;
+
       for (let i = 0; i < m; i += 1) {
         const v = buf[i];
 
@@ -397,7 +426,7 @@ export const foldProjectedNumeric = (values: HopWalk, kind: 'sum' | 'mean'): unk
     }
 
     if (!sawNonNull) {
-      return [null];
+      return nothingToReduce(sawAny);
     }
 
     return [kind === 'sum' ? total : total / count];
@@ -406,6 +435,8 @@ export const foldProjectedNumeric = (values: HopWalk, kind: 'sum' | 'mean'): unk
   const drained = values.drain === undefined ? values : values.drain();
 
   for (const v of drained) {
+    sawAny = true;
+
     if (v == null) {
       continue;
     }
@@ -416,7 +447,7 @@ export const foldProjectedNumeric = (values: HopWalk, kind: 'sum' | 'mean'): unk
   }
 
   if (!sawNonNull) {
-    return [null];
+    return nothingToReduce(sawAny);
   }
 
   return [kind === 'sum' ? total : total / count];
@@ -426,8 +457,8 @@ export const foldProjectedNumeric = (values: HopWalk, kind: 'sum' | 'mean'): unk
  * Fold already-projected values to one `min`/`max`.
  *
  * THE SEMANTICS ARE `fusedValuesAggregate`'S NON-NUMERIC ARM, deliberately mirrored: a `null`
- * is skipped, the comparison is `compareTotal` (not `<`, so mixed types have a total order), and
- * an input with no non-null value answers `null` rather than nothing. The two are verified against
+ * is skipped, the comparison is `compareTotal` (not `<`, so mixed types have a total order), an
+ * input with only null values answers `null`, and an EMPTY input answers no row (owner ruling Q1, item 3727). The two are verified against
  * each other by test rather than by inspection — a near-twin that must stay identical is item
  * 1832's drift hazard, and here the tie-break is that BOTH are also checked against a plain
  * JavaScript reduce, which is outside the engine and cannot share a mistake with either.
@@ -435,6 +466,8 @@ export const foldProjectedNumeric = (values: HopWalk, kind: 'sum' | 'mean'): unk
 export const foldProjectedMinMax = (values: HopWalk, kind: 'min' | 'max'): unknown[] => {
   let best: unknown;
   let seen = false;
+  // Any element at all, a null included: none is no row, only nulls `null` (owner ruling Q1, item 3727).
+  let sawAny = false;
 
   /**
    * THE EAGER DRAIN WHEN THE WALK OFFERS ONE (item 1919) — **2.09x on a STRING key**, and the
@@ -480,6 +513,8 @@ export const foldProjectedMinMax = (values: HopWalk, kind: 'min' | 'max'): unkno
     const buf = cursorBuffer();
 
     for (let m = next(buf); m > 0; m = next(buf)) {
+      sawAny = true;
+
       for (let i = 0; i < m; i += 1) {
         const v = buf[i];
 
@@ -502,7 +537,7 @@ export const foldProjectedMinMax = (values: HopWalk, kind: 'min' | 'max'): unkno
       }
     }
 
-    return [seen ? best : null];
+    return seen ? [best] : nothingToReduce(sawAny);
   }
 
   // THE FALLBACK KEEPS ITS INLINE BODY rather than calling `step`: the walks without a `cursor` (a scan,
@@ -510,6 +545,8 @@ export const foldProjectedMinMax = (values: HopWalk, kind: 'min' | 'max'): unkno
   const src = values.drain === undefined ? values : values.drain();
 
   for (const v of src) {
+    sawAny = true;
+
     if (v == null) {
       continue;
     }
@@ -528,7 +565,7 @@ export const foldProjectedMinMax = (values: HopWalk, kind: 'min' | 'max'): unkno
     }
   }
 
-  return [seen ? best : null];
+  return seen ? [best] : nothingToReduce(sawAny);
 };
 
 /**
@@ -1161,6 +1198,7 @@ export const fusedValuesAggregate = function* (
   let best: unknown;
   let sum = 0;
   let count = 0;
+  let sawAny = false;
   let sawNonNull = false;
 
   for (const t of stream) {
@@ -1174,20 +1212,15 @@ export const fusedValuesAggregate = function* (
 
     const props = el.properties;
 
-    // THIS GUARD IS CURRENTLY REDUNDANT, AND IT STAYS. Mutation says so rather than reading:
-    // removing it SURVIVED the whole suite, because a missing key reads as `undefined` and the very
-    // next test (`v == null`) skips it. So for these four terminals "absent" and "present null" are
-    // indistinguishable.
-    //
-    // It is kept because it is ONE RELAXATION away from a wrong answer, which is item 1483's
-    // standard for a surviving guard: `values(k)` emits NOTHING for a missing key and a NULL for a
-    // present null, and the moment a terminal that can tell those apart joins the fused set —
-    // `count` and `fold` both can — this line is what makes it right. Recorded so the next reader
-    // does not have to re-run the mutant to learn it is deliberate.
+    // LOAD-BEARING SINCE ITEM 3726 (owner ruling Q1). `values(k)` emits NOTHING for a missing key and a NULL for a
+    // present null, and these four terminals now tell the two apart: over no element they emit no row, over only
+    // nulls they emit `null`. This guard was kept for eleven hundred items as "one relaxation away from a wrong
+    // answer" (item 1483's standard), when it was redundant; it is what makes the answer right now.
     if (!(key in props)) {
       continue;
     }
 
+    sawAny = true;
     const v = props[key];
 
     if (v == null) {
@@ -1216,7 +1249,9 @@ export const fusedValuesAggregate = function* (
   }
 
   if (!sawNonNull) {
-    yield startTraverser(null);
+    if (sawAny) {
+      yield startTraverser(null);
+    }
 
     return;
   }
@@ -1820,36 +1855,64 @@ export const countStep = function* (
 // iterable VALUE (post-`fold()` array, list-cardinality projection, etc.).
 // For non-iterable values, the traverser is treated as a one-element
 // sequence — `count` returns 1, `sum`/`min`/`max`/`mean` return the value
-// itself when numeric. Empty iterables return `null` to mirror the
-// global-scope behavior on empty streams.
+// itself when numeric. They follow the global reducers on an empty input (owner
+// ruling Q1, item 3727, TinkerPop 3.7.3 probed): an EMPTY list answers
+// `LOCAL_NOTHING` — the traverser emits no row — and a list of only nulls `null`.
+
+/** What a `sum` / `mean` / `min` / `max(local)` answers for an EMPTY list: the traverser is filtered (Q1). */
+export const LOCAL_NOTHING: unique symbol = Symbol('local reducer over an empty list');
 
 const elementsOf = (v: unknown): unknown[] => (isSliceable(v) ? [...v] : [v]);
 
 export const countLocal = (v: unknown): number => elementsOf(v).length;
 
-export const sumLocal = (v: unknown): number | null => {
-  const items = elementsOf(v).filter((x) => x != null);
+export const sumLocal = (v: unknown): number | null | typeof LOCAL_NOTHING => {
+  const all = elementsOf(v);
+  const items = all.filter((x) => x != null);
 
   if (items.length === 0) {
-    return null;
+    return all.length === 0 ? LOCAL_NOTHING : null;
   }
 
   return items.reduce<number>((s, x) => s + asNumber(x), 0);
 };
 
-export const meanLocal = (v: unknown): number | null => {
-  const items = elementsOf(v).filter((x) => x != null);
+export const meanLocal = (v: unknown): number | null | typeof LOCAL_NOTHING => {
+  const all = elementsOf(v);
+  const items = all.filter((x) => x != null);
 
   if (items.length === 0) {
-    return null;
+    return all.length === 0 ? LOCAL_NOTHING : null;
   }
 
   return items.reduce<number>((s, x) => s + asNumber(x), 0) / items.length;
 };
 
-export const minLocal = (v: unknown): unknown => reduceComparable(elementsOf(v), 'min');
+export const minLocal = (v: unknown): unknown => {
+  const items = elementsOf(v);
 
-export const maxLocal = (v: unknown): unknown => reduceComparable(elementsOf(v), 'max');
+  return items.length === 0 ? LOCAL_NOTHING : reduceComparable(items, 'min');
+};
+
+export const maxLocal = (v: unknown): unknown => {
+  const items = elementsOf(v);
+
+  return items.length === 0 ? LOCAL_NOTHING : reduceComparable(items, 'max');
+};
+
+/** A local reducer over each traverser's value, emitting nothing where it answers `LOCAL_NOTHING` (Q1). */
+export const reduceLocalStream = function* (
+  stream: Iterable<Traverser<unknown>>,
+  fn: (v: unknown) => unknown,
+): Iterable<Traverser<unknown>> {
+  for (const t of stream) {
+    const r = fn(t.value);
+
+    if (r !== LOCAL_NOTHING) {
+      yield extend(t, r);
+    }
+  }
+};
 
 const reduceComparable = (items: readonly unknown[], kind: 'min' | 'max'): unknown => {
   let best: unknown;

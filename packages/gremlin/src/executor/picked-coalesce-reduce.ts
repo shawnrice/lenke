@@ -12,7 +12,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
 import {
-  finishGroupReducer,
+  groupReducerRows,
   newGroupReducerAcc,
   stepGroupReducer,
   type GroupReducerAcc,
@@ -118,5 +118,6 @@ export const pickedCoalesceReduce = (plan: Plan, graph: Graph): unknown[] | unde
 
   scanTally = undefined;
 
-  return [tally === undefined ? finishGroupReducer(scanKind, scanAcc) : tally.result()];
+  // No value at all is NO row for a reducer (Q1, item 3727); a groupCount always answers its map.
+  return tally === undefined ? groupReducerRows(scanKind, scanAcc) : [tally.result()];
 };

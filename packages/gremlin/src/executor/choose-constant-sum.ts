@@ -5,7 +5,7 @@
  * the test is the same per-vertex closure item 3028 hands `where` (`vertexTestOf`).
  *
  * EXACT: only safe-integer constants and not `-0`, and only a safe-integer total, so the product form equals the
- * left fold bit for bit. An EMPTY start set sums to `null` (probed: `[null]`), as here. A missing `else` (the
+ * left fold bit for bit. An EMPTY start set sums to NO ROW (owner ruling Q1, item 3727; `[null]` before it), as here. A missing `else` (the
  * traverser passes through) declines. `choose(out().count().is(gt(5)), constant(1), constant(0)).sum()` built a
  * degree-count pipeline per start (229 ms at 200,000 vertices / fanout 8).
  */
@@ -75,8 +75,9 @@ export const chooseConstantSum = (
     graph.verticesByLabel.get(head.label)?.forEach(visit);
   }
 
+  // No start: the sum of nothing is no row (owner ruling Q1, item 3727).
   if (n === 0) {
-    return [null];
+    return [];
   }
 
   const total = a * passing + b * (n - passing);

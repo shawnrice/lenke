@@ -68,11 +68,14 @@ describe('the fused aggregate agrees with the unfused spelling', () => {
       const vals = (toArray(traversal(V(), values('k'), fold()), g)[0] as unknown[]) ?? [];
       const nums = vals.filter((v) => v !== null) as number[];
 
+      // No value at all: NO ROW; only nulls: null (owner ruling Q1, item 3727). `one` reads no row as `undefined`.
+      const none = vals.length === 0 ? undefined : null;
+
       expect(one(g, traversal(V(), values('k'), max()))).toEqual(
-        nums.length === 0 ? null : Math.max(...nums),
+        nums.length === 0 ? none : Math.max(...nums),
       );
       expect(one(g, traversal(V(), values('k'), min()))).toEqual(
-        nums.length === 0 ? null : Math.min(...nums),
+        nums.length === 0 ? none : Math.min(...nums),
       );
     });
 
@@ -82,9 +85,11 @@ describe('the fused aggregate agrees with the unfused spelling', () => {
       const nums = vals.filter((v) => v !== null) as number[];
       const total = nums.reduce((a, b) => a + b, 0);
 
-      expect(one(g, traversal(V(), values('k'), sum()))).toEqual(nums.length === 0 ? null : total);
+      const none = vals.length === 0 ? undefined : null;
+
+      expect(one(g, traversal(V(), values('k'), sum()))).toEqual(nums.length === 0 ? none : total);
       expect(one(g, traversal(V(), values('k'), mean()))).toEqual(
-        nums.length === 0 ? null : total / nums.length,
+        nums.length === 0 ? none : total / nums.length,
       );
     });
   }

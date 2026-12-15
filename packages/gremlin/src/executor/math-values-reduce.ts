@@ -13,7 +13,7 @@ import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan } from '../ast.js';
 import {
-  finishGroupReducer,
+  groupReducerRows,
   newGroupReducerAcc,
   stepGroupReducer,
   type GroupReducerAcc,
@@ -127,5 +127,6 @@ export const mathValuesReduce = (plan: Plan, graph: Graph): unknown[] | undefine
 
   mathValuesReduceRuns += 1;
 
-  return [finishGroupReducer(scanKind, scanAcc)];
+  // No value at all is NO row (Q1, item 3727), as the generic reducer answers.
+  return groupReducerRows(scanKind, scanAcc);
 };

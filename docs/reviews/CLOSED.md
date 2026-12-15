@@ -134162,6 +134162,135 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3727: BUILT (owner ruling Q1) — Gremlin `sum` / `mean` / `min` / `max` over an EMPTY stream emit NO ROW, as TinkerPop does, in both engines; over a stream of only nulls they still answer `null`, and `count` stays `[0]`. Around them, every step behaves as TinkerPop's: a `group` drops the key, `project` omits it, `local` and `sum(local)` emit nothing, `coalesce` falls through, and `union` drops the arm. GQL keeps SQL's one row. Cost: TS level, native nothing on a non-null answer
+
+**TinkerPop ground truth** (`podman run -i docker.io/tinkerpop/gremlin-console:3.7.3` and `:latest`, the Modern graph;
+the two agree on every line):
+
+```text
+  g.V().values('nope').sum() / mean() / min() / max()      []        count()  [0]
+  g.inject(null).sum() / mean() / min() / max()            [null]    (only nulls: a value, null)
+  g.inject(null, 1).sum()                                  [1]       g.inject(null, null).sum()  NullPointerException
+  g.V().values('nope').fold().sum(local)                   []        g.inject([null]).sum(local)  [null]
+  g.V().local(values('nope').sum())                        []        (the traverser emits nothing)
+  g.V().hasLabel('software').project('s').by(values('nope').sum())    [[:], [:]]   (key omitted)
+  g.V().group().by(label).by(values('age').sum())          [[person:123]]   (software DROPPED: no age)
+  g.V().coalesce(values('nope').sum(), constant(0))        [0, 0, 0, 0, 0, 0]
+  g.V().where(values('nope').sum()).count()                [0]
+```
+
+`inject(null, null).sum()` raising is a TinkerPop defect, not copied: both engines answer `[null]`.
+
+**The rule: no row when NO element reached the reducer; a value otherwise.** Only an ABSENT property is "no element".
+A stored null is an element (`values(k)` emits it), which is why a stream of only nulls answers `null` and not nothing.
+
+**TS** (`packages/gremlin`):
+
+- **Generic folds.** `aggregateNumber`, `aggregateComparable`, `foldProjectedNumeric`, `foldProjectedMinMax` and
+  `fusedValuesAggregate` each track `sawAny` beside `sawNonNull` (`nothingToReduce`). `fusedValuesAggregate`'s
+  `key in props` guard, kept for eleven hundred items as "one relaxation away from a wrong answer" (item 1483), is now
+  load-bearing.
+- **`local`-scope list reducers.** They answer `LOCAL_NOTHING` for an empty list, and `reduceLocalStream` filters it.
+- **Groups.** `groupValueOf` answers `NO_VALUE` for a reducing `by` that emitted nothing, and `groupStep` drops the
+  key. `groupReducerRows` serves the three whole-stream scans.
+- **Shortcuts that answered the empty case on their own.** Re-derived one by one:
+  - the local adjacency reduction: a `NO_ROW` sentinel, honoured by `localStep`, `projectStep`, the extremum scan and
+    the project order page; a dense read that took nothing goes to the exact walk, since the tables carry numbers only
+    and cannot tell nothing from only nulls;
+  - `constantSumSplit`, `localCountSumSplit` and `coalesceZeroSumSplit`, which now declines when X yields only nulls,
+    because whether a fallback `0` joined them is unknowable from the total;
+  - `chooseArmSum`, `chooseConstantSum` and `unionSumSplit`: an empty branch contributes nothing, and an only-null
+    branch makes a number-free union `[null]`;
+  - the weighted folds (`exactWeightedReduce`, `firstSeenExtreme`, `edgeSumFold`, `folder`);
+  - `groupOverWeighted`, `groupOverWalk` and `group-edge-values`. The last declines a value-less group to the
+    generic `group`, because its dense and memoized folds may skip a stored null uncounted.
+- **The static frontier check.** `bodyAlwaysProduces` no longer counts `sum` / `mean` / `min` / `max` as always
+  emitting, so `optional(values(k).sum()).out()` is no longer rejected before it runs.
+
+**Native** (`crates/lenke-engine`):
+
+- **`Agg::empty_no_row`.** Set only by the Gremlin lowering, on the four global reducers and on a group's value
+  reducer.
+- **The generic `aggregate`.** A keyless flagged aggregate over no input answers no row. A grouped one drops each
+  group whose members carry no value, judged by `prop_present_mask`.
+- **The routes that answer a reducer without the generic fold.** There are ~30 fast paths and optimizer folds. Rather
+  than patching each, ONE check sits after whichever answered: a NULL answer is the only ambiguous one, and only then
+  is the input asked for a single row carrying the property (`reducer_input_holds_no_value`). Grouped, a null value
+  cell sends the plan to the generic `aggregate`. A non-null answer pays nothing.
+- **Branch bodies.** They answer through `batch_holds_no_value`, so `coalesce` and `union` arms emit nothing.
+- **`sum(local)`.** It filters on `list_nonempty` before reducing.
+
+**Found by the fuzzers, fixed before shipping.**
+
+- `gremlin-fuzz` (FUZZ_SEED=1889014653): `g.V().as('t').in('NOPE').in('NOPE').select('t').values('age').min()` was
+  `[null]` in TS and no row in native, because `firstSeenExtreme` still defaulted to null.
+- The fold-local and gate-chain ORACLE tests caught `fold().sum(local)` (normalized to the global `sum`, which had
+  moved, while the local list reducer had not) and `foldProjectedMinMax`.
+
+**Not reachable natively, so cannot diverge:** native refuses `local(<reducer>)`, `project().by(<reducer other than
+count/fold>)` and `where(<reducer>)`. Those shapes are TS-only, and the TS truth-table test pins them.
+
+**Seen on the way, NOT this change: `math` over a stored null DIVERGES.** `g.V().values('n').math('_ + 1')` answers
+`[1]` in TS and `[null]` in native, where `n` is a stored null. OPEN.
+
+**Tests.**
+
+- `packages/gremlin/src/executor/empty-reducer-q1.test.ts`, 74 tests. The oracle is the RULE, since TS has no
+  shortcut-off switch. Over three 300-vertex graphs differing only in the reduced key (absent / stored null /
+  numbers), 12 scalar shapes, 4 grouped shapes, `local` and `project` are each checked under all four reducers. 300
+  vertices puts the dense-table routes in play.
+- `packages/native/src/empty-reducer-2618.test.ts`, cross-engine. Its pins moved to no row. It now also covers only
+  stored nulls (`[null]`), `coalesce`, `union`, the group drop beside a null group, and `sum(local)` of `[]` and of
+  `[null]`.
+- Rust `gremlin_ported` updated (three tests).
+- Fourteen TS tests that pinned `[null]` for an empty input were moved to no row by name. Two new ones pin only nulls
+  as `[null]`.
+
+**PRICED (TS, 100,000 vertices, xorshift fanout 4; pre/post Gremlin dists, all shapes in one process, six
+alternated runs, median of reps 4-14, ms):**
+
+```text
+  V.values(n).sum      pre 1.68-1.91    post 1.67-1.93
+  V.values(n).max      pre 1.83-2.02    post 1.92-2.21
+  out.values(n).sum    pre 3.39-3.66    post 3.11-3.88
+  out.values(n).max    pre 3.01-3.49    post 3.30-3.42
+  outE.values(w).sum   pre 12.94-13.99  post 12.59-13.77
+  group(k).by(n.sum)   pre 1.80-1.99    post 1.84-2.31
+```
+
+Level. Native pays only on a NULL answer: a single-row probe, or the generic re-run for a grouped null cell.
+
+**Mutants: 26 run, all killed; one more removed as redundant.** TS (18):
+
+- each generic fold's `sawAny` (empty back to null; only nulls to no row);
+- `fusedValuesAggregate` counting an absent key;
+- the four group builders keeping a value-less group;
+- `localStep` emitting a `NO_ROW`;
+- the local reduction answering null;
+- the dense local sum answering `n == 0`;
+- `projectStep` keeping a `NO_ROW` key;
+- the list reducers emitting for `[]`;
+- `foldProjectedMinMax`;
+- `unionSumSplit` ignoring only-null branches;
+- the tagged extreme;
+- the walk folder;
+- `bodyAlwaysProduces` still counting `sum`;
+- `coalesceZeroSumSplit` answering `0` for only nulls (survived its first run; killed by the test it prompted).
+
+Native (8):
+
+- the lowering never flagging, globally or for a group;
+- the main arm's null check;
+- the probe ignoring property presence;
+- the branch-body check;
+- the grouped drop;
+- `list_nonempty`;
+- the grouped re-run. It survived its first run because no fixture took a grouped fast path; it is killed by
+  `a_gremlin_group_drops_a_valueless_group_on_every_route`, 400 vertices over a hop frontier.
+
+The generic `aggregate`'s own keyless empty-input return SURVIVED as an equivalent: every route reaches the main-arm or
+branch-body check first. It was removed rather than kept as an untestable guard.
+
 ## Item 3726: PRICED, NOT BUILT (owner ruling Q11, step 4: "edges if measured worthwhile") — after node reuse (item 3725), edge churn leaves about 25 B per churned edge, against ~250 B per churned node+edge pair before. An edge free list would also have to re-derive four couplings, so it is judged NOT worth it at that size. Open for the owner to overrule
 
 **The measurement** is item 3725's churn probe: 24 rounds of 20,000 node+edge inserts and their deletes.
@@ -188662,7 +188791,7 @@ special value on empty needs a row where rows survive or a blanket NULL would pa
 other on one row (`null`, `null`, `null`, `null`, `0`) and both still differ from TinkerPop. Same
 shape as item 417's `inject`+`limit(0)`.
 
-## Item 2618: a red CI run was a real divergence — ~~one evaluator, two languages' contracts~~ ⚠️ MECHANISM WRONG, corrected by item 2619 (the cause is `try_fused_hop_mask_agg`, not `AggSubquery`)
+## Item 2618: a red CI run was a real divergence — ~~one evaluator, two languages' contracts~~ ⚠️ MECHANISM WRONG, corrected by item 2619 (the cause is `try_fused_hop_mask_agg`, not `AggSubquery`) — the empty-reducer CONTRACT it left open is SETTLED (owner ruling Q1, item 3727: no row, as TinkerPop)
 
 `c3ccd77d`'s CI failed on `gremlin-fuzz.test.ts` at `FUZZ_SEED=2813624533`:
 `g.V().out('KNOWS').has('missing', gte(0)).has('age', eq('')).values('age').sum()` answered `[null]`
@@ -188683,8 +188812,8 @@ which NEITHER engine matches:
       g.V().values('nope').count()                                [0]  ← the one both get right
 
 So TinkerPop's four numeric reducers emit NO TRAVERSER for an empty stream and both our engines emit
-exactly one row. **That shared deviation is a CONTRACT question — owner decision #16, not settled
-here.** It is the same shape as the `inject`+`limit(0)` deviation (item 417): engines agree with each
+exactly one row. ~~**That shared deviation is a CONTRACT question — owner decision #16, not settled
+here.**~~ SETTLED by the owner (ruling Q1): both engines now emit NO ROW, built at item 3727. It is the same shape as the `inject`+`limit(0)` deviation (item 417): engines agree with each
 other and both differ from TinkerPop.
 
 **THE MECHANISM, and it is not a bug in one engine — it is ONE EVALUATOR SERVING TWO SURFACE

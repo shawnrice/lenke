@@ -3,10 +3,17 @@ import { existsSync } from 'node:fs';
 
 import { Graph } from '@lenke/core';
 import {
+  coalesce,
+  constant,
   count,
   eq,
+  fold,
+  group,
   gt,
   has,
+  hasLabel,
+  Scope,
+  union,
   max,
   mean,
   min,
@@ -44,8 +51,9 @@ import { createFfiEngineBackend } from './backend-ffi-engine.js';
  * ```
  *
  * So TinkerPop's four numeric reducers emit NO TRAVERSER for an empty stream, while both our engines
- * emit exactly one row. **That shared deviation is a CONTRACT question and is NOT settled here**; the
- * rows below pin what the engines do today, which is the thing a refactor can silently change.
+ * emitted exactly one row (`[null]`). **The owner settled it at Q1 (item 3727): both engines now emit NO ROW**, and a
+ * stream of only stored nulls still answers `[null]` (TinkerPop `inject(null).sum()` is `[null]`). The rows below pin
+ * that, on every route that once answered the empty stream on its own.
  *
  * **THE MECHANISM — AND ITEM 2618's FIRST DIAGNOSIS OF IT WAS WRONG, WHICH ITEM 2619 CORRECTED BY
  * BUILDING THE FIX AND WATCHING IT CHANGE NOTHING.** 2618 read the code and concluded that Gremlin's
@@ -152,6 +160,10 @@ suite('item 2618: a Gremlin reducer over an EMPTY stream', () => {
     return Array.isArray(raw) ? raw : Array.from(raw);
   };
 
+  /** `ts`, with each `group()` Map read as a plain object (a Map compares as `{}` under `toEqual`). */
+  const tsMap = (plan: never): unknown[] =>
+    ts(plan).map((v) => (v instanceof Map ? Object.fromEntries(v) : v));
+
   const EMPTY_BY_FILTER = [V(), out('KNOWS'), has('age', eq(''))] as const;
   const FILTER_TEXT = "g.V().out('KNOWS').has('age', eq(''))";
 
@@ -164,11 +176,11 @@ suite('item 2618: a Gremlin reducer over an EMPTY stream', () => {
     expect(native("g.V().out('KNOWS').values('age').sum()")).toEqual([88]);
   });
 
-  test('mean, max, min and count AGREE on an emptied stream (null, null, null, 0)', () => {
+  test('mean, max, min and count AGREE on an emptied stream (no row, no row, no row, 0)', () => {
     for (const [step, text, expected] of [
-      [mean(), 'mean', [null]],
-      [max(), 'max', [null]],
-      [min(), 'min', [null]],
+      [mean(), 'mean', []],
+      [max(), 'max', []],
+      [min(), 'min', []],
       [count(), 'count', [0]],
     ] as [never, string, unknown[]][]) {
       expect(ts(traversal(...EMPTY_BY_FILTER, values('age'), step) as never)).toEqual(expected);
@@ -176,10 +188,19 @@ suite('item 2618: a Gremlin reducer over an EMPTY stream', () => {
     }
   });
 
-  test('sum over a stream emptied by a MISSING KEY agrees too — null in both', () => {
-    // No `out()` and no filter: this shape reaches the plan-node path, which sets `null_on_empty`.
-    expect(ts(traversal(V(), values('nope'), sum()) as never)).toEqual([null]);
-    expect(native("g.V().values('nope').sum()")).toEqual([null]);
+  test('sum over a stream emptied by a MISSING KEY agrees too — no row in both', () => {
+    // No `out()` and no filter: native folds `values(k)` straight over the vertices, so the aggregate's INPUT is not
+    // empty — only its values are, and "no value" is judged by presence (`batch_holds_no_value`).
+    expect(ts(traversal(V(), values('nope'), sum()) as never)).toEqual([]);
+    expect(native("g.V().values('nope').sum()")).toEqual([]);
+  });
+
+  test('a stream of only STORED NULLS is not empty: [null] in both', () => {
+    // ripple's `age` is a stored null and lop has none, so `values('age')` over software emits exactly one null.
+    expect(ts(traversal(V(), has('name', eq('ripple')), values('age'), sum()) as never)).toEqual([
+      null,
+    ]);
+    expect(native("g.V().has('name', eq('ripple')).values('age').sum()")).toEqual([null]);
   });
 
   test('THE FIXED DIVERGENCE: sum over a stream emptied by a FILTER AFTER A HOP', () => {
@@ -189,8 +210,8 @@ suite('item 2618: a Gremlin reducer over an EMPTY stream', () => {
     expect(native(`${FILTER_TEXT}.values('age').sum()`)).toEqual(
       ts(traversal(...EMPTY_BY_FILTER, values('age'), sum()) as never),
     );
-    expect(ts(traversal(...EMPTY_BY_FILTER, values('age'), sum()) as never)).toEqual([null]);
-    expect(native(`${FILTER_TEXT}.values('age').sum()`)).toEqual([null]);
+    expect(ts(traversal(...EMPTY_BY_FILTER, values('age'), sum()) as never)).toEqual([]);
+    expect(native(`${FILTER_TEXT}.values('age').sum()`)).toEqual([]);
   });
 
   test('ITEM 2620: the VAR-LENGTH fused path had the SAME defect', () => {
@@ -202,7 +223,7 @@ suite('item 2618: a Gremlin reducer over an EMPTY stream', () => {
     expect(
       native("g.V().repeat(__.out('KNOWS')).times(2).has('age', eq('')).values('age').sum()"),
     ).toEqual(ts(traversal(...emptied, values('age'), sum()) as never));
-    expect(ts(traversal(...emptied, values('age'), sum()) as never)).toEqual([null]);
+    expect(ts(traversal(...emptied, values('age'), sum()) as never)).toEqual([]);
 
     // The rows-survive control for THIS path too: two hops of `KNOWS` reach josh and vadas.
     expect(native("g.V().repeat(__.out('KNOWS')).times(2).values('age').sum()")).toEqual([59]);
@@ -219,6 +240,66 @@ suite('item 2618: a Gremlin reducer over an EMPTY stream', () => {
     expect(ts(traversal(V(), values('name'), max()) as never)).toEqual(['vadas']);
     expect(native("g.V().out('KNOWS').values('name').max()")).toEqual(['vadas']);
     expect(ts(traversal(V(), out('KNOWS'), values('name'), max()) as never)).toEqual(['vadas']);
+  });
+
+  test('owner ruling Q1 (item 3727): what an empty reducer NO ROW does to the steps around it', () => {
+    // A `coalesce` arm that emits nothing falls through; a `union` arm that emits nothing contributes nothing.
+    expect(
+      ts(traversal(V(), coalesce(pipe(values('nope'), sum()), pipe(constant(0)))) as never),
+    ).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    expect(native("g.V().coalesce(values('nope').sum(), constant(0))")).toEqual([
+      0, 0, 0, 0, 0, 0, 0,
+    ]);
+    expect(
+      ts(
+        traversal(
+          V(),
+          hasLabel('SOFTWARE'),
+          union(pipe(values('nope'), sum()), pipe(constant(1))),
+        ) as never,
+      ),
+    ).toEqual([1, 1, 1]);
+    expect(native("g.V().hasLabel('SOFTWARE').union(values('nope').sum(), constant(1))")).toEqual([
+      1, 1, 1,
+    ]);
+    // A group whose reducer saw NO value is dropped; one whose members hold only stored nulls maps to null.
+    expect(native("g.V().group().by('lang').by(values('nope').sum())")).toEqual([{}]);
+    expect(
+      tsMap(
+        traversal(
+          V(),
+          group()
+            .by('lang')
+            .by(pipe(values('nope'), sum())),
+        ) as never,
+      ),
+    ).toEqual([{}]);
+    // lop has no `age` (dropped), ripple a stored null (null), hybrid 40.
+    expect(native("g.V().hasLabel('SOFTWARE').group().by('name').by(values('age').max())")).toEqual(
+      [{ ripple: null, hybrid: 40 }],
+    );
+    expect(
+      tsMap(
+        traversal(
+          V(),
+          hasLabel('SOFTWARE'),
+          group()
+            .by('name')
+            .by(pipe(values('age'), max())),
+        ) as never,
+      ),
+    ).toEqual([{ ripple: null, hybrid: 40 }]);
+    // `sum(local)` of an EMPTY list emits nothing; of a list of only nulls, null.
+    expect(native("g.V().values('nope').fold().sum(local)")).toEqual([]);
+    expect(ts(traversal(V(), values('nope'), fold(), sum(Scope.local)) as never)).toEqual([]);
+    expect(native("g.V().has('name', eq('ripple')).values('age').fold().sum(local)")).toEqual([
+      null,
+    ]);
+    expect(
+      ts(
+        traversal(V(), has('name', eq('ripple')), values('age'), fold(), sum(Scope.local)) as never,
+      ),
+    ).toEqual([null]);
   });
 
   test('the fused arm still SUMS when rows survive — the fix is not a blanket NULL', () => {

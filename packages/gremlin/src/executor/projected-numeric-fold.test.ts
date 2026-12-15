@@ -223,9 +223,9 @@ describe('foldProjectedNumeric as a pure function', () => {
     expect(foldProjectedNumeric([1, null, 2, 3, 4], 'mean')).toStrictEqual([2.5]);
   });
 
-  test('an input with no non-null value answers [null], not [0]', () => {
-    expect(foldProjectedNumeric([], 'sum')).toStrictEqual([null]);
-    expect(foldProjectedNumeric([], 'mean')).toStrictEqual([null]);
+  test('an input with no non-null value answers [null], not [0]; an EMPTY input answers no row (Q1, item 3727)', () => {
+    expect(foldProjectedNumeric([], 'sum')).toStrictEqual([]);
+    expect(foldProjectedNumeric([], 'mean')).toStrictEqual([]);
     expect(foldProjectedNumeric([null, null], 'sum')).toStrictEqual([null]);
     expect(foldProjectedNumeric([null, null], 'mean')).toStrictEqual([null]);
     // AND A REAL ZERO IS NOT THAT CASE: `sawNonNull` is not `total !== 0`.

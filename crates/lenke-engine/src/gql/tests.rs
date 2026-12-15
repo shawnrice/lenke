@@ -834,6 +834,7 @@ fn with_aggregate_then_having_filter() {
             frac: None,
             null_on_empty: false,
             numeric_only: false,
+            empty_no_row: false,
         }],
     )
     .filter(Expr::Compare {
@@ -2498,6 +2499,7 @@ fn sum_min_max_avg_match_hand_built() {
                 frac: None,
                 null_on_empty: false,
                 numeric_only: false,
+                empty_no_row: false,
             },
             Agg {
                 func: AggFn::Avg,
@@ -2510,6 +2512,7 @@ fn sum_min_max_avg_match_hand_built() {
                 frac: None,
                 null_on_empty: false,
                 numeric_only: false,
+                empty_no_row: false,
             },
         ],
     );

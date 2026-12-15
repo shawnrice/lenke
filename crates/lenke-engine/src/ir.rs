@@ -557,6 +557,12 @@ pub struct Agg {
     /// faults (the Gremlin contract: min()/max() only compare numbers). GQL/SQL keep
     /// the total order (min/max over any orderable type). Only affects Min/Max.
     pub numeric_only: bool,
+    /// When true, a KEYLESS aggregate over NO input rows emits NO ROW instead of SQL's
+    /// one row (owner ruling Q1, item 3727): Gremlin's `sum`/`mean`/`min`/`max` over an
+    /// empty stream answer nothing, as TinkerPop does, while a stream of only nulls still
+    /// answers `null` (`null_on_empty`). GQL keeps the SQL row. Set only by the Gremlin
+    /// lowering, on the four reducers; `count` is `[0]` over nothing and never sets it.
+    pub empty_no_row: bool,
 }
 
 /// One ORDER BY key: an expression, a direction, and where NULLs go. Null

@@ -102,8 +102,9 @@ export const unionCountSplit = (
  * count split's twin. `out().union(values(n), values(k)).sum()` read 634 ms at 200,000 vertices / fanout 8: the union
  * interleaves its branches per traverser, while each split branch is a shape the weighted rungs answer.
  *
- * EMPTY. An empty `sum()` is `[null]` here (measured, item 3120), so a branch answering `null` contributes nothing and
- * an all-null union is `[null]`, as the unsplit sum gives. EXACT ONLY: every branch sum must be a safe integer, and so
+ * EMPTY (owner ruling Q1, item 3727). A branch over nothing emits no row and contributes nothing; a branch over only
+ * nulls answers `null`, which adds nothing but makes an otherwise number-free union `[null]`; a union with neither is no
+ * row, as the unsplit sum gives. EXACT ONLY: every branch sum must be a safe integer, and so
  * must the total; a float sum declines, so its summation order stays the general path's. A branch that RAISES declines
  * too, leaving the general path to raise its own error.
  */
@@ -143,6 +144,7 @@ export const unionSumSplit = (
   const prefix = steps.slice(0, at);
   let total = 0;
   let any = false;
+  let sawNull = false;
 
   for (const branch of union.plans) {
     let out: unknown[];
@@ -161,13 +163,20 @@ export const unionSumSplit = (
       return undefined;
     }
 
+    // A branch whose sum emits NO ROW saw nothing at all (owner ruling Q1, item 3727): it contributes nothing.
+    if (out.length === 0) {
+      continue;
+    }
+
     const [x] = out;
 
     if (out.length !== 1) {
       return undefined;
     }
 
+    // A `null` branch saw only nulls: the union's stream holds them too.
     if (x === null) {
+      sawNull = true;
       continue;
     }
 
@@ -179,8 +188,9 @@ export const unionSumSplit = (
     any = true;
   }
 
+  // No number anywhere: only nulls is `null`, nothing at all is no row.
   if (!any) {
-    return [null];
+    return sawNull ? [null] : [];
   }
 
   return Number.isSafeInteger(total) ? [total] : undefined;
