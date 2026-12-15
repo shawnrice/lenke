@@ -816,6 +816,9 @@ enum Undo {
     /// Undo `add_node`: pop the last (highest-id) node. Adds grow `node_count`
     /// monotonically, so reverse-order undo always pops the current top.
     AddNode,
+    /// Undo an `add_node` that REUSED the freed slot `id` (item 3725): tombstone it again and
+    /// hand it back to the free list, which is where it came from.
+    AddNodeAt { id: u32 },
     /// Undo `add_edge`: delete the edge by its id from both endpoints.
     AddEdge { u: u32, v: u32, eid: u32 },
     /// Undo `add_label`: strip the label from the node again.
@@ -1473,6 +1476,24 @@ pub struct Store {
     /// an `add_edge`, pushes nothing (`delete_edge_inner`'s `replay`): its eid on top would be taken back by the
     /// record below it.
     edge_dead: Vec<u32>,
+    /// Deleted node slots an insert reuses, LOWEST first (item 3725, owner ruling Q11). Before this every insert appended,
+    /// so a store under create-and-delete churn grew with every node ever created (item 2865: ~250 B RSS per churned
+    /// node+edge pair against a constant live set). Lowest first, because the label buckets are sorted by slot and a
+    /// reused slot is inserted at its sorted place: handing out ascending slots keeps a batch of reuses near the end.
+    free_nodes: std::collections::BinaryHeap<std::cmp::Reverse<u32>>,
+    /// Slots deleted inside the open transaction. Free only at COMMIT: a rollback restores a deleted node IN PLACE
+    /// (`Undo::RestoreNode`), so its slot must not have been handed out. Each push is paired with that record and
+    /// replay pops it.
+    freed_in_tx: Vec<u32>,
+    /// The INSERTION sequence of each slot's node, EMPTY until a slot is first reused (item 3725). Values that rank
+    /// nodes "first inserted first" — a connected component's representative, Dijkstra's tie order, the f64 sum order
+    /// PageRank and betweenness pin to match TS — read slot order as insertion order, which is exact until a slot is
+    /// reused: a reused slot is LOW and its node NEW. So the first reuse materialises `0..node_count` (the sequence
+    /// slot order already implied) and every later insert stamps `next_node_seq`. A store that never reuses pays
+    /// nothing. Read through [`insertion_seq`](Store::insertion_seq) and
+    /// [`live_in_insertion_order`](Store::live_in_insertion_order).
+    node_seq: Vec<u64>,
+    next_node_seq: u64,
     /// Set around an `UpdateReturn`'s write: its tail reads the rows the write deleted, and a deleted edge reads as
     /// having no properties (as TS answers, and as a deleted node's cleared columns already do), so this statement's
     /// deletes drop their edges' cells at once, recording them for a rollback.
@@ -1540,9 +1561,9 @@ pub struct Store {
     /// ascending scan it replaced. `RwLock` because the read path has only `&self` —
     /// the same pattern as `prop_keys_cache`.
     ext_to_edge: std::sync::RwLock<Option<FnvMap<GStr, u32>>>,
-    /// tombstones, indexed by node id. A deleted node keeps its id slot (ids are
-    /// dense and never reused) but is skipped by every scan and carries no edges
-    /// or properties. `deleted.len() == node_count`.
+    /// tombstones, indexed by node id. A deleted node keeps its id slot until an
+    /// insert reuses it (`free_nodes`, item 3725) and is skipped by every scan and
+    /// carries no edges or properties. `deleted.len() == node_count`.
     deleted: Vec<bool>,
     /// how many entries of `deleted` are `true`, maintained on every write to it, so
     /// [`Self::live_node_count`] is O(1). It used to count the bitmap on each call, which
@@ -1772,6 +1793,10 @@ impl Clone for Store {
             edge_dead: self.edge_dead.clone(),
             eager_edge_cells: self.eager_edge_cells,
             undo_cells: self.undo_cells.clone(),
+            free_nodes: self.free_nodes.clone(),
+            freed_in_tx: self.freed_in_tx.clone(),
+            node_seq: self.node_seq.clone(),
+            next_node_seq: self.next_node_seq,
             edge_etype: self.edge_etype.clone(),
             edge_has_extra: self.edge_has_extra.clone(),
             edge_extra: self.edge_extra.clone(),
@@ -4212,9 +4237,9 @@ impl Store {
     /// Add a node with `labels` and `(key, value)` properties; returns its id.
     pub fn add_node(&mut self, labels: &[&str], props: &[(&str, Value)]) -> u32 {
         // touch()/epoch bumps happen in add_node_with_id (the leaf ingest also calls).
-        // A created node mints its external id from its dense id (stable for the
-        // life of the store — dense ids are never reused). Ingest supplies the
-        // file's id via `add_node_with_id`.
+        // A created node mints its external id from a counter that never goes down
+        // (item 3722), not from its slot, which a later insert may reuse (item 3725).
+        // Ingest supplies the file's id via `add_node_with_id`.
         // Formatted on the STACK (item 2747): it was a `to_string()` and an `Arc` per node, both dropped at once —
         // `add_node_with_id` takes a `&str` and stores a `GStr`, inline for an id this short.
         let mut buf = [0u8; 24];
@@ -4307,6 +4332,7 @@ impl Store {
             ix.by_hi.push(Vec::new());
         }
         self.deleted.push(false);
+        self.stamp_appended_seq();
         for l in labels {
             if let Some(bucket) = self.by_label.get_mut(*l) {
                 bucket.push(id);
@@ -4323,6 +4349,9 @@ impl Store {
     }
 
     pub fn add_node_with_id(&mut self, ext: &str, labels: &[&str], props: &[(&str, Value)]) -> u32 {
+        if let Some(std::cmp::Reverse(slot)) = self.free_nodes.pop() {
+            return self.reuse_node_slot(slot, ext, labels, props);
+        }
         self.touch();
         for l in labels {
             self.bump_epoch(l);
@@ -4357,6 +4386,7 @@ impl Store {
             ix.by_hi.push(Vec::new());
         }
         self.deleted.push(false);
+        self.stamp_appended_seq();
         for l in labels {
             // ids are handed out increasing, so appending keeps the bucket sorted.
             // Borrow-lookup first so an EXISTING label bucket costs no key alloc
@@ -4378,6 +4408,142 @@ impl Store {
         }
         self.record_change(Change::NodeAdded(id));
         id
+    }
+
+    /// An appended slot's insertion sequence, once the store tracks one (see `node_seq`).
+    #[inline]
+    fn stamp_appended_seq(&mut self) {
+        if !self.node_seq.is_empty() {
+            self.node_seq.push(self.next_node_seq);
+            self.next_node_seq += 1;
+        }
+    }
+
+    /// Give slot `id` the next insertion sequence, materialising the sequence first (see `node_seq`).
+    fn stamp_restored_seq(&mut self, id: u32) {
+        if self.node_seq.is_empty() {
+            self.node_seq = (0..self.node_count as u64).collect();
+            self.next_node_seq = self.node_count as u64;
+        }
+        self.node_seq[id as usize] = self.next_node_seq;
+        self.next_node_seq += 1;
+    }
+
+    /// Insert into the freed slot `id` (item 3725): the append path's work, written in place.
+    ///
+    /// What a delete already left empty stays as it is: the property cells (`set_absent`), the
+    /// adjacency (taken), the per-node edge-type maps and interval entries (rebuilt empty), the
+    /// forward label map (emptied) and every label bucket and index (the node was swept out).
+    /// What it left behind is overwritten here: the external id (and its stale lookup entry), the
+    /// tombstone, and the insertion sequence.
+    fn reuse_node_slot(
+        &mut self,
+        id: u32,
+        ext: &str,
+        labels: &[&str],
+        props: &[(&str, Value)],
+    ) -> u32 {
+        self.touch();
+        for l in labels {
+            self.bump_epoch(l);
+        }
+        for (k, _) in props {
+            self.bump_epoch(k);
+        }
+        self.invalidate_csr();
+        let i = id as usize;
+        debug_assert!(self.deleted[i], "a free slot holds a live node");
+        self.stamp_restored_seq(id);
+        // The mint scans only APPENDED ids (`node_mint_seen`), so an id written in place is noted here.
+        note_minted_form(&mut self.node_mint, ext, "");
+        let gid = GStr::from(ext);
+        if !self.ext_deferred {
+            // The previous occupant's entry was left at its delete (item 3723 priced removing it
+            // there); here it would resolve to the new node, so it goes now.
+            if self.ext_to_node.get(&self.node_ext[i]) == Some(&id) {
+                self.ext_to_node.remove(&self.node_ext[i]);
+            }
+            self.ext_to_node.insert(gid.clone(), id);
+        }
+        self.node_ext[i] = gid;
+        self.deleted[i] = false;
+        self.deleted_count -= 1;
+        for l in labels {
+            // A sorted insert, not a push: the slot is below the bucket's tail.
+            self.apply_add_label(id, l);
+        }
+        for (k, v) in props {
+            // As the append path: the single undo record clears the whole node, so these are not logged.
+            self.apply_set_prop(id, k, v.clone());
+        }
+        if let Some(log) = &mut self.undo {
+            log.push(Undo::AddNodeAt { id });
+        }
+        self.record_change(Change::NodeAdded(id));
+        id
+    }
+
+    /// The inverse of [`reuse_node_slot`](Self::reuse_node_slot), run by a rollback: everything
+    /// the transaction did to the node after the insert has been undone already (replay runs in
+    /// reverse), so what is left is the insert's own labels and properties.
+    fn unreuse_node_slot(&mut self, id: u32) {
+        self.invalidate_csr();
+        let i = id as usize;
+        debug_assert!(
+            self.out_adj[i].is_empty() && self.in_adj[i].is_empty(),
+            "a rolled-back insert still has edges"
+        );
+        self.index_drop_node(id);
+        for l in self.labels_of(id) {
+            self.apply_remove_label(id, &l);
+        }
+        for col in self.props.values_mut() {
+            col.set_absent(i);
+        }
+        if !self.ext_deferred && self.ext_to_node.get(&self.node_ext[i]) == Some(&id) {
+            self.ext_to_node.remove(&self.node_ext[i]);
+        }
+        self.deleted[i] = true;
+        self.deleted_count += 1;
+        self.free_nodes.push(std::cmp::Reverse(id));
+    }
+
+    /// Node `v`'s insertion sequence: lower = inserted earlier, among live nodes (see `node_seq`).
+    #[must_use]
+    #[inline]
+    pub fn insertion_seq(&self, v: u32) -> u64 {
+        if self.node_seq.is_empty() {
+            u64::from(v)
+        } else {
+            self.node_seq[v as usize]
+        }
+    }
+
+    /// Each live node's RANK in insertion order, indexed by slot (`u32::MAX` for a dead slot), or
+    /// `None` while slot order still is insertion order — the dense tie key the weighted searches
+    /// break ties by (see `node_seq`).
+    #[must_use]
+    pub fn insertion_rank(&self) -> Option<Vec<u32>> {
+        if self.node_seq.is_empty() {
+            return None;
+        }
+        let mut rank = vec![u32::MAX; self.node_count];
+        for (r, v) in self.live_in_insertion_order().into_iter().enumerate() {
+            rank[v as usize] = r as u32;
+        }
+        Some(rank)
+    }
+
+    /// Every live node in INSERTION order: `all_nodes` (slot order) until a slot has been reused,
+    /// then sorted by `insertion_seq`. For the algorithms, whose values read "first inserted" from
+    /// iteration order (see `node_seq`).
+    #[must_use]
+    pub fn live_in_insertion_order(&self) -> Vec<u32> {
+        let mut v = self.all_nodes();
+        if !self.node_seq.is_empty() {
+            v.sort_unstable_by_key(|&n| self.node_seq[n as usize]);
+        }
+        v
     }
 
     /// Add a directed edge `from -[label]-> to`; returns its `eid` (shared by the
@@ -4755,6 +4921,7 @@ impl Store {
             Undo::AddLabel { .. } | Undo::RemoveLabel { .. } | Undo::RestoreCell { .. } => false,
             Undo::RestoreEdgeCell { key, .. } => self.interval_uses_key(key),
             Undo::AddNode
+            | Undo::AddNodeAt { .. }
             | Undo::AddEdge { .. }
             | Undo::RestoreEdge { .. }
             | Undo::RestoreNode { .. } => true,
@@ -6401,7 +6568,8 @@ impl Store {
         self.edge_dead.clear();
     }
 
-    /// Delete node `id`: tombstone it (its dense id is never reused), detach every
+    /// Delete node `id`: tombstone it (its slot is reusable once the delete commits,
+    /// item 3725), detach every
     /// incident edge from the neighbour's mirror list, drop its adjacency, remove
     /// it from every label bucket, and clear its properties. After this it is
     /// absent from all scans and traversals. A no-op if already deleted.
@@ -6465,8 +6633,9 @@ impl Store {
         const TARGETED_MAX: usize = 8;
 
         // The forward map's half of the sweep, BEFORE the branch (item 724). A tombstoned node
-        // keeps its dense id forever, so its entry is EMPTIED rather than removed — the vector is
-        // indexed by id and shortening it would misalign every later node.
+        // keeps its slot until an insert reuses it, so its entry is EMPTIED rather than removed —
+        // the vector is indexed by id and shortening it would misalign every later node; a reuse
+        // then starts from that empty entry.
         //
         // Above the branch because the targeted path RETURNS, and putting this after it meant the
         // small-batch delete left the forward map holding a dead node's labels.
@@ -6737,6 +6906,13 @@ impl Store {
             self.bump_etype_count(a.etype, -1);
         }
         for a in &out {
+            // Not a SELF-LOOP's: its in-entry is in this node's OWN in-list, which leaves whole with
+            // the take below and so lands in the undo record. Removing it here first lost it from
+            // that record, and a rolled-back `DETACH DELETE` restored the node with its loop
+            // missing from the in-list (in-degree one short; found by the churn fuzzer, item 3725).
+            if a.nbr == id {
+                continue;
+            }
             let adj = &mut self.in_adj[a.nbr as usize];
 
             if let Some(at) = adj.iter().position(|m| m.eid == a.eid) {
@@ -6796,8 +6972,8 @@ impl Store {
         // is a public-API observable, not internal tidiness, so dropping the clear is a semantic
         // change and not an optimization. (It is also the only one of 1,225 tests that notices,
         // which is worth knowing: the surface query paths cannot reach a deleted slot, because
-        // `all_nodes` filters `!deleted` and `delete_nodes` sweeps the label buckets, and dense ids
-        // are never reused. The exposure is an id held ACROSS the delete.)
+        // `all_nodes` filters `!deleted` and `delete_nodes` sweeps the label buckets, and a slot is
+        // reused only after the delete commits. The exposure is an id held ACROSS the delete.)
         //
         // The obvious alternative — drop the loop and have `prop`/`has_prop` answer null when
         // `deleted[i]` — preserves the semantics exactly and makes this O(1) in K. It is refused on
@@ -6811,6 +6987,12 @@ impl Store {
         // so this transition is always false -> true.
         self.deleted_count += 1;
         self.deleted[i] = true;
+        // Reusable at once outside a transaction; at COMMIT inside one (see `freed_in_tx`).
+        if self.undo.is_some() {
+            self.freed_in_tx.push(id);
+        } else {
+            self.free_nodes.push(std::cmp::Reverse(id));
+        }
 
         if self.edge_type_index {
             // Node i's buckets go empty, and each neighbour lost exactly ONE mirror per
@@ -6906,6 +7088,10 @@ impl Store {
         self.tx_schema = None; // the schema declarations stand
         self.last_commit = self.changes.take().unwrap_or_default();
         self.undo_cells.clear();
+        // The transaction's deleted slots can be reused now (see `freed_in_tx`).
+        for id in self.freed_in_tx.drain(..) {
+            self.free_nodes.push(std::cmp::Reverse(id));
+        }
         // Deletes are final now, so their edges' cells can go (`edge_dead`).
         self.maybe_sweep_dead_edge_cells();
     }
@@ -7193,6 +7379,7 @@ impl Store {
         self.invalidate_edge_num();
         match rec {
             Undo::AddNode => self.pop_last_node(),
+            Undo::AddNodeAt { id } => self.unreuse_node_slot(id),
             Undo::AddEdge { u, v, eid } => self.delete_edge_inner(u, v, eid, true),
             Undo::AddLabel { node, label } => self.apply_remove_label(node, &label),
             Undo::RemoveLabel { node, label } => self.apply_add_label(node, &label),
@@ -7275,6 +7462,15 @@ impl Store {
                     self.deleted_count -= 1;
                 }
                 self.deleted[i] = false;
+                // The slot the delete marked free at commit (see `freed_in_tx`).
+                let freed = self.freed_in_tx.pop();
+                debug_assert_eq!(freed, Some(id), "freed_in_tx out of step with the undo log");
+                // A restored node counts as RE-INSERTED (item 3725): the TS engine undoes a removal
+                // by adding the vertex again, at the END of its insertion order, and the values
+                // that rank by insertion (a component's representative, Dijkstra's ties, PageRank's
+                // sum order) follow it there. Restoring edges already works this way in both
+                // engines: each goes back on the END of its adjacency lists.
+                self.stamp_restored_seq(id);
                 // The id resolves to this node again (item 3723). A delete leaves the lookup entry
                 // in place, but a transaction that deleted this node and then inserted a NEW node
                 // under the same id moved the entry to that node, and popping it on the way back
@@ -7423,6 +7619,9 @@ impl Store {
         if let Some(ext) = self.node_ext.pop() {
             self.ext_to_node.remove(&ext);
         }
+        if !self.node_seq.is_empty() {
+            self.node_seq.pop();
+        }
         // Undo replay runs in reverse, so a node added AND deleted inside the transaction
         // has its `RestoreNode` undo clear the tombstone before this pop reaches it, which
         // makes `Some(true)` unreachable today. Guarded anyway so the counter does not
@@ -7569,6 +7768,10 @@ impl Builder {
             edge_dead: Vec::new(),
             eager_edge_cells: false,
             undo_cells: Vec::new(),
+            free_nodes: std::collections::BinaryHeap::new(),
+            freed_in_tx: Vec::new(),
+            node_seq: Vec::new(),
+            next_node_seq: 0,
             edge_etype: edge_etypes,
             edge_extra: U32Map::default(),
             secondary_etypes: FnvSet::default(),

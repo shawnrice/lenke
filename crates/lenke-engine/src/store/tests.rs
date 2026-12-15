@@ -4523,3 +4523,190 @@ fn only_a_statement_that_reads_its_deletes_drops_cells_eagerly() {
         "a plain DELETE leaves them for the sweep"
     );
 }
+
+/// Item 3725: a rolled-back delete of a node with a SELF-LOOP restores the loop in both of the
+/// node's lists. The mirror removal used to strip the loop's in-entry before the in-list was
+/// captured, so the restored node came back with in-degree one short.
+#[test]
+fn a_rolled_back_delete_restores_a_self_loop_in_both_lists() {
+    let mut s = Store::default();
+    let a = s.add_node(&["N"], &[]);
+    let b = s.add_node(&["N"], &[]);
+    let lp = s.add_edge(a, a, "R");
+    let ab = s.add_edge(a, b, "R");
+    let ba = s.add_edge(b, a, "R");
+    s.begin();
+    s.delete_node(a);
+    s.rollback();
+    let ins: Vec<u32> = s.inc(a).iter().map(|x| x.eid).collect();
+    let outs: Vec<u32> = s.out(a).iter().map(|x| x.eid).collect();
+    assert!(ins.contains(&lp) && ins.contains(&ba), "in-list {ins:?}");
+    assert!(
+        outs.contains(&lp) && outs.contains(&ab),
+        "out-list {outs:?}"
+    );
+    assert_eq!((ins.len(), outs.len()), (2, 2));
+    assert_eq!(s.live_edge_count(), 3);
+}
+
+/// Item 3725 (owner ruling Q11): an insert takes the LOWEST freed slot, so a churning store stays
+/// at its live size, and nothing of the slot's previous occupant survives — properties, labels,
+/// the external-id lookup, a property-index entry.
+#[test]
+fn an_insert_reuses_the_lowest_freed_slot_and_keeps_nothing_of_its_occupant() {
+    let mut s = Store::default();
+    s.create_index("k");
+    let ids: Vec<u32> = (0..4)
+        .map(|i| s.add_node_with_id(&format!("n{i}"), &["A"], &[("k", Value::Num(f64::from(i)))]))
+        .collect();
+    s.delete_node(ids[2]);
+    s.delete_node(ids[1]);
+    let x = s.add_node_with_id("x", &["B"], &[("j", Value::Num(9.0))]);
+    let y = s.add_node_with_id("y", &["A"], &[]);
+    assert_eq!((x, y), (ids[1], ids[2]), "lowest freed slot first");
+    assert_eq!(s.node_count(), 4, "no new slot");
+    let z = s.add_node_with_id("z", &[], &[]);
+    assert_eq!(z, 4, "free list empty: append");
+    // Nothing of the old occupant.
+    assert!(s.prop(x, "k").is_null());
+    assert_eq!(s.labels_of(x), vec!["B".to_string()]);
+    assert_eq!(s.node_by_ext("n1"), None);
+    assert_eq!(s.node_by_ext("x"), Some(x));
+    assert!(
+        !s.ext_to_node.contains_key("n1"),
+        "the stale lookup entry is dropped at reuse"
+    );
+    assert_eq!(
+        s.index_lookup("k", &Value::Num(1.0)).map_or(0, |v| v.len()),
+        0
+    );
+    // Label buckets stay sorted, so membership by binary search holds.
+    let a = s.nodes_with_label("A").to_vec();
+    assert!(a.windows(2).all(|w| w[0] < w[1]), "{a:?}");
+    assert!(s.is_labeled(y, "A") && !s.is_labeled(x, "A"));
+}
+
+/// Item 3725: a slot deleted inside a transaction is not reused until COMMIT — a rollback restores
+/// the node IN PLACE — and rolling back an insert that reused a slot hands the slot back clean.
+#[test]
+fn freed_slots_are_released_at_commit_and_a_rolled_back_reuse_returns_its_slot() {
+    let mut s = Store::default();
+    let a = s.add_node_with_id("a", &["N"], &[("k", Value::Num(1.0))]);
+    let b = s.add_node_with_id("b", &["N"], &[]);
+    s.begin();
+    s.delete_node(a);
+    let c = s.add_node_with_id("c", &["N"], &[]);
+    assert_eq!(c, 2, "a's slot is not reusable before the commit");
+    s.rollback();
+    assert_eq!(s.node_by_ext("a"), Some(a), "restored in place");
+    assert!(matches!(s.prop(a, "k"), Value::Num(k) if k == 1.0));
+    assert_eq!(s.node_count(), 2);
+    // The rollback took the slot back off the pending list: a later commit must not free it.
+    s.begin();
+    s.set_prop(b, "t", Value::Num(1.0));
+    s.commit();
+    let f = s.add_node_with_id("f", &[], &[]);
+    assert_eq!(f, 2, "a's restored slot was handed out while a is live");
+    s.delete_node(f);
+
+    s.begin();
+    s.delete_node(a);
+    s.commit();
+    s.begin();
+    let d = s.add_node_with_id("d", &["M"], &[("q", Value::Num(2.0))]);
+    assert_eq!(d, a, "released at commit, reused now");
+    s.rollback();
+    assert_eq!(s.node_by_ext("d"), None);
+    assert!(s.prop(a, "q").is_null() && s.labels_of(a).is_empty());
+    assert!(s.nodes_with_label("M").is_empty());
+    assert_eq!(s.live_node_count(), 1);
+    let e = s.add_node_with_id("e", &[], &[]);
+    assert_eq!(e, a, "the rolled-back reuse handed the slot back");
+    assert_eq!(s.all_nodes(), vec![a, b]);
+}
+
+/// Item 3725: a reused slot is LOW but its node is NEW, and a node a rollback restores counts as
+/// re-inserted (the TS engine re-adds it at the end). Insertion order is what the algorithms
+/// rank by — here, a connected component's representative is its first-INSERTED member.
+#[test]
+fn insertion_order_ranks_a_reused_slot_last_and_drives_component_ids() {
+    let mut s = Store::default();
+    let v: Vec<u32> = (0..3)
+        .map(|i| s.add_node_with_id(&format!("v{i}"), &[], &[]))
+        .collect();
+    assert_eq!(s.live_in_insertion_order(), v, "no reuse: slot order");
+    s.delete_node(v[0]);
+    let w = s.add_node_with_id("w", &[], &[]);
+    assert_eq!(w, v[0]);
+    assert_eq!(s.live_in_insertion_order(), vec![v[1], v[2], w]);
+    s.add_edge(w, v[2], "R");
+    let comps = crate::algo::weakly_connected_components(&s, None);
+    let rep = |n: u32| comps.iter().find(|&&(x, _)| x == n).unwrap().1;
+    assert_eq!(
+        rep(w),
+        v[2],
+        "v2 was inserted before w, though w's slot is lower"
+    );
+    assert_eq!(
+        comps.iter().map(|&(n, _)| n).collect::<Vec<_>>(),
+        vec![v[1], v[2], w]
+    );
+    // A rolled-back delete re-inserts at the end.
+    s.begin();
+    s.delete_node(v[1]);
+    s.rollback();
+    assert_eq!(s.live_in_insertion_order(), vec![v[2], w, v[1]]);
+    // A rolled-back APPEND pops its sequence with its slot, so the next append lines up.
+    s.begin();
+    s.add_node_with_id("gone", &[], &[]);
+    s.rollback();
+    let late = s.add_node_with_id("late", &[], &[]);
+    assert_eq!(s.live_in_insertion_order(), vec![v[2], w, v[1], late]);
+    // A strongly connected component's representative is its first-INSERTED member too.
+    s.add_edge(v[2], w, "R");
+    let scc = crate::algo::strongly_connected_components(&s, None);
+    let rep = |n: u32| scc.iter().find(|&&(x, _)| x == n).unwrap().1;
+    assert_eq!((rep(w), rep(v[2])), (v[2], v[2]));
+}
+
+/// Item 3725: an id written into a REUSED slot is still seen by the mint, which scans only
+/// appended ids.
+#[test]
+fn an_id_written_into_a_reused_slot_moves_the_mint_past_it() {
+    let mut s = Store::default();
+    let a = s.add_node(&[], &[]);
+    s.add_node(&[], &[]);
+    s.delete_node(a);
+    let r = s.add_node_with_id("41", &[], &[]);
+    assert_eq!(r, a);
+    let m = s.add_node(&[], &[]);
+    assert_eq!(s.node_ext_id(m).as_deref(), Some("42"));
+}
+
+/// Item 3725: weighted closeness sums a source's distances in INSERTION order (the TS engine's), which a reused slot
+/// makes differ from slot order — and with these weights the order changes the f64 sum: `1e16 + 1 + 1` rounds each
+/// `1` away (`1e16`), `1 + 1 + 1e16` keeps them (`1e16 + 2`).
+#[test]
+fn weighted_closeness_sums_in_insertion_order_after_reuse() {
+    let mut s = Store::default();
+    let src = s.add_node_with_id("s", &[], &[]);
+    let x1 = s.add_node_with_id("x1", &[], &[]);
+    let x2 = s.add_node_with_id("x2", &[], &[]);
+    let a = s.add_node_with_id("a", &[], &[]);
+    s.delete_node(x1);
+    s.delete_node(x2);
+    let b = s.add_node_with_id("b", &[], &[]);
+    let c = s.add_node_with_id("c", &[], &[]);
+    assert_eq!(
+        (b, c),
+        (x1, x2),
+        "slot order s, b, c, a; insertion order s, a, b, c"
+    );
+    for (to, w) in [(a, 1e16), (b, 1.0), (c, 1.0)] {
+        let e = s.add_edge(src, to, "R");
+        s.set_edge_prop(e, "w", Value::Num(w));
+    }
+    let got = crate::algo::closeness(&s, None, Some("w"), 1);
+    let cs = got.iter().find(|&&(v, _)| v == src).unwrap().1;
+    assert_eq!(cs, 1.0 / 1e16, "summed in slot order: {cs:e}");
+}

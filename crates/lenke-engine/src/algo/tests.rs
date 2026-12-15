@@ -1217,8 +1217,12 @@ fn weighted_paths_read_the_same_weights_from_the_table() {
         heap.push(DijkstraState {
             dist: 0.0,
             idx: src,
+            key: src,
         });
-        while let Some(DijkstraState { dist: du, idx: u }) = heap.pop() {
+        while let Some(DijkstraState {
+            dist: du, idx: u, ..
+        }) = heap.pop()
+        {
             if du > dist[u as usize] {
                 continue;
             }
@@ -1229,6 +1233,7 @@ fn weighted_paths_read_the_same_weights_from_the_table() {
                     heap.push(DijkstraState {
                         dist: nd,
                         idx: a.nbr,
+                        key: a.nbr,
                     });
                 }
             }
@@ -1253,7 +1258,11 @@ fn weighted_paths_read_the_same_weights_from_the_table() {
             dist[s as usize] = 0.0;
             let mut settled = vec![false; n];
             let mut heap = std::collections::BinaryHeap::new();
-            heap.push(DijkstraState { dist: 0.0, idx: s });
+            heap.push(DijkstraState {
+                dist: 0.0,
+                idx: s,
+                key: s,
+            });
             while let Some(DijkstraState { idx: v, .. }) = heap.pop() {
                 if settled[v as usize] {
                     continue;
@@ -1268,7 +1277,11 @@ fn weighted_paths_read_the_same_weights_from_the_table() {
                         dist[to as usize] = nd;
                         sigma[to as usize] = sigma[v as usize];
                         pred.set_one(to as usize, v);
-                        heap.push(DijkstraState { dist: nd, idx: to });
+                        heap.push(DijkstraState {
+                            dist: nd,
+                            idx: to,
+                            key: to,
+                        });
                     } else if nd == dist[to as usize] {
                         sigma[to as usize] += sigma[v as usize];
                         pred.push(to as usize, v);

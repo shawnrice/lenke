@@ -31,6 +31,7 @@ import {
   shortestPath,
   type AlgorithmConfig,
 } from '@lenke/core';
+import { query as tsQuery } from '@lenke/gql';
 import { deserialize as tsDeserialize } from '@lenke/serialization';
 
 import { createFfiEngineBackend } from './backend-ffi-engine.js';
@@ -263,5 +264,165 @@ suite('algorithm differential: random graphs agree across engines', () => {
       : 'no divergences';
 
     expect(report).toBe('no divergences');
+  });
+});
+
+// CHURN (item 3725, owner ruling Q11). Native reuses a deleted node's slot, so after deletes and
+// inserts slot order is no longer insertion order — and several algorithm VALUES are defined by
+// insertion order: a component's representative is its first-inserted member, Dijkstra breaks
+// ties by it, PageRank and betweenness pin their f64 sum order to it and betweenness samples its
+// pivots by it. The same random graph goes into both engines, then the same churn runs through
+// GQL on each: deletes, inserts that land in the freed slots, new edges, and rounds that roll back
+// (so a reused slot is handed back too). Then every algorithm, every config, byte-identical.
+type Churn = { live: Map<number, string>; next: number; queries: string[] };
+
+/**
+ * One churn round from state `live`/`next`: its queries and the state it leaves. `deletes` is
+ * false for a round that will be ROLLED BACK: undoing a delete restores the node and its edges,
+ * and the two engines restore incident edges in different adjacency orders — TS re-adds each at
+ * the end of its label buckets in reverse removal order, native restores the node's own lists
+ * whole. That predates slot reuse, shows on order-sensitive values (zero-weight betweenness,
+ * PageRank's last bits) and is OPEN for an owner decision (item 3725), so it is kept out of this
+ * fuzzer, whose subject is the reuse. A rolled-back round still inserts — into freed slots — and
+ * so still exercises handing a reused slot back.
+ */
+const churnRound = (
+  r: () => number,
+  live: Map<number, string>,
+  next: number,
+  deletes: boolean,
+): Churn => {
+  const l = new Map(live);
+  let n = next;
+  const queries: string[] = [];
+
+  for (let k = int(r, 3); deletes && k >= 0 && l.size > 1; k--) {
+    const idx = pick(r, [...l.keys()]);
+    queries.push(`MATCH (n) WHERE n.idx = ${idx} DETACH DELETE n`);
+    l.delete(idx);
+  }
+
+  for (let k = 1 + int(r, 3); k > 0; k--) {
+    const idx = n++;
+    const label = pick(r, ['P', 'Q']);
+    queries.push(
+      `INSERT (:${label} {id: 'w${idx}', idx: ${idx}, vec: [1, 2], seed: ${pick(r, ['1', '2'])}})`,
+    );
+    l.set(idx, `w${idx}`);
+  }
+
+  for (let k = int(r, 5); k > 0; k--) {
+    const [a, b] = [pick(r, [...l.keys()]), pick(r, [...l.keys()])];
+    const w = pick(r, ['1', '0', '2.5', '0.1', '1e10']);
+    queries.push(
+      `MATCH (a), (b) WHERE a.idx = ${a} AND b.idx = ${b} INSERT (a)-[:${pick(r, ETYPES)} {w: ${w}}]->(b)`,
+    );
+  }
+
+  return { live: l, next: n, queries };
+};
+
+type Engine = { g: { transaction: (fn: () => void) => void }; run: (q: string) => unknown };
+
+/** Run `queries` inside a transaction that throws, in each engine: the graph must not change. */
+const rolledBackInEach = (engines: Engine[], queries: string[]): void => {
+  for (const { g, run } of engines) {
+    try {
+      g.transaction(() => {
+        queries.forEach((q) => run(q));
+
+        throw new Error('churn rollback');
+      });
+    } catch (error) {
+      if ((error as Error).message !== 'churn rollback') {
+        throw error;
+      }
+    }
+  }
+};
+
+suite('algorithm differential: random graphs agree across engines after CHURN', () => {
+  const SEED_BASE =
+    process.env.FUZZ_SEED === undefined
+      ? Math.floor(Math.random() * 0x1_0000_0000)
+      : Number(process.env.FUZZ_SEED) >>> 0;
+  const ITERATIONS = 25;
+
+  test(`${ITERATIONS} churned graphs x every algorithm x every config`, async () => {
+    const findings: string[] = [];
+    let checks = 0;
+    let rolledBack = 0;
+    let inserted = 0;
+
+    for (let i = 0; i < ITERATIONS && findings.length === 0; i++) {
+      const r = mulberry32(caseSeed(SEED_BASE ^ 0x5eed, i));
+      const { ndjson, ids } = randomGraph(r);
+      const tsG = tsDeserialize(ndjson, 'ndjson', new Graph());
+      const natG = graphFromNdjson(ffi!, ndjson);
+      const engines: Engine[] = [
+        { g: tsG, run: (q) => tsQuery(tsG, q) },
+        { g: natG, run: (q) => natG.query(q) },
+      ];
+      let live = new Map(ids.map((id, k) => [k, id]));
+      let next = 100;
+      const script: string[] = [];
+
+      try {
+        for (let k = 0; k < 4; k++) {
+          const rollBack = r() < 0.3;
+          const c = churnRound(r, live, next, !rollBack);
+          inserted += c.queries.filter((q) => q.startsWith('INSERT')).length;
+
+          if (rollBack) {
+            rolledBackInEach(engines, c.queries);
+            script.push('-- rolled back:', ...c.queries, '-- end');
+            rolledBack++;
+          } else {
+            c.queries.forEach((q) => engines.forEach(({ run }) => run(q)));
+            script.push(...c.queries);
+            ({ live, next } = c);
+          }
+        }
+
+        for (const algo of ALGOS) {
+          for (const c of configs(r, [...live.values()])) {
+            if (algo.needsSource && c.source === undefined) {
+              continue;
+            }
+
+            checks++;
+
+            const run = async (f: () => unknown): Promise<string> => {
+              try {
+                return JSON.stringify(await f()) ?? 'undefined';
+              } catch (e) {
+                return `ERR ${(e as { code?: string }).code ?? 'UNCODED'}`;
+              }
+            };
+            const a = await run(() => algo.ts(c, tsG));
+            const b = await run(() => algo.nat(natG, c));
+
+            if (a !== b && findings.length < 3) {
+              findings.push(
+                `${algo.name} ${JSON.stringify(c)}\n  ts:     ${a.slice(0, 300)}\n  native: ${b.slice(0, 300)}\n  graph:\n${ndjson}\n  churn:\n${script.join('\n')}`,
+              );
+            }
+          }
+        }
+      } finally {
+        natG.free();
+      }
+    }
+
+    const report = findings.length
+      ? `FUZZ_SEED=${SEED_BASE} bun test <this file> to reproduce:\n\n${findings.join('\n\n')}`
+      : 'no divergences';
+
+    expect(report).toBe('no divergences');
+    expect(checks).toBeGreaterThan(0);
+    // Floors on the shape: without inserts after deletes no slot is reused, and without rolled-back
+    // rounds the reuse's undo never runs — either way this would pass over the code it exists for.
+    expect(inserted).toBeGreaterThan(50);
+    expect(rolledBack).toBeGreaterThan(3);
   });
 });

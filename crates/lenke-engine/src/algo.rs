@@ -125,7 +125,7 @@ impl Csr {
 /// edge type gives every node degree 0. Ascending-id order.
 #[must_use]
 pub fn degree(store: &Store, dir: Dir, edge_label: Option<&str>, threads: u32) -> Vec<(u32, f64)> {
-    let nodes = store.all_nodes();
+    let nodes = store.live_in_insertion_order();
     let Some(want) = want_etype(store, edge_label) else {
         return nodes.into_iter().map(|v| (v, 0.0)).collect();
     };
@@ -148,6 +148,13 @@ pub fn degree(store: &Store, dir: Dir, edge_label: Option<&str>, threads: u32) -
     nodes.iter().map(|&v| degree_of(v)).collect()
 }
 
+// INSERTION ORDER, NOT SLOT ORDER (item 3725). Every value here that depends on which node came
+// "first" — a component's representative, Dijkstra's tie order, the order f64 sums run in, which
+// sources betweenness samples — follows the TS engine's vertex insertion order. Slot order was that
+// order until slots were reused; now a reused slot is low and its node new. So live nodes are
+// iterated by `Store::live_in_insertion_order` and ranked by `Store::insertion_seq`, which are slot
+// order and the slot itself on a store that has never reused one.
+
 /// Union-find root with full path compression.
 fn find(parent: &mut [u32], x: u32) -> u32 {
     let mut root = x;
@@ -163,21 +170,25 @@ fn find(parent: &mut [u32], x: u32) -> u32 {
     root
 }
 
-/// Union `a` and `b`, keeping the SMALLER-indexed root — so a component's id is
-/// its lowest-dense-id member, independent of edge-processing order.
-fn union(parent: &mut [u32], a: u32, b: u32) {
+/// Union `a` and `b`, keeping the EARLIER-inserted root — so a component's id is
+/// its first-inserted member (the TS engine's), independent of edge-processing order.
+fn union(store: &Store, parent: &mut [u32], a: u32, b: u32) {
     let (ra, rb) = (find(parent, a), find(parent, b));
     if ra == rb {
         return;
     }
-    let (keep, drop) = if ra < rb { (ra, rb) } else { (rb, ra) };
+    let (keep, drop) = if store.insertion_seq(ra) < store.insertion_seq(rb) {
+        (ra, rb)
+    } else {
+        (rb, ra)
+    };
     parent[drop as usize] = keep;
 }
 
 /// Weakly connected components: edges treated as UNDIRECTED, each node labelled by
-/// its component's id = the smallest dense id in it (union-by-min, so the result
+/// its component's id = its first-inserted member (union-by-earliest, so the result
 /// is independent of processing order). A named-but-unknown edge type → every node
-/// its own component. Returns `(node, component_id)` in ascending-id order.
+/// its own component. Returns `(node, component_id)` in insertion order.
 #[must_use]
 pub fn weakly_connected_components(store: &Store, edge_label: Option<&str>) -> Vec<(u32, u32)> {
     let n = store.node_count();
@@ -185,12 +196,14 @@ pub fn weakly_connected_components(store: &Store, edge_label: Option<&str>) -> V
     // A known type (or "any"): union each live node's out-edges (in-edges are their
     // mirrors, so out alone covers the undirected graph). Unknown type → no unions.
     if let Some(want) = want_etype(store, edge_label) {
-        for &v in &store.all_nodes() {
-            for_each_nbr(store, v, Dir::Out, want, |nbr| union(&mut parent, v, nbr));
+        for &v in &store.live_in_insertion_order() {
+            for_each_nbr(store, v, Dir::Out, want, |nbr| {
+                union(store, &mut parent, v, nbr)
+            });
         }
     }
     store
-        .all_nodes()
+        .live_in_insertion_order()
         .into_iter()
         .map(|v| (v, find(&mut parent, v)))
         .collect()
@@ -307,7 +320,7 @@ pub fn pagerank(
     iterations: u32,
     threads: u32,
 ) -> Vec<(u32, f64)> {
-    let live = store.all_nodes();
+    let live = store.live_in_insertion_order();
     let nf = live.len() as f64;
     if live.is_empty() {
         return Vec::new();
@@ -495,7 +508,7 @@ pub fn personalized_pagerank(
     iterations: u32,
     threads: u32,
 ) -> Vec<(u32, f64)> {
-    let live = store.all_nodes();
+    let live = store.live_in_insertion_order();
     if live.is_empty() {
         return Vec::new();
     }
@@ -678,7 +691,7 @@ pub fn label_propagation(
     threads: u32,
 ) -> Vec<(u32, u32)> {
     let n = store.node_count();
-    let live = store.all_nodes();
+    let live = store.live_in_insertion_order();
     let mut labels: Vec<u32> = (0..n as u32).collect();
     // Seed/anchor mask: a vertex carrying a NON-NULL `seedProperty` value is PINNED to
     // its own label — it never adopts a neighbour's label (so communities nucleate around
@@ -847,7 +860,7 @@ pub fn peer_pressure(
     threads: u32,
 ) -> Vec<(u32, u32)> {
     let n = store.node_count();
-    let live = store.all_nodes();
+    let live = store.live_in_insertion_order();
     let mut cluster: Vec<u32> = (0..n as u32).collect();
     let Some(want) = want_etype(store, edge_label) else {
         return live.into_iter().map(|v| (v, v)).collect();
@@ -1019,6 +1032,8 @@ pub fn closeness(
     };
     // The weights resolved once for every source's Dijkstra (item 2763).
     let wtable = weight_property.map(|wk| weight_table(store, wk));
+    let order = store.live_in_insertion_order();
+    let rank = store.insertion_rank();
     let closeness_of = |s: u32, scratch: &mut (Vec<u32>, Vec<u32>)| -> (u32, f64) {
         let sum = match weight_property {
             // The same reached set the TS engine sums (the source at 0 included). Summed in BFS order rather than
@@ -1031,11 +1046,23 @@ pub fn closeness(
                 let weights = wtable
                     .as_deref()
                     .expect("built when weight_property is Some");
-                let dist = dijkstra_dist(store, s, Dir::Out, edge_label, weights);
+                let dist = dijkstra_dist(store, s, Dir::Out, edge_label, weights, rank.as_deref());
+                // In insertion order, as the TS engine sums (see the module note). Slot order IS that
+                // order until a slot is reused, and a dead slot is unreachable, so the plain
+                // sequential pass stands until then.
                 let mut acc = 0.0f64;
-                for d in dist {
-                    if d.is_finite() {
-                        acc += d;
+                if rank.is_none() {
+                    for d in dist {
+                        if d.is_finite() {
+                            acc += d;
+                        }
+                    }
+                } else {
+                    for &v in &order {
+                        let d = dist[v as usize];
+                        if d.is_finite() {
+                            acc += d;
+                        }
                     }
                 }
                 acc
@@ -1044,7 +1071,7 @@ pub fn closeness(
         let c = if sum == 0.0 { 0.0 } else { 1.0 / sum };
         (s, c)
     };
-    let nodes = store.all_nodes();
+    let nodes = &order;
     let fresh = || (vec![u32::MAX; n], Vec::<u32>::new());
     #[cfg(feature = "parallel")]
     if threads > 1 {
@@ -1126,7 +1153,7 @@ pub fn strongly_connected_components(store: &Store, edge_label: Option<&str>) ->
         None => (vec![0u32; n + 1], Vec::new()),
         Some(want) => {
             let mut offsets = vec![0u32; n + 1];
-            for &v in &store.all_nodes() {
+            for &v in &store.live_in_insertion_order() {
                 for_each_nbr(store, v, Dir::Out, want, |_| offsets[v as usize + 1] += 1);
             }
             for v in 0..n {
@@ -1134,7 +1161,7 @@ pub fn strongly_connected_components(store: &Store, edge_label: Option<&str>) ->
             }
             let mut flat = vec![0u32; offsets[n] as usize];
             let mut cur = offsets.clone();
-            for &v in &store.all_nodes() {
+            for &v in &store.live_in_insertion_order() {
                 for_each_nbr(store, v, Dir::Out, want, |nbr| {
                     flat[cur[v as usize] as usize] = nbr;
                     cur[v as usize] += 1;
@@ -1155,7 +1182,7 @@ pub fn strongly_connected_components(store: &Store, edge_label: Option<&str>) ->
     // Each DFS frame is `(vertex, next-neighbour cursor into adj[v])`.
     let mut frames: Vec<(u32, usize)> = Vec::new();
 
-    for &s in &store.all_nodes() {
+    for &s in &store.live_in_insertion_order() {
         if order[s as usize] != UNVISITED {
             continue;
         }
@@ -1185,7 +1212,7 @@ pub fn strongly_connected_components(store: &Store, edge_label: Option<&str>) ->
                 }
             } else {
                 // `v` fully explored: an SCC root pops its whole component and stamps
-                // every member with the component's smallest dense id.
+                // every member with the component's first-inserted member.
                 if low[vu] == order[vu] {
                     let mut members: Vec<u32> = Vec::new();
                     loop {
@@ -1196,7 +1223,10 @@ pub fn strongly_connected_components(store: &Store, edge_label: Option<&str>) ->
                             break;
                         }
                     }
-                    let rep = *members.iter().min().expect("a component has a member");
+                    let rep = *members
+                        .iter()
+                        .min_by_key(|&&m| store.insertion_seq(m))
+                        .expect("a component has a member");
                     for m in members {
                         comp[m as usize] = rep;
                     }
@@ -1210,7 +1240,7 @@ pub fn strongly_connected_components(store: &Store, edge_label: Option<&str>) ->
     }
 
     store
-        .all_nodes()
+        .live_in_insertion_order()
         .into_iter()
         .map(|v| (v, comp[v as usize]))
         .collect()
@@ -1236,7 +1266,7 @@ pub fn on_cycle(store: &Store, edge_label: Option<&str>) -> Vec<(u32, f64)> {
     // Self-loops (v→v of the wanted type) put a singleton on a 1-cycle too.
     let mut self_loop = vec![false; n];
     if let Some(want) = want_etype(store, edge_label) {
-        for &v in &store.all_nodes() {
+        for &v in &store.live_in_insertion_order() {
             for_each_nbr(store, v, Dir::Out, want, |nbr| {
                 if nbr == v {
                     self_loop[v as usize] = true;
@@ -1245,7 +1275,7 @@ pub fn on_cycle(store: &Store, edge_label: Option<&str>) -> Vec<(u32, f64)> {
         }
     }
     store
-        .all_nodes()
+        .live_in_insertion_order()
         .into_iter()
         .map(|v| {
             let cyclic = size[rep_of[v as usize] as usize] > 1 || self_loop[v as usize];
@@ -1274,7 +1304,7 @@ pub fn betweenness(
     threads: u32,
 ) -> Vec<(u32, f64)> {
     let n = store.node_count();
-    let live = store.all_nodes();
+    let live = store.live_in_insertion_order();
     // Source set: exact = every vertex; approximate (`pivots`) = an evenly-spaced sample
     // of `pivots` sources (indices `i*live/k`), scaled below by `live/k` (the Brandes–Pich
     // estimator) — identical to the TS engine.
@@ -1284,6 +1314,7 @@ pub fn betweenness(
         _ => live.clone(),
     };
     let want = want_etype(store, edge_label);
+    let rank = store.insertion_rank();
     let mut cb = vec![0f64; n];
     // One CSR for every source's unweighted BFS (item 2762), and the weights resolved once for every weighted
     // source (item 2763).
@@ -1308,7 +1339,15 @@ pub fn betweenness(
                 let parts: Vec<Vec<(u32, f64)>> = part
                     .par_iter()
                     .map(|&s| {
-                        betweenness_source(store, s, n, want, wtable.as_deref(), csr.as_ref())
+                        betweenness_source(
+                            store,
+                            s,
+                            n,
+                            want,
+                            wtable.as_deref(),
+                            csr.as_ref(),
+                            rank.as_deref(),
+                        )
                     })
                     .collect();
                 for contrib in &parts {
@@ -1320,7 +1359,15 @@ pub fn betweenness(
         });
     } else {
         for &s in &sources {
-            for (w, d) in betweenness_source(store, s, n, want, wtable.as_deref(), csr.as_ref()) {
+            for (w, d) in betweenness_source(
+                store,
+                s,
+                n,
+                want,
+                wtable.as_deref(),
+                csr.as_ref(),
+                rank.as_deref(),
+            ) {
                 cb[w as usize] += d;
             }
         }
@@ -1329,7 +1376,15 @@ pub fn betweenness(
     {
         let _ = threads;
         for &s in &sources {
-            for (w, d) in betweenness_source(store, s, n, want, wtable.as_deref(), csr.as_ref()) {
+            for (w, d) in betweenness_source(
+                store,
+                s,
+                n,
+                want,
+                wtable.as_deref(),
+                csr.as_ref(),
+                rank.as_deref(),
+            ) {
                 cb[w as usize] += d;
             }
         }
@@ -1435,6 +1490,7 @@ fn betweenness_source(
     want: Option<Option<u32>>,
     weights: Option<&[f64]>,
     csr: Option<&Csr>,
+    rank: Option<&[u32]>,
 ) -> Vec<(u32, f64)> {
     // By EDGE ID, not primary type: `edge_carries_type` consults the whole label
     // set, so a multi-label edge matches the same way it does for a query (see
@@ -1453,7 +1509,11 @@ fn betweenness_source(
         // the TS engine's weighted `sssp` branch exactly.
         let mut settled = vec![false; n];
         let mut heap = std::collections::BinaryHeap::new();
-        heap.push(DijkstraState { dist: 0.0, idx: s });
+        heap.push(DijkstraState {
+            dist: 0.0,
+            idx: s,
+            key: tie_key(rank, s),
+        });
         while let Some(DijkstraState { idx: v, .. }) = heap.pop() {
             if settled[v as usize] {
                 continue;
@@ -1471,7 +1531,11 @@ fn betweenness_source(
                     dist[to as usize] = nd;
                     sigma[to as usize] = sigma[v as usize];
                     pred.set_one(to as usize, v);
-                    heap.push(DijkstraState { dist: nd, idx: to });
+                    heap.push(DijkstraState {
+                        dist: nd,
+                        idx: to,
+                        key: tie_key(rank, to),
+                    });
                 } else if nd == dist[to as usize] {
                     sigma[to as usize] += sigma[v as usize];
                     pred.push(to as usize, v);
@@ -1539,13 +1603,16 @@ pub fn shortest_path(
     let Some(src) = source.and_then(|s| store.node_by_ext(s)) else {
         return Vec::new();
     };
-    let all: Vec<(u32, f64)> = match weight_property {
+    let mut all: Vec<(u32, f64)> = match weight_property {
         None => bfs_distances(store, src, dir, edge_label)
             .into_iter()
             .map(|(v, d)| (v, f64::from(d)))
             .collect(),
         Some(wk) => dijkstra(store, src, dir, edge_label, wk),
     };
+    // Both come out in slot order; rows go out in insertion order (see the module note). Already
+    // sorted on a store that never reused a slot, which the sort detects in one pass.
+    all.sort_by_key(|&(v, _)| store.insertion_seq(v));
     // A `target` restricts the result to that one vertex's distance (like the TS engine): its
     // row if reachable (`all` holds only reachable nodes), else nothing — and an
     // unknown target id yields nothing.
@@ -1560,16 +1627,28 @@ pub fn shortest_path(
 
 /// A Dijkstra frontier entry, ordered as a MIN-heap on `(dist, idx)` — the exact
 /// reversed comparison the TS engine's `State` uses, so `BinaryHeap` pops the smallest
-/// distance (ties by smallest id) in the same order and the per-vertex f64 distance
+/// distance (ties by earliest-inserted) in the same order and the per-vertex f64 distance
 /// is byte-identical.
 struct DijkstraState {
     dist: f64,
     idx: u32,
+    /// What breaks a tie: `idx`'s rank in insertion order (`tie_key`), which is `idx` itself on
+    /// a store that never reused a slot. The TS engine's index is its insertion position, and a
+    /// reused slot is not (item 3725). A `u32` rank rather than the `u64` sequence: the 24-byte
+    /// entry cost +2.5% on weighted betweenness and closeness, every run, reuse or not.
+    key: u32,
 }
 impl PartialEq for DijkstraState {
     fn eq(&self, other: &Self) -> bool {
-        self.dist == other.dist && self.idx == other.idx
+        self.dist == other.dist && self.key == other.key
     }
+}
+
+/// A node's Dijkstra tie key: its insertion rank (`Store::insertion_rank`), or the slot itself
+/// while slot order is insertion order.
+#[inline]
+fn tie_key(rank: Option<&[u32]>, v: u32) -> u32 {
+    rank.map_or(v, |r| r[v as usize])
 }
 impl Eq for DijkstraState {}
 impl Ord for DijkstraState {
@@ -1578,7 +1657,7 @@ impl Ord for DijkstraState {
             .dist
             .partial_cmp(&self.dist)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| other.idx.cmp(&self.idx))
+            .then_with(|| other.key.cmp(&self.key))
     }
 }
 impl PartialOrd for DijkstraState {
@@ -1636,7 +1715,14 @@ fn dijkstra(
             return Vec::new();
         }
     }
-    let dist = dijkstra_dist(store, src, dir, edge_label, &weights);
+    let dist = dijkstra_dist(
+        store,
+        src,
+        dir,
+        edge_label,
+        &weights,
+        store.insertion_rank().as_deref(),
+    );
     (0..dist.len() as u32)
         .filter(|&v| dist[v as usize].is_finite())
         .map(|v| (v, dist[v as usize]))
@@ -1653,6 +1739,7 @@ fn dijkstra_dist(
     dir: Dir,
     edge_label: Option<&str>,
     weights: &[f64],
+    rank: Option<&[u32]>,
 ) -> Vec<f64> {
     let n = store.node_count();
     let want = want_etype(store, edge_label);
@@ -1668,8 +1755,12 @@ fn dijkstra_dist(
     heap.push(DijkstraState {
         dist: 0.0,
         idx: src,
+        key: tie_key(rank, src),
     });
-    while let Some(DijkstraState { dist: du, idx: u }) = heap.pop() {
+    while let Some(DijkstraState {
+        dist: du, idx: u, ..
+    }) = heap.pop()
+    {
         if du > dist[u as usize] {
             continue; // a shorter distance was already settled
         }
@@ -1682,7 +1773,11 @@ fn dijkstra_dist(
             let nd = du + weights[eid as usize];
             if nd < dist[nbr as usize] {
                 dist[nbr as usize] = nd;
-                heap.push(DijkstraState { dist: nd, idx: nbr });
+                heap.push(DijkstraState {
+                    dist: nd,
+                    idx: nbr,
+                    key: tie_key(rank, nbr),
+                });
             }
         };
         if matches!(dir, Dir::Out | Dir::Both) {
@@ -1736,6 +1831,8 @@ fn astar_search(
         })
     };
     let cost = |eid: u32| weight.map_or(1.0, |k| edge_weight(store, eid, k));
+    let rank = store.insertion_rank();
+    let rank = rank.as_deref();
 
     let mut g = vec![f64::INFINITY; n];
     g[src as usize] = 0.0;
@@ -1744,6 +1841,7 @@ fn astar_search(
     heap.push(DijkstraState {
         dist: h(src),
         idx: src,
+        key: tie_key(rank, src),
     });
     while let Some(DijkstraState { idx: u, .. }) = heap.pop() {
         if closed[u as usize] {
@@ -1763,6 +1861,7 @@ fn astar_search(
                 heap.push(DijkstraState {
                     dist: ng + h(nbr),
                     idx: nbr,
+                    key: tie_key(rank, nbr),
                 });
             }
         };
@@ -1959,7 +2058,7 @@ fn neighbor_aggregate(
 
     // `all_nodes()` BUILDS the live-id vector, so calling it for a length and again to iterate
     // built it twice.
-    let nodes = store.all_nodes();
+    let nodes = store.live_in_insertion_order();
     let mut out: Vec<(u32, Value)> = Vec::with_capacity(nodes.len());
     for v in nodes {
         let mut acc = vec![0.0f64; d];

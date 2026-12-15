@@ -134162,6 +134162,125 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3725: BUILT (owner ruling Q11, step 3) — native reuses deleted NODE slots. Under item 2865's churn, RSS after 24 rounds goes 119 MB -> 34 MB and the slot count stays at the live size (21,000, not 481,000). Values ranked by insertion order now read a per-slot insertion sequence, so they still match TS. Also FIXED, found by the new churn fuzzer: a rolled-back `DETACH DELETE` of a node with a self-loop restored it one in-edge short (native, pre-existing). OPEN for the owner: rollback-restore ORDER differs between the engines (pre-existing)
+
+**What reuse needed** (item 3721's audit, points 1, 3-6):
+
+- **A free list.** `free_nodes` is a min-heap, so the LOWEST free slot goes first. Label buckets are sorted by slot, and
+  handing out ascending slots keeps a batch of reuses near the bucket tail. `add_node_with_id` pops it before
+  appending; `add_node_bulk` (a fresh decode) only appends.
+- **Freed only at COMMIT.** A delete inside a transaction parks its slot in `freed_in_tx`. `Undo::RestoreNode` pops it,
+  paired with its record, and `commit` moves the rest to the free list. Outside a transaction it is free at once.
+- **The write in place (`reuse_node_slot`).** The delete already emptied the property cells, adjacency, edge-type maps,
+  interval entries, forward label map, label buckets and indexes. Reuse overwrites what it left behind:
+  - the external id, dropping the previous occupant's stale lookup entry (the removal item 3723 priced at +16-20% per
+    delete moved here, where it buys reclaimed memory);
+  - the tombstone;
+  - the insertion sequence;
+  - the mint: it scans only APPENDED ids, so an id written in place is noted directly.
+
+  Labels go in by sorted insert (`apply_add_label`). `Undo::AddNodeAt` (`unreuse_node_slot`) tombstones the slot again
+  and hands it back.
+
+- **Insertion order, the NEW coupling.** Slot order stood in for insertion order in VALUES that TS computes from
+  insertion order:
+  - a component's representative (WCC union, SCC);
+  - Dijkstra and A* tie order;
+  - the order of PageRank's dangling sum;
+  - betweenness's source order and pivot sample;
+  - weighted closeness's sum;
+  - the row order of every algorithm and `shortestPath`.
+
+  `node_seq` stays EMPTY until the first reuse. Then it materialises `0..node_count` (what slot order implied) and
+  every insert stamps the next number. `algo.rs` iterates `live_in_insertion_order` and ranks by `insertion_seq`, which
+  equal slot order and the slot itself on a store that never reused one.
+
+  Dijkstra's tie key is a `u32` rank computed once per run, and only after a reuse (`insertion_rank`): carrying the
+  `u64` sequence made the heap entry 24 bytes and cost +2.5% on weighted betweenness and closeness, reuse or not.
+
+- **Exports stay in slot order.** They already do not preserve EDGE insertion order (grouped by source), so a reload
+  never reproduced insertion history; making node order exact alone would not change that.
+
+**PRICED.** Item 2865's shape through the store: 1,000 hubs; 24 rounds of 20,000 inserts, each a node, an edge to a
+hub and an edge property in its own transaction; then a transactional delete of the round.
+
+```text
+                 RSS growth                        slots     insert/round    delete/round
+  pre    r8 +50   r16 +85-88   r24 +119-120 MB     481,000   7.1-8.8 ms      3.3-5.6 ms
+  post   r8 +26   r16 +31      r24 +34 MB          21,000    6.3-7.2 ms      3.0-4.3 ms
+```
+
+Post still grows about 0.5 MB a round: the EDGE arrays (`edge_etype`, `edge_ends`, `edge_ext`, ...) still append, about
+25 B per churned edge. That is step 4's question.
+
+Other rows, min of three alternated rounds:
+
+- **Deletes, against item 3724:** batch `delete_nodes` in a transaction and GQL `DETACH DELETE` are within 0-3%. Node
+  add+delete churn is FASTER, 248-250 -> 214-225 ns.
+- **Algorithms (`algo_bench`), against pre:** WCC, SCC, PageRank, label propagation and unweighted
+  betweenness/closeness are level. Weighted betweenness 457-464 -> 467-468 ms and weighted closeness 401-403 -> 407-408
+  ms (+1-1.5%), the tie-key branch per heap push.
+
+**FIXED ON THE WAY: a self-loop lost on rollback (native, pre-existing).** `delete_node_inner` removed each out-edge's
+mirror from the neighbour's in-list. For a self-loop the neighbour is the node itself, so the loop's in-entry was gone
+before the node's own in-list was captured for the undo record. A rolled-back `DETACH DELETE` restored the node with
+in-degree one short, and `degree` disagreed with TS. Self-loops now skip that removal; the in-entry leaves with the
+node's own in-list. Test: `a_rolled_back_delete_restores_a_self_loop_in_both_lists`.
+
+**ALIGNED, and OPEN for the owner: what a rollback promises about ORDER (pre-existing).** Each engine undoes a delete
+differently:
+
+- TS re-adds the vertex at the END of its vertex map, and re-adds each incident edge at the end of its label buckets,
+  in reverse removal order.
+- Native restored the node in place (its slot, so its position) and restores the node's own adjacency whole, in the
+  original order, appending only the neighbours' mirrors.
+
+So after a rolled-back delete the engines disagree on order, and through order on values: a component's
+representative, zero-weight betweenness (Brandes is order-sensitive with zero weights; 443.7 against 328.4 on one
+case), and PageRank's last bits. Reproduced identically on item 3724's build, before reuse.
+
+This item aligns the NODE half cheaply: a node a rollback restores counts as RE-INSERTED, taking the next insertion
+sequence, as TS's re-add does. The EDGE half is not aligned. Matching TS would mean emulating its per-vertex
+label-bucket order on restore, which is fragile. Restoring exact order in both engines is the other road, and would
+mean TS rebuilding its maps on rollback. Either is a semantics decision ("a rolled-back transaction changes nothing"
+would argue for exact restoration), so it is left to the owner. The churn fuzzer keeps rolled-back rounds to inserts,
+so it tests reuse rather than this.
+
+**The churn fuzzer the ruling requires** (`algo-fuzz.test.ts`, "after CHURN"):
+
+- the same random graph into both engines;
+- four rounds of GQL churn on each: deletes, inserts that land in freed slots, new edges, and about 30% of rounds
+  rolled back (inserts only, see above);
+- then every algorithm under every config, byte-identical;
+- floors on inserts (> 50) and rolled-back rounds (> 3), so it cannot pass over the code it exists for.
+
+Its first runs found the self-loop bug, the restore-order divergence, `shortestPath`'s slot-ordered rows and
+`degree`'s order.
+
+**Tests** (`store/tests.rs`):
+
+- `an_insert_reuses_the_lowest_freed_slot_and_keeps_nothing_of_its_occupant`
+- `freed_slots_are_released_at_commit_and_a_rolled_back_reuse_returns_its_slot`
+- `insertion_order_ranks_a_reused_slot_last_and_drives_component_ids`: WCC and SCC; restore and rolled-back append
+  ordering.
+- `an_id_written_into_a_reused_slot_moves_the_mint_past_it`
+- `a_rolled_back_delete_restores_a_self_loop_in_both_lists`
+
+**Mutants: 22, all killed**, each against the store and algorithm Rust tests and the churn fuzzer on three fixed seeds:
+
+- slots: never reusing; freeing inside a transaction; `commit` never releasing; a restore leaving its slot pending;
+- a rolled-back reuse not handed back, or keeping its labels or its properties;
+- a reuse keeping the stale id entry, going unnoted by the mint, keeping the old sequence, or pushing a label unsorted;
+- sequence: a restore keeping its sequence; a rolled-back append keeping its (caught by the fuzzer alone);
+  insertion order = slot order;
+- the self-loop mirror removed first;
+- algorithms: WCC keeping the lower slot; SCC's representative by slot; Dijkstra's ties by slot (fuzzer alone, two of
+  three seeds); `shortestPath`'s rows in slot order; PageRank's dangling sum and betweenness's sources in slot order
+  (both fuzzer alone);
+- weighted closeness summing in slot order SURVIVED the first run: the fuzzer's sums came out equal in either order. It
+  is killed by `weighted_closeness_sums_in_insertion_order_after_reuse`, which builds a case where the order changes
+  the f64 sum.
+
 ## Item 3724: FIXED (DELETED EDGES' PROPERTY CELLS; Q11 step 2, second half) — native never reclaimed a deleted edge's property cells, so edge churn grew the property maps without bound, and `DELETE e RETURN e.w` answered the stale value where TS answers null. Now reclaimed in bulk sweeps after commit, and a statement that reads its own deletes drops them at once. Cost: GQL `DETACH DELETE` +1% with no edge properties, +3% with them, against 3-4x for dropping each cell at its delete (item 3723)
 
 **Two defects, one cause.** `edge_props` is one `HashMap<eid, Value>` per key, and no delete ever removed from it.
@@ -134363,7 +134482,7 @@ the mint landing ON the id; the node scan skipped; the edge scan skipped; the ro
 only after the test reached the case: the first version of the test rolled back a single mint, which never leaves the
 mark ahead of the array).
 
-## Item 3721: AUDIT (owner ruling Q11, the precondition) — every internal node/edge slot coupling, before a native free list reuses deleted slots. Nothing outside `store.rs` holds a slot across calls; inside it, six things must change, and one is NEW: slot order stands in for INSERTION order in values that reach the host
+## Item 3721: AUDIT (owner ruling Q11, the precondition; points 1 and 3-6 BUILT for nodes at item 3725) — every internal node/edge slot coupling, before a native free list reuses deleted slots. Nothing outside `store.rs` holds a slot across calls; inside it, six things must change, and one is NEW: slot order stands in for INSERTION order in values that reach the host
 
 The owner chose a free list (item 2865's option a) CONTINGENT ON this audit: list every internal id coupling and
 confirm each is pruned on delete. Read-only. `store.rs` read directly; the rest of the crate and the TS host wrapper
@@ -176532,7 +176651,7 @@ churned the same way retains nothing). It is not a retained structure.
 Nothing to fix in TS. The NATIVE indexes do retain deleted ids in their buckets (item 2865's blocker). That is part of
 the native slot-reuse decision now with the owner.
 
-## Item 2865: PRICED, OPEN (storage design) — the NATIVE store never reuses a deleted node's slot: under churn its memory grows with every element EVER created, not with live ones (~375 B RSS per churned node+edge). Slot reuse is BLOCKED by index buckets that keep deleted ids, so it is a design change, not a leak fix like TS item 2864
+## Item 2865: ~~PRICED, OPEN~~ NODE SLOTS DONE item 3725 (owner chose the free list; edges: step 4) (storage design) — the NATIVE store never reuses a deleted node's slot: under churn its memory grows with every element EVER created, not with live ones (~375 B RSS per churned node+edge). Slot reuse is BLOCKED by index buckets that keep deleted ids, so it is a design change, not a leak fix like TS item 2864
 
 ### THE MEASUREMENT (native FFI; 1,000 live hubs; each round inserts 20,000 `:T` nodes, each with one edge to a hub, through a parameterised `INSERT`, then `MATCH (t:T) DETACH DELETE t`)
 
