@@ -3919,7 +3919,7 @@ pub(super) fn try_varlen_count(
         if node_unique {
             used.push(v); // mark the start node
         }
-        varlen_count_dfs(
+        if !varlen_count_dfs(
             store,
             v,
             0,
@@ -3932,7 +3932,12 @@ pub(super) fn try_varlen_count(
             &mut used,
             &mut sink,
             *double_loops,
-        );
+        ) {
+            // Over `limits.trail_hops` from this source: decline, and the materializing walk
+            // below raises from the error channel this chain lacks (item 3719, `CountEmit`'s
+            // precedent).
+            return None;
+        }
         if node_unique {
             used.pop();
         }
@@ -3950,6 +3955,13 @@ pub(super) fn try_varlen_count(
 /// `min..=max`, plus each `Close` endpoint). An explicit heap frame stack, so it uses
 /// O(1) CALL stack however deep the closure — the recursive twins it replaced went one
 /// frame per hop, so a deep count/agg could overflow (or commit the 1 GiB big stack).
+///
+/// Returns `false` when the walk from this source took more than `limits.trail_hops` hops, and
+/// stops soon after (item 3719, owner ruling Q9: every route that WALKS counts hops). A hop is
+/// counted exactly where `run_varlen` counts one — every `Go` and every `Close`, never a `Skip` —
+/// so this walk and the materializing one agree on which sources are over the budget. The callers DECLINE on `false` and the
+/// materializing walk raises, the precedent `CountEmit` set.
+#[must_use]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn varlen_scan_walk(
     store: &Store,
@@ -3963,14 +3975,16 @@ pub(super) fn varlen_scan_walk(
     used: &mut Vec<u32>,
     double_loops: bool,
     visit: &mut dyn FnMut(u32),
-) {
+) -> bool {
     // Root pre-work: the length-0 source is a row iff `min == 0`; no descent past `max`.
     if min == 0 {
         visit(v0);
     }
     if max == 0 {
-        return;
+        return true;
     }
+    let limit = store.limits().trail_hops;
+    let mut steps: u64 = 0;
     let drop_loop = matches!(dir, Dir::Both) && !double_loops;
     struct SF {
         v: u32,
@@ -3993,6 +4007,13 @@ pub(super) fn varlen_scan_walk(
         let (v, len) = (top.v, top.len);
         loop {
             let Some((is_inc, a)) = adj_nth(store, v, dir, top.cursor) else {
+                // The budget is COMPARED only here, when a frame is done: every frame pops, the
+                // root's last, so the verdict is exact, and the walk overshoots by at most one
+                // frame's hops past the budget before it stops. Comparing on every hop cost +8-14%
+                // on the lean count (item 3719); this costs nothing measurable.
+                if steps > limit {
+                    return false;
+                }
                 stack.pop();
                 continue 'frames;
             };
@@ -4008,15 +4029,22 @@ pub(super) fn varlen_scan_walk(
             if is_inc && drop_loop && a.nbr == v {
                 continue;
             }
+            // A hop is charged in the `Close` and `Go` arms only: a `Skip` is free, as in
+            // `run_varlen`. Over the budget, `used` is left holding this walk's marks, which every
+            // caller abandons.
             let mark = match varlen_step(mode, start, &a, used) {
                 VarStep::Skip => continue,
                 VarStep::Close => {
+                    steps += 1;
                     if len + 1 >= min {
                         visit(a.nbr);
                     }
                     continue;
                 }
-                VarStep::Go(mark) => mark,
+                VarStep::Go(mark) => {
+                    steps += 1;
+                    mark
+                }
             };
             // Child pre-work at len+1: it is a row iff in range, then descend unless at
             // `max` (the recursion's `len == max` early return — its mark push/pop around
@@ -4041,10 +4069,12 @@ pub(super) fn varlen_scan_walk(
             continue 'frames;
         }
     }
+    true
 }
 
 /// The counting twin of `varlen_dfs`: tallies every row the materializing path would
 /// emit. Iterative (see [`varlen_scan_walk`]) so a deep count can't overflow the stack.
+#[must_use]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn varlen_count_dfs(
     store: &Store,
@@ -4059,9 +4089,10 @@ pub(super) fn varlen_count_dfs(
     used: &mut Vec<u32>,
     sink: &mut crate::exec::varlen::CountSink,
     double_loops: bool,
-) {
+) -> bool {
     // `visit` is called once per row the materializing path would emit, with that row's
-    // ENDPOINT — which is exactly what an endpoint predicate is about.
+    // ENDPOINT — which is exactly what an endpoint predicate is about. `false`: over the hop
+    // budget (see `varlen_scan_walk`).
     varlen_scan_walk(
         store,
         v,
@@ -4074,7 +4105,7 @@ pub(super) fn varlen_count_dfs(
         used,
         double_loops,
         &mut |end| sink.hit(end),
-    );
+    )
 }
 
 /// The outcome of the per-hop reuse gate ([`varlen_step`]).
@@ -4489,6 +4520,7 @@ pub(super) fn varlen_distinct_endpoint_count(
 /// `min..=max` instead of counting. Traversal / edge-type / trail logic — and thus
 /// the EMISSION ORDER — are identical to `var_length`, so a `sum` folded here lands
 /// the same value as materializing then summing.
+#[must_use]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn varlen_agg_dfs(
     store: &Store,
@@ -4502,12 +4534,13 @@ pub(super) fn varlen_agg_dfs(
     start: u32,
     used: &mut Vec<u32>,
     emit: &mut dyn FnMut(u32),
-) {
+) -> bool {
     // The fold twin visits the same endpoints in the same order as the materializing
     // path (this fast-path is only taken without a `both()` double-loop, so `false`).
+    // `false`: over the hop budget (see `varlen_scan_walk`).
     varlen_scan_walk(
         store, v, min, max, dir, want, mode, start, used, false, emit,
-    );
+    )
 }
 
 /// A scalar `sum`/`avg`/`min`/`max`/`count(arg)` over a bare var-length's ENDPOINT
@@ -4615,15 +4648,21 @@ pub(super) fn try_varlen_agg(
         }
         Some((pred, slot)) => EndGuard::Pred(pred, slot),
     };
+    // Set when a source walks past `limits.trail_hops` (item 3719): the fold is abandoned and
+    // this path declines, so the materializing walk raises — `try_varlen_count`'s precedent.
+    let blown = std::cell::Cell::new(false);
     let walk = |sink: &mut dyn FnMut(u32)| {
         let mut used: Vec<u32> = Vec::new();
         for &v in src {
             if node_unique {
                 used.push(v); // mark the start node
             }
-            varlen_agg_dfs(
+            if !varlen_agg_dfs(
                 store, v, 0, *min, *max, *dir, &want, *mode, v, &mut used, sink,
-            );
+            ) {
+                blown.set(true);
+                return;
+            }
             if node_unique {
                 used.pop();
             }
@@ -4782,6 +4821,9 @@ pub(super) fn try_varlen_agg(
         }
         _ => return None,
     };
+    if blown.get() {
+        return None; // over the hop budget: the materializing walk raises
+    }
     Some(Batch::single(Col::Gen(vec![val])))
 }
 

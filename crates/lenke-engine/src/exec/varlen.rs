@@ -687,12 +687,16 @@ impl VarlenEmit for CollectEmit<'_> {
 /// For `DISTINCT`/`min`/`max` over a var-length endpoint the answer depends only on the SET
 /// of reachable endpoints (not per-path multiplicity), so emitting each endpoint once —
 /// same DFS exploration — is byte-identical to materializing every path and then deduping,
-/// while never building the (potentially millions of) path rows. It also has no emit
-/// budget, so it COMPLETES the shapes the materializing walk refuses with E_RESOURCE
-/// (matching the TS engine, which completes them).
+/// while never building the (potentially millions of) path rows. It has no ROW cap, since it
+/// holds one entry per distinct endpoint, so it completes the shapes the materializing walk
+/// refuses on `limits.trailRows`. It is still a WALK — every path is enumerated, only the
+/// output collapses — so it counts hops per source like every other walking sink (item 3719,
+/// owner ruling Q9); the caller declines when the budget is blown and the materializing walk
+/// raises.
 pub(super) struct DistinctEndpointEmit {
     pub(super) seen: Vec<bool>,
     pub(super) out: Vec<u32>,
+    pub(super) budget: StepBudget,
 }
 
 impl VarlenEmit for DistinctEndpointEmit {
@@ -703,7 +707,15 @@ impl VarlenEmit for DistinctEndpointEmit {
         }
     }
     fn should_stop(&self) -> bool {
-        false // explore fully; only distinct endpoints are kept, so memory stays bounded
+        self.budget.exhausted // only distinct endpoints are kept, so only the hops bound it
+    }
+
+    fn start_seed(&mut self) {
+        self.budget.start_seed();
+    }
+
+    fn note_step(&mut self) {
+        self.budget.note_step();
     }
 }
 

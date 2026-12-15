@@ -134162,6 +134162,117 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3719: FIXED (owner ruling Q9, part 3) — every remaining route that WALKS paths to answer a count, a fold or a DISTINCT now counts `trailHops`: native's lean count/fold walker (`varlen_scan_walk`) and distinct-endpoint walk (`DistinctEndpointEmit`), TS's ACYCLIC and `min >= 2` TRAIL reached-set DFS. Where both engines walk they now refuse at the same hop. Priced to the noise floor after two rejected forms
+
+**The census.** For each count / fold / DISTINCT shape, the smallest `trailHops` at which each engine answers, and its
+time at depth 6 against depth 9 (a walk grows with the paths, a computation does not). A threshold of 1 means no hop
+was counted. Before this item, at depth 9 on 30 vertices with edges to the next three (29,523 paths per source):
+
+```text
+                                              TS before  TS after   native before  native after
+  (x)-[:R]->{1,9}(y) count(*)                 29523      29523      1              29523
+  ACYCLIC / SIMPLE {1,9} count(*)             29523      29523      1              29523
+  WHERE y.k > 3 {1,9} count(*)                29523      29523      1              29523
+  {1,9} sum(y.k), ACYCLIC sum(y.k)            29523      29523      1              29523
+  {1,9}(y)-[:R]->(z) RETURN DISTINCT z        29523      29523      1              29523
+  ACYCLIC {1,9} DISTINCT y, min(y.k)          1          29523      1              29523
+  TRAIL {2,6} DISTINCT y (5-vertex ring)      -          46         -              46
+  {1,9} DISTINCT y, count(DISTINCT y)         1          1          1 / 29523      29523
+  TRAIL / SIMPLE {1,9} DISTINCT y             1          1          29523 / 1      29523
+  Gremlin repeat(out).times(9).values(k).sum  -          -          1              29523
+  Gremlin repeat(out).times(9).count()        -          -          1              1
+```
+
+- Native's lean walker had NO guard of any kind: it takes a `visit` closure and no sink. The count fallback in
+  `try_varlen_count` (SIMPLE / ACYCLIC, a TRAIL past the degree algebra, an endpoint predicate) and the fold in
+  `try_varlen_agg` (sum / avg / min / max / count(arg), and Gremlin `values(k).sum()`) both run on it.
+- `DistinctEndpointEmit`'s `should_stop` was literally `false`, a deliberate exemption (`docs/design/trail-budget.md`
+  §3) on the ground that its memory is bounded by |V|. Memory is; time is not. It enumerates every path and keeps
+  only the endpoints.
+- TS's `acyclicReached` and `trailReached` (`reachability.ts`) ENUMERATE paths through a recursive DFS, then collapse to
+  the reached set. Neither counted. The BFS producers beside them visit each vertex once and take no hops.
+
+**The fix, by the owner rule ("guard the work actually done").**
+
+- `varlen_scan_walk` counts a hop at every `Go` and every `Close`, never a `Skip`, which is where `run_varlen` and the
+  TS `trailEnds` count one. Over the budget it returns `false`; `try_varlen_count` and `try_varlen_agg` DECLINE, and the
+  materializing walk, which counts the same hops, raises from the error channel the fast-path chain lacks. That is
+  `CountEmit`'s precedent (its comment prices the double walk: bounded by the budget, paid only by a query that fails).
+- `DistinctEndpointEmit` carries a `StepBudget` like `CollectEmit` and `CountEmit`; `distinct_chain_endpoints` declines
+  when it is exhausted.
+- TS's two DFS producers thread the seed's remaining budget through the recursion and throw the matcher's
+  `ResourceExhausted` when it goes negative.
+
+**NOT guarded, by the same rule.** TS answers `DISTINCT y`, `count(DISTINCT y)` and TRAIL / SIMPLE `{1,n}` DISTINCT by a
+BFS over the reachable SET: it takes no hops, so it has no guard and answers at any limit. Native walks every path
+for those shapes, so near the limit native refuses where TS answers. That is the accepted consequence the owner named.
+It is also an OPEN LEVER: native could compute the same set (for TRAIL `{2,n}` it currently MATERIALIZES and refuses at
+`trailRows` on 3,000 vertices of fanout 4, where TS's DFS answers in 82 ms). Gremlin `repeat(out()).times(n).count()`
+and `.dedup().count()` are arithmetic on native and stay unguarded.
+
+**Priced.** 3,000 vertices, fanout 4 (xorshift; 2,000+ distinct endpoints asserted, after the first draft of the probe
+used an f64 LCG and the fixture check caught 429), `{1,6}`. One arm per process, median of 11 after 3 warm-up, three
+alternated rounds; the arms asserted distinct by counting the new guard in each artifact.
+
+```text
+                                          pre               first form          final form
+  native ACYCLIC count(*)                 100.0-104.5       108.2-110.3         102.4-104.3
+  native WALK {1,6} count(*)              93.4-96.7         105.7-108.9         96.4-99.5
+  native ACYCLIC sum(y.k)                 113.0-114.6       107.6-110.1         106.2-108.5
+  native ACYCLIC DISTINCT y               131.1-133.0       137.6-140.8         136.5-138.1
+  TS ACYCLIC DISTINCT y                   81.2-85.6         92.6-92.9           88.3-90.4
+  TS TRAIL {2,6} DISTINCT y               79.7-80.8         94.2-94.8           82.2-82.6
+  TS count(*) [control, untouched]        4203.6-4240.4     4166.3-4496.3       -
+```
+
+Two forms were REJECTED on these numbers, and they are recorded because the obvious one is the expensive one:
+
+- Native: comparing the counter on EVERY hop cost +8-14% on the lean count. Charging inside the `Go` / `Close` arms
+  instead of after the match changed nothing (+7-14%). The final form INCREMENTS per hop but COMPARES only when a frame
+  pops. The verdict is still exact (every frame pops, the root's last, and sees the full count) and the walk overshoots
+  by at most one frame's hops. An intermediate form also compared on every descent; its mutant SURVIVED, which proved
+  that check redundant, and it was removed. (The native sum and DISTINCT rows ran on the intermediate form; the sum row
+  is level or faster on every round, so nothing there needed re-measuring.)
+- TS: a counter captured by the recursive closure cost +17% on the TRAIL DFS. Threading the remaining budget through
+  as an argument and return value, checked in the loop, cost +12%; checked ONCE on entry to the call (a call is a
+  hop), +2%. The ACYCLIC DFS measured +4% either way.
+
+What remains, +4% on two DISTINCT walks, is at the noise floor for a single fixture.
+
+**Tests.**
+
+- `trail-limits-split-q9.test.ts`:
+  - 11 shapes on the 30-vertex ring at depth 6 (1,092 hops per source) where both engines answer at 1,092 and refuse at
+    1,091, and 4 native-only shapes;
+  - TS's BFS answering a plain DISTINCT at a limit of 1, pinned as the accepted asymmetry;
+  - a 5-vertex ring with edges to the next two, where collisions and SIMPLE closes are common: five shapes, each with
+    both engines answering at its exact threshold (23, 14, 14, 46, 46) and refusing one under.
+- Rust:
+  - `the_lean_count_walk_counts_hops_like_the_materializing_walk`: 5,460 completes and 5,459 gives up, directly; a
+    collision is free (the 5-ring, 14 / 13), directly, because a walk that gave up early would still answer through
+    the fallback; and three queries through the full engine;
+  - `the_distinct_endpoint_walk_budget_resets_per_source`: two sources of three hops each complete under a budget of 3;
+  - `the_walking_count_fold_and_distinct_routes_stop_at_the_budget`: three routes over ~6.6e11 paths must return
+    promptly.
+
+**Mutants: 18; 17 killed, 1 equivalent.** All under `timeout` and the 16G cgroup cap.
+
+- Lean walker (5): a `Skip` charged (killed only by the DIRECT 5-ring check, since a walk that gives up early still
+  answers through the fallback), a `Close` free, a `Go` free (timeout 124), the pop compare off by one, the pop compare
+  never firing (timeout 124).
+- Routes (4): the count ignoring a blown walk, the fold answering a blown walk, the distinct route answering a blown
+  walk, all killed by wrong answers; the distinct sink's `should_stop` ignoring the budget, killed only by the stall
+  test (timeout 124).
+- Distinct sink (2): `note_step` a no-op; no per-source reset (killed only by the direct two-source test, since the
+  route declines and the fallback answers the same).
+- TS (6): each DFS with its guard off, with a hop free, and the ACYCLIC budget not returned / the TRAIL compare off by
+  one. All killed by the cross-engine thresholds.
+- EQUIVALENT: the fold walking the remaining sources after one is blown. It declines either way; the extra work is
+  bounded by the budget per source and paid only by a query that is refusing.
+
+**Not done here.** Native refuses `g.V().repeat(out('R').simplePath()).times(n).count()` at every limit up to 10,000,000,
+so its error is not the hop budget; noted for its own look. The TS row cap where TS holds rows is Q9's last part.
+
 ## Item 3718: FIXED (owner ruling Q9, part 2) — native's streaming var-length route (`RETURN y.k`, Gremlin `repeat(...).values(k)`) walked with NO hop budget, so it answered where TS refused, and a walk emitting nothing ran unbounded; it now counts `trailHops` like every walking route. Cost: none measurable
 
 **THE OWNER'S CLARIFICATION (2026-12-14), which governs the rest of Q9:** "if we can do less work without
@@ -134275,11 +134386,11 @@ out-degree 3 (`packages/native/zz-q9-thresh.ts` in the item scratchpad). A thres
   (x)-[:R]->{1,3}(y) RETURN DISTINCT y              1 / 1                 1 / 1
 ```
 
-- The single-hop count runs NO hop guard in EITHER engine. On TS that is the level-count shortcut; on native it is the
+- (SUPERSEDED by the owner rule recorded at item 3718, and FIXED by item 3719 where it walks: an arithmetic count takes no hops and has no guard; `varlen_scan_walk` now counts.) The single-hop count runs NO hop guard in EITHER engine. On TS that is the level-count shortcut; on native it is the
   level recurrence or `varlen_scan_walk`. The ruling puts the guard there.
 - (FIXED by item 3718: native's streaming route now counts hops.) `RETURN y.k` was a LIVE cross-engine divergence: TS raises at `trailHops` 119 and native answers at any limit.
   Native's property-projection fast path walks without a guard.
-- `DISTINCT y` is unguarded in both, as `docs/design/trail-budget.md` §3 records for `DistinctEndpointEmit`.
+- (FIXED by item 3719 on native, which walks; TS computes the set by BFS and takes no hops.) `DISTINCT y` is unguarded in both, as `docs/design/trail-budget.md` §3 records for `DistinctEndpointEmit`.
 
 **Tests.**
 

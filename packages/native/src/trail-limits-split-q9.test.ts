@@ -174,3 +174,138 @@ suite('Q9: a walk that emits nothing still stops at trailHops (item 3718)', () =
     expect(at(5459)).toEqual({ ts: OVER, native: OVER });
   });
 });
+
+// Item 3719: the fast routes that answer a count, a fold or a DISTINCT by WALKING every path
+// without building rows. Native's lean count/fold walker and its distinct-endpoint walk counted no
+// hops, so they answered at any limit. Under the owner rule (guard the work actually done) each now
+// counts hops exactly where the materializing walk does. Depth 6 on the ring has no cycle (it
+// advances at most 18 of 30), so every path mode walks 3 + 9 + ... + 729 = 1092 hops per source.
+suite('Q9: every route that walks a count, fold or DISTINCT counts hops (item 3719)', () => {
+  const DOC = NDJSON.replaceAll(
+    '"labels":["V"],"properties":{}',
+    '"labels":["V"],"properties":{"k":1}',
+  );
+  const HOPS = 1092;
+  const settle = (f: () => unknown): unknown => {
+    try {
+      return (f() as unknown[]).length;
+    } catch (err) {
+      return (err as { code?: unknown }).code;
+    }
+  };
+  const ts = (trailHops: number, q: string): unknown =>
+    settle(() => tsQuery(tsDeserialize(DOC, 'ndjson', new Graph({ limits: { trailHops } })), q));
+  const native = (trailHops: number, q: string, gremlin = false): unknown => {
+    using g = graphFromNdjson(createFfiEngineBackend(LIB), DOC, { limits: { trailHops } });
+
+    return settle(() => (gremlin ? g.gremlin(q) : g.query(q)));
+  };
+
+  test('the fixture carries the property the folds read', () => {
+    expect(DOC.includes('"k":1')).toBe(true);
+  });
+
+  // Both engines walk these, and refuse at the same hop.
+  for (const q of [
+    'MATCH (x)-[:R]->{1,6}(y) RETURN count(*) AS c',
+    'MATCH ACYCLIC (x)-[:R]->{1,6}(y) RETURN count(*) AS c',
+    'MATCH SIMPLE (x)-[:R]->{1,6}(y) RETURN count(*) AS c',
+    'MATCH TRAIL (x)-[:R]->{1,6}(y) RETURN count(*) AS c',
+    'MATCH (x)-[:R]->{1,6}(y) WHERE y.k > 0 RETURN count(*) AS c',
+    'MATCH (x)-[:R]->{1,6}(y) RETURN sum(y.k) AS s',
+    'MATCH ACYCLIC (x)-[:R]->{1,6}(y) RETURN sum(y.k) AS s',
+    'MATCH (x)-[:R]->{1,6}(y)-[:R]->(z) RETURN DISTINCT z',
+    // TS's two DFS producers of a reached set, which enumerate paths too.
+    'MATCH ACYCLIC (x)-[:R]->{1,6}(y) RETURN DISTINCT y',
+    'MATCH ACYCLIC (x)-[:R]->{1,6}(y) RETURN min(y.k) AS m',
+    'MATCH TRAIL (x)-[:R]->{2,6}(y) RETURN DISTINCT y',
+  ]) {
+    test(`both: ${q}`, () => {
+      expect([ts(HOPS, q), native(HOPS, q)]).toEqual([expect.any(Number), expect.any(Number)]);
+      expect([ts(HOPS - 1, q), native(HOPS - 1, q)]).toEqual([OVER, OVER]);
+    });
+  }
+
+  // Native walks these; TS answers them by a BFS and takes no hops (see the next test).
+  for (const [q, gremlin] of [
+    ['MATCH (x)-[:R]->{1,6}(y) RETURN DISTINCT y', false],
+    ['MATCH TRAIL (x)-[:R]->{1,6}(y) RETURN DISTINCT y', false],
+    ['MATCH SIMPLE (x)-[:R]->{1,6}(y) RETURN DISTINCT y', false],
+    ["g.V().repeat(out('R')).times(6).values('k').sum()", true],
+  ] as const) {
+    test(`native: ${q}`, () => {
+      expect(native(HOPS, q, gremlin)).toEqual(expect.any(Number));
+      expect(native(HOPS - 1, q, gremlin)).toBe(OVER);
+    });
+  }
+
+  // TS answers a plain DISTINCT endpoint by a BFS over the reachable SET: arithmetic over
+  // vertices, no paths walked, so no hop is taken and no guard applies. The engines may disagree
+  // here by the owner rule; native would agree by computing the same set (an open lever).
+  test('TS computes a plain DISTINCT endpoint without walking, so takes no hops', () => {
+    expect(ts(1, 'MATCH (x)-[:R]->{1,6}(y) RETURN DISTINCT y')).toBe(N);
+  });
+});
+
+// The ring above never revisits a vertex at depth 6, so no hop is ever a COLLISION (free in both
+// engines) or a SIMPLE CLOSE back onto the start (charged in both). Five vertices with edges to the
+// next two make both common; where both engines walk, they must still give up at the same hop.
+suite(
+  'Q9: collisions are free and closes are charged, the same in both engines (item 3719)',
+  () => {
+    const small: string[] = [];
+
+    for (let i = 0; i < 5; i++) {
+      small.push(
+        JSON.stringify({ type: 'node', id: `v${i}`, labels: ['V'], properties: { k: i } }),
+      );
+    }
+
+    for (let i = 0; i < 5; i++) {
+      for (const d of [1, 2]) {
+        small.push(
+          JSON.stringify({
+            type: 'edge',
+            id: `e${i}_${d}`,
+            from: `v${i}`,
+            to: `v${(i + d) % 5}`,
+            labels: ['R'],
+            properties: {},
+          }),
+        );
+      }
+    }
+
+    const DOC = small.join('\n');
+    const settle = (f: () => unknown): unknown => {
+      try {
+        return (f() as unknown[]).length;
+      } catch (err) {
+        return (err as { code?: unknown }).code;
+      }
+    };
+    const both = (trailHops: number, q: string): unknown[] => {
+      using native = graphFromNdjson(createFfiEngineBackend(LIB), DOC, { limits: { trailHops } });
+
+      return [
+        settle(() =>
+          tsQuery(tsDeserialize(DOC, 'ndjson', new Graph({ limits: { trailHops } })), q),
+        ),
+        settle(() => native.query(q)),
+      ];
+    };
+
+    for (const [q, hops] of [
+      ['MATCH SIMPLE (x)-[:R]->{1,5}(y) RETURN count(*) AS c', 23],
+      ['MATCH ACYCLIC (x)-[:R]->{1,5}(y) RETURN sum(y.k) AS s', 14],
+      ['MATCH ACYCLIC (x)-[:R]->{1,5}(y) RETURN DISTINCT y', 14],
+      ['MATCH TRAIL (x)-[:R]->{1,5}(y) RETURN count(*) AS c', 46],
+      ['MATCH TRAIL (x)-[:R]->{2,5}(y) RETURN DISTINCT y', 46],
+    ] as const) {
+      test(`${hops} hops: ${q}`, () => {
+        expect(both(hops, q)).toEqual([expect.any(Number), expect.any(Number)]);
+        expect(both(hops - 1, q)).toEqual([OVER, OVER]);
+      });
+    }
+  },
+);

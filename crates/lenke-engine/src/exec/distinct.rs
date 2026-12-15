@@ -9,7 +9,7 @@
 //! two columns — the duplicate projection items are not a degenerate case to reject but a shape
 //! with its own route.
 
-use super::varlen::{run_varlen, DistinctEndpointEmit};
+use super::varlen::{run_varlen, DistinctEndpointEmit, StepBudget};
 use super::*;
 use crate::batch::{Batch, Col};
 use crate::gstr::GStr;
@@ -620,6 +620,7 @@ fn distinct_chain_endpoints(chain: &Plan, store: &Store) -> Option<Vec<u32>> {
             let mut sink = DistinctEndpointEmit {
                 seen: vec![false; n],
                 out: Vec::new(),
+                budget: StepBudget::new(store),
             };
             run_varlen(
                 &src,
@@ -636,6 +637,11 @@ fn distinct_chain_endpoints(chain: &Plan, store: &Store) -> Option<Vec<u32>> {
                 *double_loops,
                 &mut sink,
             );
+            if sink.budget.exhausted() {
+                // Over `limits.trail_hops` from one source: decline, and the materializing walk
+                // the caller falls back to raises (item 3719).
+                return None;
+            }
             Some(sink.out)
         }
         Plan::Filter { input, pred } => {

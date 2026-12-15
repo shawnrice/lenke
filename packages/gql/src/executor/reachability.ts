@@ -13,6 +13,7 @@
  */
 
 import type { Graph, Vertex } from '@lenke/core';
+import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import type {
   Clause,
@@ -223,6 +224,18 @@ export type ReachSpec = {
 const SEED_SHARE = 32;
 
 /**
+ * The two DFS producers below ENUMERATE paths — only their output collapses to a set — so each
+ * counts hops per seed against `limits.trailHops`, exactly where the general matcher's `trailEnds`
+ * counts one: every hop past the collision test (item 3719, owner ruling Q9: a route that walks
+ * counts hops). The BFS producers visit each vertex once and take no hops, so they have no guard.
+ */
+const overHops = (): never => {
+  throw new LenkeError('Variable-length pattern exceeded the trail budget; add a tighter bound', {
+    code: ErrorCode.ResourceExhausted,
+  });
+};
+
+/**
  * The reached set, as `Vertex[]`, for the ACYCLIC mode (item 2004).
  *
  * TWO MARKERS, AND CONFLATING THEM IS A WRONG ANSWER. `answer` accumulates the result across all
@@ -241,14 +254,22 @@ const acyclicReached = (
   seeds: readonly Vertex[],
   maxLen: number,
   minZero: boolean,
+  hops: number,
 ): Vertex[] => {
   const { order, idx, off, nbr } = csr;
   const answer = new Uint8Array(order.length);
   const onPath = new Uint8Array(order.length);
   const reached: Vertex[] = [];
-  const walk = (v: number, len: number): void => {
+  // The seed's remaining hop budget, threaded through as in `trailReached`.
+  const walk = (v: number, len: number, budget: number): number => {
+    if (budget < 0) {
+      overHops();
+    }
+
+    let left = budget;
+
     if (len === maxLen) {
-      return;
+      return left;
     }
 
     const end = off[v + 1];
@@ -266,16 +287,18 @@ const acyclicReached = (
       }
 
       onPath[w] = 1;
-      walk(w, len + 1);
+      left = walk(w, len + 1, left - 1);
       onPath[w] = 0;
     }
+
+    return left;
   };
 
   for (const sv of seeds) {
     const slot = idx.get(sv)!;
 
     onPath[slot] = 1;
-    walk(slot, 0);
+    walk(slot, 0, hops);
     onPath[slot] = 0;
   }
 
@@ -476,12 +499,22 @@ const trailReached = (
   minLen: number,
   maxLen: number,
   minZero: boolean,
+  hops: number,
 ): Vertex[] => {
   const { order, idx, off, nbr } = csr;
   const usedPos = new Uint8Array(nbr.length);
   const answer = new Uint8Array(order.length);
   const reached: Vertex[] = [];
-  const walk = (v: number, len: number): void => {
+  // `left` is the seed's remaining hop budget, threaded through the recursion and checked once on
+  // entry, so a call is a hop and the check is one compare per call. A captured counter checked in
+  // the loop measured +17% on this walk; the budget threaded but checked in the loop, +12%; this, +2%.
+  const walk = (v: number, len: number, budget: number): number => {
+    if (budget < 0) {
+      overHops();
+    }
+
+    let left = budget;
+
     // `len >= minLen` IS THE WHOLE POINT OF THIS ARM — the BFS arms cannot express it, which is
     // why `reachQuantifierIsExact` refuses `min > 1` for them.
     if (len >= minLen && answer[v] === 0) {
@@ -490,7 +523,7 @@ const trailReached = (
     }
 
     if (len === maxLen) {
-      return;
+      return left;
     }
 
     const end = off[v + 1];
@@ -501,13 +534,15 @@ const trailReached = (
       }
 
       usedPos[k] = 1;
-      walk(nbr[k], len + 1);
+      left = walk(nbr[k], len + 1, left - 1);
       usedPos[k] = 0;
     }
+
+    return left;
   };
 
   for (const sv of seeds) {
-    walk(idx.get(sv)!, 0);
+    walk(idx.get(sv)!, 0, hops);
   }
 
   return minZero ? withZeroLength(reached, seeds, answer, idx) : reached;
@@ -657,7 +692,14 @@ export const runReach = (spec: ReachSpec, graph: Graph, params: Params): Row[] =
      * this DFS. A build is repaid many times over, so the seed-share gate does not apply.
      */
     if (spec.minLen >= 2) {
-      return trailReached(csr!, seeds, spec.minLen, spec.maxDepth ?? 0, minZero);
+      return trailReached(
+        csr!,
+        seeds,
+        spec.minLen,
+        spec.maxDepth ?? 0,
+        minZero,
+        graph.limits.trailHops,
+      );
     }
 
     if (csr === undefined) {
@@ -667,7 +709,7 @@ export const runReach = (spec: ReachSpec, graph: Graph, params: Params): Row[] =
     // `maxDepth ?? 0` is unreachable for the acyclic arm: `admissibleMode` admits it only with a
     // BOUNDED quantifier, so `maxDepth` is always a number there.
     return spec.acyclic
-      ? acyclicReached(csr, seeds, spec.maxDepth ?? 0, minZero)
+      ? acyclicReached(csr, seeds, spec.maxDepth ?? 0, minZero, graph.limits.trailHops)
       : csrReached(csr, seeds, spec.maxDepth, minZero);
   };
   const reached = produce();

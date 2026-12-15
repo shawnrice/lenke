@@ -170,7 +170,7 @@ fn iterative_varlen_matches_recursive() {
                                 if node_unique {
                                     used.push(src);
                                 }
-                                varlen_count_dfs(
+                                assert!(varlen_count_dfs(
                                     &store,
                                     src,
                                     0,
@@ -183,7 +183,7 @@ fn iterative_varlen_matches_recursive() {
                                     &mut used,
                                     &mut sink,
                                     double_loops,
-                                );
+                                ));
                                 if node_unique {
                                     used.pop();
                                 }
@@ -203,7 +203,7 @@ fn iterative_varlen_matches_recursive() {
                                     if node_unique {
                                         used2.push(src);
                                     }
-                                    varlen_agg_dfs(
+                                    assert!(varlen_agg_dfs(
                                         &store,
                                         src,
                                         0,
@@ -215,7 +215,7 @@ fn iterative_varlen_matches_recursive() {
                                         src,
                                         &mut used2,
                                         &mut |v| sum += u64::from(v),
-                                    );
+                                    ));
                                     if node_unique {
                                         used2.pop();
                                     }
@@ -401,7 +401,7 @@ fn deep_varlen_walk_runs_on_a_tiny_stack() {
             // The count fast-path twin must ALSO be O(1) stack (it shares varlen_scan_walk).
             let mut csink = crate::exec::varlen::CountSink::new(&store, false);
             let mut used: Vec<u32> = Vec::new();
-            varlen_count_dfs(
+            assert!(varlen_count_dfs(
                 &store,
                 0,
                 0,
@@ -414,7 +414,7 @@ fn deep_varlen_walk_runs_on_a_tiny_stack() {
                 &mut used,
                 &mut csink,
                 false,
-            );
+            ));
             (sink.0, csink.finish(None, 0, &store).unwrap())
         })
         .unwrap();
@@ -6507,6 +6507,184 @@ fn the_streaming_varlen_route_stops_walking_at_the_budget() {
         t.elapsed().as_secs() < 30,
         "the walk must stop at the budget, not run out"
     );
+}
+
+/// Item 3719 (owner ruling Q9): the LEAN walker behind native's count and fold fast paths
+/// (`varlen_scan_walk`) walks every path, so it counts hops per source exactly where `run_varlen`
+/// does. Width 4, six layers from one source: 4 + 16 + ... + 4^6 = 5460 hops, so the walk
+/// completes at a budget of 5460 and gives up at 5459. ACYCLIC, because a WALK count of this shape
+/// is answered by degree arithmetic and takes no hops at all.
+#[test]
+fn the_lean_count_walk_counts_hops_like_the_materializing_walk() {
+    use crate::store::ConfigId;
+    let mut b = Builder::default();
+    let s = b.node(&["S"], &[]);
+    let mut prev = vec![s];
+    for _ in 0..6 {
+        let layer: Vec<u32> = (0..4).map(|_| b.node(&["L"], &[])).collect();
+        for &p in &prev {
+            for &n in &layer {
+                b.edge(p, n, "R");
+            }
+        }
+        prev = layer;
+    }
+    let mut st = b.build();
+    let walk = |st: &Store| {
+        let mut sink = crate::exec::varlen::CountSink::new(st, false);
+        let mut used = vec![s];
+        let done = varlen_count_dfs(
+            st,
+            s,
+            0,
+            1,
+            6,
+            Dir::Out,
+            &[],
+            PathMode::Acyclic,
+            s,
+            &mut used,
+            &mut sink,
+            false,
+        );
+        (done, sink.finish(None, 0, st).unwrap())
+    };
+    st.set_limit(ConfigId::LimitsTrailHops, 5460);
+    assert_eq!(walk(&st), (true, 5460));
+    st.set_limit(ConfigId::LimitsTrailHops, 5459);
+    assert!(!walk(&st).0, "one hop over the budget must give up");
+    // A COLLISION is free, as in `run_varlen`: on five vertices with edges to the next two, an
+    // ACYCLIC walk from one source keeps meeting vertices already on its path, and takes 14 hops.
+    // Charging the collisions makes this walk give up early, and the query still answers through
+    // the fallback, so only a direct call can see it.
+    let mut r = Builder::default();
+    let ring: Vec<u32> = (0..5).map(|_| r.node(&["V"], &[])).collect();
+    for i in 0..5 {
+        for d in [1, 2] {
+            r.edge(ring[i], ring[(i + d) % 5], "R");
+        }
+    }
+    let mut rs = r.build();
+    let lean = |st: &Store| {
+        let mut sink = crate::exec::varlen::CountSink::new(st, false);
+        let mut used = vec![ring[0]];
+        varlen_count_dfs(
+            st,
+            ring[0],
+            0,
+            1,
+            5,
+            Dir::Out,
+            &[],
+            PathMode::Acyclic,
+            ring[0],
+            &mut used,
+            &mut sink,
+            false,
+        )
+    };
+    rs.set_limit(ConfigId::LimitsTrailHops, 14);
+    assert!(lean(&rs), "collisions must not be charged");
+    rs.set_limit(ConfigId::LimitsTrailHops, 13);
+    assert!(!lean(&rs));
+    // And the whole query: the fast route declines, the materializing walk refuses.
+    for q in [
+        "MATCH ACYCLIC (x:S)-[:R]->{1,6}(y) RETURN count(*) AS c",
+        "MATCH ACYCLIC (x:S)-[:R]->{1,6}(y) RETURN min(y.k) AS c",
+        "MATCH ACYCLIC (x:S)-[:R]->{1,6}(y)-[:R]->(z) RETURN DISTINCT z",
+    ] {
+        let plan = opt_plan(q, &st);
+        st.set_limit(ConfigId::LimitsTrailHops, 5460);
+        assert!(try_run_gql_json(&plan, &st).is_ok(), "{q}");
+        st.set_limit(ConfigId::LimitsTrailHops, 5459);
+        let err = try_run_gql_json(&plan, &st).expect_err(q);
+        assert!(err.starts_with("E_RESOURCE_EXHAUSTED"), "{q}: {err}");
+    }
+}
+
+/// The distinct-endpoint walk's budget is PER SOURCE (item 3719), like every walking sink's. Two
+/// sources, each with three children: one source walks 3 hops, so a budget of 3 completes both. A
+/// budget that carried across sources would blow on the second, and the route would decline to the
+/// materializing walk — the same answer, so only this direct check can see it.
+#[test]
+fn the_distinct_endpoint_walk_budget_resets_per_source() {
+    use crate::store::ConfigId;
+    let mut b = Builder::default();
+    let srcs: Vec<u32> = (0..2).map(|_| b.node(&["S"], &[])).collect();
+    for &s in &srcs {
+        for _ in 0..3 {
+            let c = b.node(&["L"], &[]);
+            b.edge(s, c, "R");
+        }
+    }
+    let mut st = b.build();
+    let run = |st: &Store| {
+        let mut sink = super::varlen::DistinctEndpointEmit {
+            seen: vec![false; st.node_count()],
+            out: Vec::new(),
+            budget: super::varlen::StepBudget::new(st),
+        };
+        super::varlen::run_varlen(
+            &srcs,
+            st,
+            &[],
+            1,
+            1,
+            Dir::Out,
+            PathMode::Walk,
+            None,
+            1,
+            None,
+            None,
+            false,
+            &mut sink,
+        );
+        (sink.budget.exhausted(), sink.out.len())
+    };
+    st.set_limit(ConfigId::LimitsTrailHops, 3);
+    assert_eq!(run(&st), (false, 6));
+    st.set_limit(ConfigId::LimitsTrailHops, 2);
+    assert!(
+        run(&st).0,
+        "three hops from one source is over a budget of two"
+    );
+}
+
+/// The stall the guard exists for, on each walking fast route: thirty wide and eight layers deep is
+/// ~6.6e11 paths from one source, and `{9,9}` emits nothing. Each query finishes only if its route
+/// STOPS at the budget — a route that walked on and declined afterwards would refuse with the same
+/// error, eventually. (Under the mutation harness that is a timeout, exit 124.)
+#[test]
+fn the_walking_count_fold_and_distinct_routes_stop_at_the_budget() {
+    let mut b = Builder::default();
+    let s = b.node(&["S"], &[("k", Value::Num(1.0))]);
+    let mut prev = vec![s];
+    for _ in 0..8 {
+        let layer: Vec<u32> = (0..30)
+            .map(|_| b.node(&["L"], &[("k", Value::Num(1.0))]))
+            .collect();
+        for &p in &prev {
+            for &n in &layer {
+                b.edge(p, n, "R");
+            }
+        }
+        prev = layer;
+    }
+    let st = b.build();
+    for q in [
+        "MATCH ACYCLIC (x:S)-[:R]->{9,9}(y) RETURN count(*) AS c",
+        "MATCH ACYCLIC (x:S)-[:R]->{9,9}(y) RETURN sum(y.k) AS c",
+        "MATCH ACYCLIC (x:S)-[:R]->{9,9}(y) RETURN DISTINCT y",
+    ] {
+        let plan = opt_plan(q, &st);
+        let t = std::time::Instant::now();
+        let err = try_run_gql_json(&plan, &st).expect_err(q);
+        assert!(err.starts_with("E_RESOURCE_EXHAUSTED"), "{q}: {err}");
+        assert!(
+            t.elapsed().as_secs() < 30,
+            "{q}: the walk must stop at the budget, not run out"
+        );
+    }
 }
 
 /// A temporal renders TAGGED in a query result (`{"@duration":"P1D"}`), matching
