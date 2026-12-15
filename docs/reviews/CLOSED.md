@@ -134162,7 +134162,115 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3723: FIXED (A ROLLED-BACK DELETE LOST THE NODE'S ID; Q11 step 2, first half) — a transaction that deleted node `x` and then inserted a new `x` left the restored `x` unresolvable after a rollback, so a later `INSERT {id: 'x'}` was accepted as new where TS refuses it as a duplicate. The restore now puts the id back. Also PRICED and NOT SHIPPED: pruning on delete. Dropping the external id costs +16-20% per batch-deleted node for nothing a test can see, so it moves to slot reuse (step 3). Dropping deleted edges' property cells costs 3-4x on `DETACH DELETE`, so it gets its own design
+## Item 3724: FIXED (DELETED EDGES' PROPERTY CELLS; Q11 step 2, second half) — native never reclaimed a deleted edge's property cells, so edge churn grew the property maps without bound, and `DELETE e RETURN e.w` answered the stale value where TS answers null. Now reclaimed in bulk sweeps after commit, and a statement that reads its own deletes drops them at once. Cost: GQL `DETACH DELETE` +1% with no edge properties, +3% with them, against 3-4x for dropping each cell at its delete (item 3723)
+
+**Two defects, one cause.** `edge_props` is one `HashMap<eid, Value>` per key, and no delete ever removed from it.
+(a) Under edge churn every deleted edge's cells stayed for the life of the store. (b) The same cells answered a read of a
+deleted edge in the statement that deleted it. Cross-engine, before:
+
+```text
+  MATCH ()-[e:R]->() DELETE e RETURN e.w                          TS [{e.w: null}]   native [{e.w: 5}]
+  MATCH (a:N {k: 1})-[e:R]-() DETACH DELETE a RETURN e.w, a.k     TS null, null      native 5, null
+```
+
+A deleted NODE already read null in both, because its column cells are cleared at delete; that clear is an array write.
+
+**Who can read a deleted edge's cells?** Exactly one route, found by checking each reader:
+
+- a later statement matches live edges only;
+- the constraint checks test `edge_is_live` before reading;
+- the host addresses edges by external id, and `edge_by_ext` tests liveness;
+- the algorithms' `weight_table` iterates a whole map, but only by eid over live adjacency;
+- render, JSON out and the projection columns read rows, which hold only matched (live) eids.
+
+The exception is `Plan::UpdateReturn` (`exec.rs`): its tail reads the frontier the write just deleted. `Plan::Update`
+produces no rows.
+
+**So the work splits by who reads.**
+
+- **`UpdateReturn` drops eagerly.** It sets `eager_edge_cells` around its write. Its deletes drop their edges' cells at
+  once, capturing them for a rollback, and pay item 3723's probe cost only in that shape.
+- **Every other delete leaves the cells in place** and appends the eid to `edge_dead`.
+- **The sweep.** `maybe_sweep_dead_edge_cells` runs after `delete_edge`, after `delete_nodes`, and at `commit`, and never
+  inside a transaction. Once the list reaches half the live edges (at least 4,096), it builds a bitmap and runs one
+  `retain` per key.
+
+Dead cells are therefore bounded at about half the live cells, and a sweep scans ~3 cells per cell it frees,
+sequentially.
+
+**Exact under rollback, with no per-record cost.**
+
+- **The list.** Each delete's undo record (`RestoreEdge`: one eid; `RestoreNode`: `out` then `inc`) is pushed in the same
+  order as its eids. Replaying in reverse therefore finds them on top and takes them back.
+- **The one exception.** The undo of an `add_edge`, which runs DURING a replay, neither pushes nor sweeps
+  (`delete_edge_inner(.., replay: true)`). A push there would be taken back by the record below it. A sweep there would
+  drop cells a later record restores.
+- **No edge properties, no bookkeeping.** With no edge property anywhere nothing is pushed. Keys are never removed, so
+  such a store has an empty list and the replay's pop finds nothing; the debug builds assert this.
+- **Captured cells live beside the log.** An eager delete's cells sit in `undo_cells` with their record's index, and the
+  replay restores them right after that record. That keeps them correctly ordered against an earlier `SET` on the same
+  edge, which replays later and wins.
+
+**PRICED, four forms rejected on the way** (200,000 nodes, xorshift fanout 4, ~8 incident edges per node, K numeric
+properties per edge; deleting 20,000 nodes; ns per deleted node, min of alternated rounds, item 3723 = before):
+
+```text
+                                       before (3723)   eager (3723's probe)   bitmap      list in Undo   FINAL
+  GQL DETACH DELETE, K=0               742-760         758                    783-786     804-811        756-764
+  GQL DETACH DELETE, K=2               764-774         2327-2382              843-853     815-828        793-807
+  GQL DETACH DELETE, K=4               776-794         3167-3187              818-820     821-828        804-814
+  delete_nodes in a tx, K=4            718-733         3110-3125              760-767     761-772        748-760
+  edge add + K sets + delete, K=4      233-240         257-263                263-267     261-265        267-282
+```
+
+- **The bitmap** (a bit per eid, cleared by a restore) cost +5-7% even with NO edge properties: a scattered write per
+  edge. The list is a sequential push and is skipped outright when no edge has a property.
+- **The list measured no better at first, and a no-push arm found why.** With the pushes deleted, the cost stayed. The
+  eager capture was a field of `RestoreNode`, which grew EVERY `Undo` from 104 to 128 bytes (`size_of`). Every write in a
+  transaction logs one, and every GQL write is a transaction. Moving the capture beside the log (`undo_cells`) restored
+  104 bytes and most of the cost.
+- **What is left.** Prop-bearing deletes pay +3% for the pushes. Edge churn pays +10-14%: that row runs sweeps, and is
+  the reclaim itself. The eager form paid +14% on the same row, because its probes hit a hot, sequential eid range there.
+  The non-transaction `delete_nodes` row (store API only; GQL always runs a transaction) reads +5% at K=0 with no push at
+  all, so it is layout, not work.
+
+**Tests** (`store/tests.rs`):
+
+- `deleted_edge_cells_are_swept_in_bulk_past_the_threshold`: nothing below the trigger; one sweep at it; live cells untouched; node deletes count.
+- `a_rolled_back_delete_finds_its_edge_cells_and_a_commit_sweeps_them`
+- `a_rollback_never_sweeps_mid_replay`: the replayed `add_edge` undo neither sweeps nor lists.
+- `a_revived_edge_keeps_its_cells_through_a_later_sweep`: both ways an edge dies.
+- `an_eager_delete_drops_cells_at_once_and_a_rollback_restores_them_in_order`: whole rollback and savepoint; a stale capture must not replay into the next transaction.
+- `only_a_statement_that_reads_its_deletes_drops_cells_eagerly`: through `gql::parse` + `exec::execute`; the flag must not stay on.
+
+Cross-engine: `deleted-element-read-conformance.test.ts`, the three shapes above, which failed before.
+
+**Mutants: 16, all killed:**
+
+- neither delete lists its eids (two mutants);
+- a sweep inside a transaction;
+- the replayed `add_edge` undo listing its eid;
+- the replayed `add_edge` undo sweeping;
+- a restore leaving its eids listed (edge; node);
+- the replay restoring no captured cells;
+- `commit` keeping stale captures;
+- `commit` never sweeping;
+- an eager edge delete keeping cells;
+- the capture discarded;
+- the savepoint replay index off by one;
+- the full replay restoring no captures;
+- `UpdateReturn` never eager;
+- the eager flag left on.
+
+The sweep threshold's factor (`/ 2`) is a memory-vs-CPU constant and is not pinned.
+
+**Seen while gating, NOT this change.** `bun run fuzz` failed once in five runs, in `differential-fuzz`. Two of its seeds
+diverge identically on item 3723's build. Example: `MATCH (n:T) WHERE ((EXISTS { MATCH (n)-[:E]->(n) }) AND ((2 >= 1e21)
+= left(9007199254740992, 'Infinity'))) ...` gives TS `E_INVALID_VALUE` and native `ok []`. Native short-circuits the false
+`EXISTS` before the raising conjunct. That is the accepted raise asymmetry of conjunct order, but this fuzzer does not
+tolerate it, so it trips whenever three consecutive seeds draw one (seeds 2952889776, 2699280867).
+
+## Item 3723: FIXED (A ROLLED-BACK DELETE LOST THE NODE'S ID; Q11 step 2, first half) — a transaction that deleted node `x` and then inserted a new `x` left the restored `x` unresolvable after a rollback, so a later `INSERT {id: 'x'}` was accepted as new where TS refuses it as a duplicate. The restore now puts the id back. Also PRICED and NOT SHIPPED: pruning on delete. Dropping the external id costs +16-20% per batch-deleted node for nothing a test can see, so it moves to slot reuse (step 3). Dropping deleted edges' property cells costs 3-4x on `DETACH DELETE`, so it gets its own design (DONE item 3724: a bulk sweep after commit, eager only where a statement reads its deletes; +1-3%)
 
 **Found while building step 2 (prune on delete).** Through the public API, both engines:
 
@@ -134285,7 +134393,7 @@ into plain rows carrying EXTERNAL ids. So a free list cannot make anything outsi
    every property column, `out_adj` / `in_adj`, the per-node edge-type maps, the interval index, `deleted`, and
    `node_labels`. Reuse means overwriting each at the slot, and every column kind needs a write-at-index. Edge side:
    `edge_etype`, `edge_ends`, `edge_has_extra`, `edge_extra`, `edge_ext`, and `edge_props` — which is NEVER pruned on
-   delete (a per-key `HashMap<eid, Value>` with no removal), so today a deleted edge's properties stay in memory, and
+   delete (item 3724: now swept in bulk after commit; a reused eid must still have its cells swept before reuse) (a per-key `HashMap<eid, Value>` with no removal), so today a deleted edge's properties stay in memory, and
    under reuse a new edge would inherit them.
 4. **Label buckets are SORTED by slot and searched by `binary_search`** (`store.rs` batch delete, `exec.rs:4299`,
    `:4320`, `render.rs:513`, `is_labeled`). A reused slot is lower than the bucket's tail, so it must be inserted at its

@@ -4316,3 +4316,210 @@ fn deleting_the_shadowed_copy_of_a_repeated_id_keeps_the_lookup() {
     s.delete_node(old);
     assert_eq!(s.node_by_ext("x"), Some(new));
 }
+
+fn edge_cells(s: &Store) -> usize {
+    s.edge_props.values().map(EdgeMap::len).sum()
+}
+
+/// `n` edges `i -> i+1` on a chain, each with `w = i` and `t = "x"`.
+fn chain_with_edge_props(n: u32) -> (Store, Vec<u32>) {
+    let mut s = Store::default();
+    let ids: Vec<u32> = (0..=n).map(|_| s.add_node(&["N"], &[])).collect();
+    let eids: Vec<u32> = (0..n)
+        .map(|i| {
+            let e = s.add_edge(ids[i as usize], ids[i as usize + 1], "R");
+            s.set_edge_prop(e, "w", Value::Num(f64::from(i)));
+            s.set_edge_prop(e, "t", Value::Str("x".into()));
+            e
+        })
+        .collect();
+    (s, eids)
+}
+
+fn edge_w(s: &Store, e: u32) -> Option<f64> {
+    match s.edge_prop(e, "w") {
+        Value::Num(w) => Some(w),
+        _ => None,
+    }
+}
+
+/// Item 3724: a deleted edge's cells stay until enough edges are dead, then one sweep drops them
+/// all; a live edge's cells are never touched.
+#[test]
+fn deleted_edge_cells_are_swept_in_bulk_past_the_threshold() {
+    let (mut s, eids) = chain_with_edge_props(5000);
+    assert_eq!(edge_cells(&s), 10_000);
+    for &e in &eids[..4095] {
+        let (u, v) = s.edge_endpoints(e).unwrap();
+        s.delete_edge(u, v, e);
+    }
+    assert_eq!(
+        edge_cells(&s),
+        10_000,
+        "below the threshold nothing is swept"
+    );
+    let (u, v) = s.edge_endpoints(eids[4095]).unwrap();
+    s.delete_edge(u, v, eids[4095]); // the 4096th: max(4096, live 904 / 2) reached
+    assert_eq!(
+        edge_cells(&s),
+        2 * 904,
+        "one sweep took every dead edge's cells"
+    );
+    for &e in &eids[4096..] {
+        assert_eq!(edge_w(&s, e), Some(f64::from(e)), "live edge {e}");
+    }
+    // A node delete counts its incident edges toward the next sweep.
+    let mut s2 = chain_with_edge_props(8200).0;
+    let doomed: Vec<u32> = (0..4100).map(|i| i * 2).collect(); // each takes 1-2 edges
+    s2.delete_nodes(&doomed);
+    assert_eq!(edge_cells(&s2), 2 * s2.live_edge_count(), "swept");
+}
+
+/// Item 3724: no sweep inside a transaction, so a rollback finds every cell; a commit sweeps.
+#[test]
+fn a_rolled_back_delete_finds_its_edge_cells_and_a_commit_sweeps_them() {
+    let (mut s, eids) = chain_with_edge_props(5000);
+    s.begin();
+    for &e in &eids[..4500] {
+        let (u, v) = s.edge_endpoints(e).unwrap();
+        s.delete_edge(u, v, e);
+    }
+    assert_eq!(edge_cells(&s), 10_000, "never swept inside a transaction");
+    s.rollback();
+    for &e in &eids {
+        assert_eq!(edge_w(&s, e), Some(f64::from(e)));
+    }
+    s.begin();
+    for &e in &eids[..4500] {
+        let (u, v) = s.edge_endpoints(e).unwrap();
+        s.delete_edge(u, v, e);
+    }
+    s.commit();
+    assert_eq!(edge_cells(&s), 1000, "the commit swept");
+}
+
+/// Item 3724: rolling back an `add_edge` deletes the edge; that must not sweep, or the cells of
+/// edges the same transaction deleted EARLIER are gone before their restore runs.
+#[test]
+fn a_rollback_never_sweeps_mid_replay() {
+    let (mut s, eids) = chain_with_edge_props(5000);
+    s.begin();
+    for &e in &eids[..4500] {
+        let (u, v) = s.edge_endpoints(e).unwrap();
+        s.delete_edge(u, v, e);
+    }
+    s.add_edge(0, 1, "R"); // its undo replays FIRST, through the delete
+    s.rollback();
+    for &e in &eids {
+        assert_eq!(edge_w(&s, e), Some(f64::from(e)), "edge {e} lost its cells");
+    }
+    // Nor may that replayed delete list its eid: the records below it would take back the wrong
+    // one, leaving a live edge listed for the next sweep.
+    s.sweep_dead_edge_cells();
+    for &e in &eids {
+        assert_eq!(
+            edge_w(&s, e),
+            Some(f64::from(e)),
+            "edge {e} swept while live"
+        );
+    }
+}
+
+/// Item 3724: a rollback revives the edge, so its mark must go — otherwise the next sweep, long
+/// after, takes a LIVE edge's cells. Both ways an edge dies: deleted itself, or with a node.
+#[test]
+fn a_revived_edge_keeps_its_cells_through_a_later_sweep() {
+    let (mut s, eids) = chain_with_edge_props(9000);
+    s.begin();
+    let (u, v) = s.edge_endpoints(eids[8999]).unwrap();
+    s.delete_edge(u, v, eids[8999]);
+    s.delete_node(v - 2); // takes eids[8997] and eids[8998]
+    s.rollback();
+    for &e in &eids[..100] {
+        let (u, v) = s.edge_endpoints(e).unwrap();
+        s.delete_edge(u, v, e);
+    }
+    s.sweep_dead_edge_cells();
+    assert_eq!(edge_cells(&s), 2 * s.live_edge_count(), "the sweep ran");
+    for e in [eids[8997], eids[8998], eids[8999]] {
+        assert_eq!(edge_w(&s, e), Some(f64::from(e)), "revived edge {e}");
+    }
+}
+
+/// Item 3724: a statement that reads its own deletes (`UpdateReturn`) drops the cells at the
+/// delete, so the deleted edge reads as having no properties; a rollback (whole, or to a
+/// savepoint) puts them back in the right order relative to the transaction's other writes.
+#[test]
+fn an_eager_delete_drops_cells_at_once_and_a_rollback_restores_them_in_order() {
+    let (mut s, eids) = chain_with_edge_props(4);
+    let (e1, e2) = (eids[1], eids[2]);
+    // Whole rollback: a SET before the delete must replay AFTER the cells come back, so the
+    // value ends at the original 1.0, not the 9.0 the delete captured.
+    s.begin();
+    s.set_eager_edge_cells(true);
+    s.set_edge_prop(e1, "w", Value::Num(9.0));
+    let (u, v) = s.edge_endpoints(e1).unwrap();
+    s.delete_edge(u, v, e1);
+    s.delete_node(3); // takes e2 and e3 with it
+    s.set_eager_edge_cells(false);
+    assert_eq!(edge_w(&s, e1), None, "the deleted edge reads no properties");
+    assert_eq!(edge_w(&s, e2), None, "nor does one a node delete took");
+    assert_eq!(edge_cells(&s), 2, "only e0's cells are left");
+    s.rollback();
+    assert_eq!(edge_w(&s, e1), Some(1.0));
+    for &e in &eids {
+        assert!(
+            matches!(s.edge_prop(e, "t"), Value::Str(t) if &*t == "x"),
+            "edge {e}"
+        );
+    }
+    assert_eq!(edge_cells(&s), 8);
+    // To a savepoint: the statement after the mark is undone, the one before it stands.
+    s.begin();
+    s.set_edge_prop(e2, "w", Value::Num(7.0));
+    let mark = s.savepoint();
+    s.set_eager_edge_cells(true);
+    s.delete_node(3);
+    s.set_eager_edge_cells(false);
+    assert_eq!(edge_w(&s, e2), None);
+    s.rollback_to(mark);
+    s.commit();
+    assert_eq!(edge_w(&s, e2), Some(7.0));
+    assert_eq!(edge_cells(&s), 8);
+    // A committed eager delete's captured cells end with its transaction: a later rollback whose
+    // records sit at the same log positions must not bring them back onto the dead edge.
+    s.begin();
+    s.set_eager_edge_cells(true);
+    s.set_edge_prop(e1, "w", Value::Num(3.0));
+    let (u, v) = s.edge_endpoints(e1).unwrap();
+    s.delete_edge(u, v, e1);
+    s.set_eager_edge_cells(false);
+    s.commit();
+    assert_eq!(edge_cells(&s), 6);
+    s.begin();
+    s.set_edge_prop(eids[0], "w", Value::Num(5.0));
+    s.set_edge_prop(eids[0], "w", Value::Num(6.0));
+    s.rollback();
+    assert_eq!(edge_cells(&s), 6, "a stale capture was replayed");
+    assert_eq!(edge_w(&s, eids[0]), Some(0.0));
+}
+
+/// Item 3724, through the query path: `DELETE ... RETURN` drops its edge's cells at the delete,
+/// and a plain write afterwards is back to leaving them for the sweep.
+#[test]
+fn only_a_statement_that_reads_its_deletes_drops_cells_eagerly() {
+    let (mut s, eids) = chain_with_edge_props(4);
+    let run = |s: &mut Store, q: &str| {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), s);
+        crate::exec::execute(&plan, s).unwrap();
+    };
+    run(&mut s, "MATCH ()-[e:R {w: 1}]->() DELETE e RETURN e.w");
+    assert_eq!(edge_cells(&s), 6, "the RETURN statement dropped e1's cells");
+    assert_eq!(edge_w(&s, eids[1]), None);
+    run(&mut s, "MATCH ()-[e:R {w: 2}]->() DELETE e");
+    assert_eq!(
+        edge_cells(&s),
+        6,
+        "a plain DELETE leaves them for the sweep"
+    );
+}

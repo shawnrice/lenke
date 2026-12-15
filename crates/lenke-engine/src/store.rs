@@ -804,6 +804,13 @@ pub enum Change {
     },
 }
 
+/// The edge property cells an eager delete dropped (`Store::eager_edge_cells`), kept so a rollback
+/// can put them back: grouped by key, so a delete clones each key once rather than once per cell.
+/// Held BESIDE the undo log (`Store::undo_cells`), not in its records: a field in `RestoreNode`
+/// grew every `Undo` from 104 to 128 bytes, and every write in a transaction logs one, which cost
+/// ~5% on a batch delete with no edge properties at all (item 3724).
+type EdgeCells = Vec<(String, Vec<(u32, Value)>)>;
+
 #[derive(Clone)]
 enum Undo {
     /// Undo `add_node`: pop the last (highest-id) node. Adds grow `node_count`
@@ -1447,6 +1454,32 @@ pub struct Store {
     edge_mint: u64,
     node_mint_seen: usize,
     edge_mint_seen: usize,
+    /// Deleted edges whose property cells are LEFT in place until a bulk sweep (item 3724).
+    ///
+    /// Dropping a deleted edge's cells at the delete cost 3-4x on `DETACH DELETE` when edges carry properties (item
+    /// 3723): one probe of a per-key hash map at a random eid per cell, plus the undo copy, and every GQL write is a
+    /// transaction. Nothing reads those cells after the delete: a later statement matches live edges only, the
+    /// constraint checks test liveness, and the host names edges by external id (`edge_by_ext` tests liveness). The
+    /// one reader is a `DELETE ... RETURN` tail over the same rows, which drops them eagerly (`eager_edge_cells`).
+    /// The rest go in `sweep_dead_edge_cells`: one sequential pass per key once this list is long enough, and only
+    /// outside a transaction, so a rollback still finds every cell.
+    ///
+    /// A LIST, not a bitmap: a push is a sequential write where a bit set at a random eid is a scattered one, and with
+    /// no edge property in the store nothing is pushed at all. It stays exact under rollback because each delete's
+    /// undo record (`RestoreEdge` one eid, `RestoreNode` its `out` then `inc`) is pushed in the same order as its
+    /// eids, so replaying the log in reverse finds them on top and takes them back. Skipping the push when no edge
+    /// carries a property keeps that pairing, because edge property keys are never removed: a store that has never
+    /// had one has never pushed, so the replay pops an empty list. The one delete that runs DURING a replay, undoing
+    /// an `add_edge`, pushes nothing (`delete_edge_inner`'s `replay`): its eid on top would be taken back by the
+    /// record below it.
+    edge_dead: Vec<u32>,
+    /// Set around an `UpdateReturn`'s write: its tail reads the rows the write deleted, and a deleted edge reads as
+    /// having no properties (as TS answers, and as a deleted node's cleared columns already do), so this statement's
+    /// deletes drop their edges' cells at once, recording them for a rollback.
+    eager_edge_cells: bool,
+    /// The cells each eager delete dropped, with the index of its undo record: replay restores them right after that
+    /// record (see `EdgeCells`). Empty outside a transaction and in every statement that does not read its deletes.
+    undo_cells: Vec<(usize, EdgeCells)>,
     /// edge type id per eid (indexed by eid; grows 1:1 with `next_eid`, never
     /// shrinks — a deleted eid's entry lingers, safe since eids are never reused).
     /// The reverse of an `Adj`'s `etype`, needed by `type(edge)` which has only an
@@ -1736,6 +1769,9 @@ impl Clone for Store {
             edge_mint: self.edge_mint,
             node_mint_seen: self.node_mint_seen,
             edge_mint_seen: self.edge_mint_seen,
+            edge_dead: self.edge_dead.clone(),
+            eager_edge_cells: self.eager_edge_cells,
+            undo_cells: self.undo_cells.clone(),
             edge_etype: self.edge_etype.clone(),
             edge_has_extra: self.edge_has_extra.clone(),
             edge_extra: self.edge_extra.clone(),
@@ -6189,6 +6225,16 @@ impl Store {
     /// was its source (so it is safe to call with the endpoints in either order,
     /// e.g. from a hop matched via incoming adjacency). A no-op if already gone.
     pub fn delete_edge(&mut self, u: u32, v: u32, eid: u32) {
+        self.delete_edge_inner(u, v, eid, false);
+        self.maybe_sweep_dead_edge_cells();
+    }
+
+    /// [`delete_edge`](Self::delete_edge) without the sweep, which is also the inverse of a logged
+    /// `add_edge` (`replay`): a sweep in the middle of a rollback would drop cells a later record
+    /// restores, and a push there would break the list's push/pop pairing (see `edge_dead`). The
+    /// replayed delete has nothing to reclaim: its cells were set in the same transaction, and
+    /// their own records, replayed first, removed them.
+    fn delete_edge_inner(&mut self, u: u32, v: u32, eid: u32, replay: bool) {
         self.touch();
         if let Some(t) = self.edge_type_name(eid) {
             self.bump_epoch(&t);
@@ -6245,8 +6291,16 @@ impl Store {
         }
         // ONE decrement for the edge, not one per endpoint: `dropped_etype` is set by whichever
         // branches found it, and a live edge has exactly one `out_adj` entry.
+        let mut cells = Vec::new();
         if let Some(et) = dropped_etype {
             self.bump_etype_count(et, -1);
+            // No edge property anywhere means no cell to reclaim, so no bookkeeping (see `edge_dead`).
+            if !replay && !self.edge_props.is_empty() {
+                self.edge_dead.push(eid);
+                if self.eager_edge_cells {
+                    self.drop_edge_cells(&[eid], &mut cells);
+                }
+            }
         }
         if self.edge_type_index {
             // Drop the one entry from each bucket it could be in rather than rebuilding both
@@ -6271,9 +6325,80 @@ impl Store {
             self.reindex_node_interval(v);
         }
         if let Some(log) = &mut self.undo {
+            if !cells.is_empty() {
+                self.undo_cells.push((log.len(), cells));
+            }
             log.push(Undo::RestoreEdge { entries: removed });
         }
         self.record_change(Change::EdgeDeleted(eid));
+    }
+
+    /// Set by `UpdateReturn` around its write (see `eager_edge_cells`).
+    pub(crate) fn set_eager_edge_cells(&mut self, on: bool) {
+        self.eager_edge_cells = on;
+    }
+
+    /// Drop every property cell of the deleted edges `eids` now, into `keep` for a rollback. Only for
+    /// a statement that reads its own deletes (`eager_edge_cells`), which always runs in a statement
+    /// transaction: one hash probe per cell, which is what made doing this on every delete cost 3-4x
+    /// (item 3723).
+    fn drop_edge_cells(&mut self, eids: &[u32], keep: &mut EdgeCells) {
+        for (k, m) in &mut self.edge_props {
+            let got: Vec<(u32, Value)> = eids
+                .iter()
+                .filter_map(|&e| Some((e, m.remove(&e)?)))
+                .collect();
+            if !got.is_empty() {
+                keep.push((k.clone(), got));
+            }
+        }
+    }
+
+    /// After replaying undo record `at`: put back the cells its eager delete dropped, if it dropped any.
+    fn restore_undo_cells(&mut self, at: usize) {
+        if self.undo_cells.last().is_some_and(|&(j, _)| j == at) {
+            let (_, cells) = self.undo_cells.pop().expect("checked");
+            self.restore_edge_cells(cells);
+        }
+    }
+
+    /// Put back the edge property cells an eager delete dropped.
+    fn restore_edge_cells(&mut self, cells: EdgeCells) {
+        for (k, got) in cells {
+            let m = self.edge_props.entry(k).or_default();
+            for (eid, v) in got {
+                m.insert(eid, v);
+            }
+        }
+    }
+
+    /// Reclaim deleted edges' property cells in bulk once there are enough of them (item 3724): when
+    /// the edges deleted since the last sweep reach half the live edges (and at least `SWEEP_MIN`),
+    /// one `retain` per key drops every cell of a listed eid. That bounds the dead cells to about
+    /// half the live ones, and a sweep scans ~3 cells per cell it frees, sequentially, where
+    /// dropping each at its delete was a random probe. Never inside a transaction: a rollback must
+    /// find every cell it restores.
+    fn maybe_sweep_dead_edge_cells(&mut self) {
+        const SWEEP_MIN: usize = 4096;
+        if self.undo.is_some() || self.edge_dead.len() < SWEEP_MIN.max(self.live_edge_count() / 2) {
+            return;
+        }
+        self.sweep_dead_edge_cells();
+    }
+
+    /// The sweep itself; see [`maybe_sweep_dead_edge_cells`](Self::maybe_sweep_dead_edge_cells).
+    fn sweep_dead_edge_cells(&mut self) {
+        if !self.edge_props.is_empty() {
+            let mut dead = vec![0u64; self.next_eid as usize / 64 + 1];
+            for &e in &self.edge_dead {
+                dead[(e / 64) as usize] |= 1u64 << (e % 64);
+            }
+            let is_dead = |e: u32| dead[(e / 64) as usize] & (1u64 << (e % 64)) != 0;
+            for m in self.edge_props.values_mut() {
+                m.retain(|&e, _| !is_dead(e));
+            }
+        }
+        self.edge_dead.clear();
     }
 
     /// Delete node `id`: tombstone it (its dense id is never reused), detach every
@@ -6299,6 +6424,11 @@ impl Store {
     /// because item 442 proposed exactly that: the node is in `:Univ`, so its own bucket IS the
     /// whole node set and the scan is the same size. Only batching removes the repetition.
     pub fn delete_nodes(&mut self, ids: &[u32]) {
+        self.delete_nodes_inner(ids);
+        self.maybe_sweep_dead_edge_cells();
+    }
+
+    fn delete_nodes_inner(&mut self, ids: &[u32]) {
         if ids.is_empty() {
             return;
         }
@@ -6629,6 +6759,21 @@ impl Store {
         // A self-loop appears in both `out` and `inc`; its mirror was in this
         // node's own lists, already emptied by the takes above — nothing dangling.
 
+        // Every incident edge is deleted with the node (see `edge_dead`; item 3724).
+        // `out` then `inc`, the order `RestoreNode` matches them in; a self-loop is in both and is
+        // pushed twice, which the match expects and the sweep does not mind. Nothing when no edge
+        // carries a property: no cell to reclaim.
+        let mut cells = Vec::new();
+        if !self.edge_props.is_empty() {
+            let first = self.edge_dead.len();
+            self.edge_dead.extend(out.iter().map(|a| a.eid));
+            self.edge_dead.extend(inc.iter().map(|a| a.eid));
+            if self.eager_edge_cells {
+                let eids = self.edge_dead[first..].to_vec();
+                self.drop_edge_cells(&eids, &mut cells);
+            }
+        }
+
         // The label buckets are NOT touched here — `delete_nodes` sweeps them once for the
         // whole batch. Doing it per node made a batch delete O(deleted x total nodes), because a
         // node is a member of the largest bucket and so every delete rewrote it (item 443).
@@ -6696,6 +6841,9 @@ impl Store {
         }
 
         if let Some(log) = &mut self.undo {
+            if !cells.is_empty() {
+                self.undo_cells.push((log.len(), cells));
+            }
             log.push(Undo::RestoreNode {
                 id,
                 out,
@@ -6757,6 +6905,9 @@ impl Store {
         self.tx_snapshot = None; // the forward version/epoch bumps stand
         self.tx_schema = None; // the schema declarations stand
         self.last_commit = self.changes.take().unwrap_or_default();
+        self.undo_cells.clear();
+        // Deletes are final now, so their edges' cells can go (`edge_dead`).
+        self.maybe_sweep_dead_edge_cells();
     }
 
     /// Capture the declarative schema the FIRST time a schema op runs inside a
@@ -6857,8 +7008,9 @@ impl Store {
                 interval_touched = log.iter().any(|rec| self.undo_touches_interval(rec));
             }
             // `undo` is now None, so the inverse mutations below do not re-log.
-            for rec in log.into_iter().rev() {
+            for (at, rec) in log.into_iter().enumerate().rev() {
                 self.apply_undo(rec);
+                self.restore_undo_cells(at);
             }
         }
         // Revert any schema op (index / constraint / validator / invariant) declared in the
@@ -6991,12 +7143,14 @@ impl Store {
             while log.len() > mark {
                 undone.push(log.pop().expect("len > mark"));
             }
+            let top = mark + undone.len();
             if self.interval.is_some() {
                 interval_touched = undone.iter().any(|rec| self.undo_touches_interval(rec));
             }
             // `undo` is None while applying, so these inverses do not re-log.
-            for rec in undone {
+            for (k, rec) in undone.into_iter().enumerate() {
                 self.apply_undo(rec);
+                self.restore_undo_cells(top - 1 - k);
             }
             self.undo = Some(log);
         }
@@ -7039,7 +7193,7 @@ impl Store {
         self.invalidate_edge_num();
         match rec {
             Undo::AddNode => self.pop_last_node(),
-            Undo::AddEdge { u, v, eid } => self.delete_edge(u, v, eid),
+            Undo::AddEdge { u, v, eid } => self.delete_edge_inner(u, v, eid, true),
             Undo::AddLabel { node, label } => self.apply_remove_label(node, &label),
             Undo::RemoveLabel { node, label } => self.apply_add_label(node, &label),
             Undo::RestoreCell {
@@ -7072,6 +7226,16 @@ impl Store {
                 }
             },
             Undo::RestoreEdge { entries } => {
+                // Take back the eid the delete pushed (see `edge_dead`). A delete that pushed nothing
+                // found no edge property in the store, and keys are never removed, so nothing has
+                // ever been pushed and the pop finds the list empty.
+                if let Some(&(_, _, adj)) = entries.first() {
+                    let top = self.edge_dead.pop();
+                    debug_assert!(
+                        top.is_none_or(|e| e == adj.eid),
+                        "edge_dead out of step with the undo log"
+                    );
+                }
                 // Push the entry back onto the adjacency and onto its type bucket in the
                 // SAME order, which is what makes the incremental push match a rebuild.
                 // Rebuilding each touched node's whole map made rolling back ONE edge
@@ -7096,6 +7260,17 @@ impl Store {
                 props,
             } => {
                 let i = id as usize;
+                // Take back the `out` then `inc` eids the delete pushed (see `edge_dead`; as for
+                // `RestoreEdge`, a delete that pushed nothing finds the list empty).
+                let keep = self.edge_dead.len().saturating_sub(out.len() + inc.len());
+                debug_assert!(
+                    self.edge_dead.is_empty()
+                        || self.edge_dead[keep..]
+                            .iter()
+                            .eq(out.iter().chain(&inc).map(|a| &a.eid)),
+                    "edge_dead out of step with the undo log"
+                );
+                self.edge_dead.truncate(keep);
                 if self.deleted[i] {
                     self.deleted_count -= 1;
                 }
@@ -7391,6 +7566,9 @@ impl Builder {
             edge_mint: u64::from(edge_count),
             node_mint_seen: n,
             edge_mint_seen: edge_count as usize,
+            edge_dead: Vec::new(),
+            eager_edge_cells: false,
+            undo_cells: Vec::new(),
             edge_etype: edge_etypes,
             edge_extra: U32Map::default(),
             secondary_etypes: FnvSet::default(),

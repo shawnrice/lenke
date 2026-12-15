@@ -738,7 +738,12 @@ pub fn execute(plan: &Plan, store: &mut Store) -> Result<Rows, String> {
             // InsertReturn). `run_update` returns the frontier it wrote so the tail
             // reads the just-written values without re-scanning.
             let track = needs_lineage(input) || needs_lineage(tail);
-            let frontier = run_update(store, input, ops, track)?;
+            // The tail reads the rows this write deleted, so their edges' property cells go at the
+            // delete rather than at a later sweep: a deleted edge reads as having none (item 3724).
+            store.set_eager_edge_cells(true);
+            let frontier = run_update(store, input, ops, track);
+            store.set_eager_edge_cells(false);
+            let frontier = frontier?;
             let store_ref: &Store = store;
             let batch = pull_body(tail, store_ref, &frontier)?;
             Ok(rows_from_batch(tail, &batch, store_ref))
