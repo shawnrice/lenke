@@ -1433,6 +1433,20 @@ pub struct Store {
     /// next edge id to hand out — monotonic, so an out/in pair shares one id and
     /// ids stay unique across incremental writes.
     next_eid: u32,
+    /// The next number `add_node` / `add_edge` mint an external id from (`"<n>"` / `"e<n>"`), item 3722.
+    ///
+    /// NOT the slot count. Minting from `node_count` collided after a reload: a snapshot is compacted, so a store
+    /// that deleted node `"0"` reloads with two slots and mints `"2"` while a node `"2"` already exists — two nodes
+    /// with one id, silently. These counters never go down (a rolled-back insert does not return its number), and
+    /// every external id in the minted form, whoever supplied it, pushes them past it (`note_minted_form`).
+    ///
+    /// LAZILY: a mint first scans the ids appended since the last mint (`*_mint_seen` is how far it got), so an
+    /// insert that supplies its own id pays nothing. Noting each id as it was inserted cost +3% on an edge-heavy
+    /// NDJSON decode, where every edge id has the minted form.
+    node_mint: u64,
+    edge_mint: u64,
+    node_mint_seen: usize,
+    edge_mint_seen: usize,
     /// edge type id per eid (indexed by eid; grows 1:1 with `next_eid`, never
     /// shrinks — a deleted eid's entry lingers, safe since eids are never reused).
     /// The reverse of an `Adj`'s `etype`, needed by `type(edge)` which has only an
@@ -1718,6 +1732,10 @@ impl Clone for Store {
             out_adj: self.out_adj.clone(),
             in_adj: self.in_adj.clone(),
             next_eid: self.next_eid,
+            node_mint: self.node_mint,
+            edge_mint: self.edge_mint,
+            node_mint_seen: self.node_mint_seen,
+            edge_mint_seen: self.edge_mint_seen,
             edge_etype: self.edge_etype.clone(),
             edge_has_extra: self.edge_has_extra.clone(),
             edge_extra: self.edge_extra.clone(),
@@ -4164,7 +4182,12 @@ impl Store {
         // Formatted on the STACK (item 2747): it was a `to_string()` and an `Arc` per node, both dropped at once —
         // `add_node_with_id` takes a `&str` and stores a `GStr`, inline for an id this short.
         let mut buf = [0u8; 24];
-        let ext = synth_id(&mut buf, "", self.node_count as u64);
+        // `min`: a rolled-back insert pops its slot, so the array can be shorter than the scan got.
+        for ext in &self.node_ext[self.node_mint_seen.min(self.node_ext.len())..] {
+            note_minted_form(&mut self.node_mint, ext, "");
+        }
+        self.node_mint_seen = self.node_ext.len();
+        let ext = synth_id(&mut buf, "", self.node_mint);
         self.add_node_with_id(ext, labels, props)
     }
 
@@ -4329,7 +4352,11 @@ impl Store {
         // file's id via `add_edge_with_id`.
         // As `add_node` (item 2747): `e<eid>` on the stack, not a `format!` and an `Arc` per edge.
         let mut buf = [0u8; 24];
-        let ext = synth_id(&mut buf, "e", u64::from(self.next_eid));
+        for ext in &self.edge_ext[self.edge_mint_seen.min(self.edge_ext.len())..] {
+            note_minted_form(&mut self.edge_mint, ext, "e");
+        }
+        self.edge_mint_seen = self.edge_ext.len();
+        let ext = synth_id(&mut buf, "e", self.edge_mint);
         self.add_edge_with_id(ext, from, to, label)
     }
 
@@ -7203,6 +7230,10 @@ impl Store {
             ix.by_lo.pop();
             ix.by_hi.pop();
         }
+        // A slot appended here next must be scanned by the next mint (item 3722).
+        self.node_mint_seen = self
+            .node_mint_seen
+            .min(self.node_ext.len().saturating_sub(1));
         if let Some(ext) = self.node_ext.pop() {
             self.ext_to_node.remove(&ext);
         }
@@ -7344,6 +7375,11 @@ impl Builder {
             in_adj,
             // Incremental edges continue the id sequence the build laid down.
             next_eid: edge_count,
+            // The builder names node `i` `"i"` and edge `k` `"e<k>"`, so minting continues after them.
+            node_mint: n as u64,
+            edge_mint: u64::from(edge_count),
+            node_mint_seen: n,
+            edge_mint_seen: edge_count as usize,
             edge_etype: edge_etypes,
             edge_extra: U32Map::default(),
             secondary_etypes: FnvSet::default(),
@@ -7585,6 +7621,30 @@ fn edge_num_step(
             }
             edge_num.insert(key.to_string(), (data, present));
         }
+    }
+}
+
+/// If `ext` is in the form the store mints (`prefix` then a decimal number with no leading zero), move `mint` past
+/// that number, so a later mint cannot reproduce an id already in use (item 3722). A short scan that rejects at the
+/// first non-digit, so an ordinary string id costs a comparison or two.
+#[inline]
+fn note_minted_form(mint: &mut u64, ext: &str, prefix: &str) {
+    let Some(digits) = ext.strip_prefix(prefix) else {
+        return;
+    };
+    let b = digits.as_bytes();
+    if b.is_empty()
+        || b.len() > 19
+        || (b.len() > 1 && b[0] == b'0')
+        || !b.iter().all(u8::is_ascii_digit)
+    {
+        return;
+    }
+    let n = b
+        .iter()
+        .fold(0u64, |acc, &d| acc * 10 + u64::from(d - b'0'));
+    if n >= *mint {
+        *mint = n + 1;
     }
 }
 

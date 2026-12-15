@@ -134162,6 +134162,42 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3722: FIXED (SILENT DUPLICATE IDS; Q11 step 1) — native minted a generated id from its SLOT count, and a reloaded snapshot is compacted, so after any delete + reload the next id-less `INSERT` reused an id still in use: two nodes answering to `"2"`. Edges (`e<n>`) had the same flaw. Now minted from counters that never go down and skip every id in the minted form. Cost: none (lazy)
+
+**Found while auditing Q11's id couplings (item 3721, point 2).** Reproduced through the public API:
+
+```text
+  INSERT (:N {k:0}), (:N {k:1}), (:N {k:2})     ids "0" "1" "2"
+  MATCH (n:N {k:0}) DELETE n; export; reload    ids "1" "2"   (two slots)
+  INSERT (:N {k:99})                            ids "1" "2" "2"   <- two nodes, one id
+```
+
+`add_node` minted `node_count` (the slot count) and `add_edge` minted `next_eid`. In one session they never repeat,
+because slots are never reused. But a snapshot holds only live elements, so a reloaded store has fewer slots than ids
+ever issued, and the next mint lands on a live id. `ext_to_node.insert` then silently re-points the id, so the older
+node becomes unreachable by id while still matching every pattern. The TS engine mints random ids (`rando()` in
+`Vertex.ts`), so generated ids were never part of the cross-engine contract and native is free to choose its own.
+
+**The fix.** `node_mint` / `edge_mint` never go down; a rolled-back insert does not return its number. Every external
+id in the minted form (`"<n>"` for nodes, `"e<n>"` for edges, decimal, no leading zero), whoever supplied it, moves the
+counter past it, so a reload, a user-supplied `"41"`, and a numeric id read from a snapshot are all covered.
+
+**Lazily.** The first form noted each id as it was inserted. That cost +3% on an edge-heavy NDJSON decode, where every
+edge id has the minted form (`ingest_bench phases`, nodes+5edges: 400.9-404.2 ms pre, 414.3-417.4 post, three alternated
+rounds). The final form leaves the insert path alone: each counter keeps a scan mark, and a MINT first scans the ids
+appended since. A load that never mints pays nothing; a mint pays for the ids since the last one, amortized O(1).
+Re-measured: 404.8-421.3 pre against 404.9-413.6 post, and the node rows level. A rollback pops slots, so it pulls the
+scan mark back with them; otherwise an id supplied into a popped slot would sit below the mark, unseen.
+
+**Tests.** `a_minted_id_never_repeats_one_in_use_after_a_reload` (`ndjson.rs`): delete node `"0"` and edge `"e0"`,
+reload, and the next mints are `"3"` and `"e3"` with no duplicate; a supplied `"41"` makes the next mint `"42"`; and a
+rollback that pops slots a mint had already scanned past still sees a `"90"` supplied into one of them.
+
+**Mutants: 7, all killed.** Node minting from the slot count; edge minting from `next_eid`; the minted form never noted;
+the mint landing ON the id; the node scan skipped; the edge scan skipped; the rollback leaving the scan mark (killed
+only after the test reached the case: the first version of the test rolled back a single mint, which never leaves the
+mark ahead of the array).
+
 ## Item 3721: AUDIT (owner ruling Q11, the precondition) — every internal node/edge slot coupling, before a native free list reuses deleted slots. Nothing outside `store.rs` holds a slot across calls; inside it, six things must change, and one is NEW: slot order stands in for INSERTION order in values that reach the host
 
 The owner chose a free list (item 2865's option a) CONTINGENT ON this audit: list every internal id coupling and
@@ -134181,7 +134217,8 @@ into plain rows carrying EXTERNAL ids. So a free list cannot make anything outsi
    NEW node. `node_ext_id` / `edge_ext_id` read `node_ext` / `edge_ext` with no deleted check. `ext_to_edge` is built
    lazily first-eid-wins (`note_edge_ext` uses `or_insert`) and `edge_by_ext` checks liveness by scanning adjacency.
    All must be pruned on delete or overwritten on reuse.
-2. **Generated external ids are minted from slot counters.** `add_node` mints from `node_count` (the SLOT count, which
+2. (FIXED by item 3722, and it was already a live bug without any reuse: after a delete and a reload the next mint
+   reused an id in use.) **Generated external ids are minted from slot counters.** `add_node` mints from `node_count` (the SLOT count, which
    never decreases today); `add_edge` mints `e<next_eid>`; `render.rs:133` and `json_out.rs:660` print `e{eid}`, the raw
    slot, for an edge without an external id. Users keep these ids. Each must come from a counter that never goes down
    (the ruling names this) and the render fallback must not print a slot.

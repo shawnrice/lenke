@@ -2018,6 +2018,59 @@ mod tests {
         st2.add_node(&["User"], &[("name", s("b"))]);
         assert!(st2.check_required_for_label("User").is_err());
     }
+    /// Item 3722: a minted id never repeats one in use. The store minted from its SLOT count, and a
+    /// snapshot is compacted: delete node "0" of three, reload, and the two surviving slots made the
+    /// next insert "2" while a node "2" already existed — two nodes, one id, silently. Edges, minted
+    /// as "e<n>", had the same flaw. An id the user supplies in the minted form also moves the mint.
+    #[test]
+    fn a_minted_id_never_repeats_one_in_use_after_a_reload() {
+        let mut st = Builder::default().build();
+        let a = st.add_node(&["N"], &[]);
+        let b = st.add_node(&["N"], &[]);
+        let c = st.add_node(&["N"], &[]);
+        let e0 = st.add_edge(a, b, "R");
+        st.add_edge(b, c, "R");
+        st.add_edge(c, b, "R");
+        assert_eq!(st.edge_ext_id(e0).as_deref(), Some("e0"));
+        st.delete_node(a); // drops node "0" and edge "e0"; "e1" and "e2" survive
+        let mut re = from_ndjson(&snapshot(&st)).unwrap();
+        let fresh = re.add_node(&["N"], &[]);
+        let ids: Vec<String> = re
+            .nodes_with_label("N")
+            .iter()
+            .map(|&i| re.node_ext_id(i).unwrap().to_string())
+            .collect();
+        let mut uniq = ids.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(
+            uniq.len(),
+            ids.len(),
+            "duplicate node id after reload: {ids:?}"
+        );
+        assert_eq!(re.node_ext_id(fresh).as_deref(), Some("3"));
+        let (x, y) = (re.node_by_ext("1").unwrap(), re.node_by_ext("2").unwrap());
+        let fresh_e = re.add_edge(x, y, "R");
+        assert_eq!(
+            re.edge_ext_id(fresh_e).as_deref(),
+            Some("e3"),
+            "e1, e2 live"
+        );
+        // A user-supplied id in the minted form moves the mint past it.
+        re.add_node_with_id("41", &["N"], &[]);
+        let next = re.add_node(&["N"], &[]);
+        assert_eq!(re.node_ext_id(next).as_deref(), Some("42"));
+        // A rollback pops slots the last mint already scanned past. An id later supplied into one of
+        // those slots must still be seen: here "90" lands below the scan mark the rolled-back mint left.
+        re.begin();
+        re.add_node_with_id("x", &["N"], &[]);
+        re.add_node(&["N"], &[]); // a mint: the scan mark passes both new slots
+        re.rollback(); // pops both
+        re.add_node_with_id("90", &["N"], &[]);
+        re.add_node_with_id("y", &["N"], &[]);
+        let after = re.add_node(&["N"], &[]);
+        assert_eq!(re.node_ext_id(after).as_deref(), Some("91"));
+    }
     fn n(x: f64) -> Value {
         Value::Num(x)
     }
