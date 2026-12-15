@@ -1697,6 +1697,11 @@ export const shortestKWalk = function* (
 
   // endpoint -> its trails as { walk, len }, in discovery order.
   const perEnd = new Map<Vertex, { walk: TrailEnd; len: number }[]>();
+  // Every walk from this seed is HELD until the k shortest per end are known, so the row cap
+  // applies here (item 3720, owner ruling Q9: the row cap where rows are actually held). Per seed,
+  // as native's `SHORTEST k` counts it; `trailEnds` counts the hops.
+  let held = 0;
+  const cap = graph.limits.trailRows;
 
   for (const walk of trailEnds(graph, seed, rel, rel.quantifier!, {
     mode: pattern.mode ?? 'trail',
@@ -1704,6 +1709,15 @@ export const shortestKWalk = function* (
     params,
     wantPath: true,
   })) {
+    held += 1;
+
+    if (held > cap) {
+      throw new LenkeError(
+        'Shortest-path trail enumeration exceeded the trail row limit; add a tighter bound',
+        { code: ErrorCode.ResourceExhausted },
+      );
+    }
+
     const bucket = perEnd.get(walk.end);
     const entry = { walk, len: walk.edges.length };
 

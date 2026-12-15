@@ -134162,6 +134162,71 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3720: FIXED (owner ruling Q9, part 4 — the last) — `SHORTEST k` both walks and holds, so it gets both guards per source in both engines: TS gains the row cap (it had only hops), native gains the hop budget (it had only rows) and its row cap stops admitting one trail fewer than its limit. Q9 is complete. Cost: none measurable
+
+**Where TS holds var-length rows.** The general TS matcher STREAMS: `trailEnds` / `trailEndsUnit` are generators, and
+`allWalk` and `anyWalk` yield each row as it is found (`anyWalk` holds a seen-SET of vertices, bounded by |V|). The one
+place TS holds the rows of an expansion is `shortestKWalk`: every walk from a seed goes into `perEnd` until the k
+shortest per end are known. So by the owner rule (the row cap applies where rows are actually held) that is the one
+place TS gets the row cap. Native's materializing `CollectEmit` already had it.
+
+**What each engine had before.**
+
+```text
+                                   TS                       native
+  SHORTEST k, hops per source      yes (trailEnds)          NONE
+  SHORTEST k, trails held          NONE                     yes, but limit N admitted N - 1
+```
+
+- Native's `collect_trails` started its counter AT the limit and refused when it reached zero, so holding exactly
+  `trailRows` trails refused. Every other route refuses only ABOVE the limit (`keep.len() > budget`).
+- Native counted no hops there, so a walk that holds few trails ran unbounded: `{7,7}` over paths that all dead-end at
+  depth 6 walks 5,460 hops from one source and holds nothing.
+
+**The fix.**
+
+- Native: `collect_trails` takes a `TrailBudget { rows_left, hops_left }`, each starting at its limit PLUS ONE. A hop
+  is counted after the type, predicate and reuse tests, where the TS walker counts one. A trail is counted BEFORE it is
+  cloned in, so the one over the cap is never held. Separate messages name the knob that fired.
+- TS: `shortestKWalk` counts the walks it buffers per seed and throws `ResourceExhausted` above `trailRows`.
+
+**Thresholds now** (30 vertices, edges to the next three):
+
+```text
+                                                 trailHops ts/native   trailRows ts/native
+  SHORTEST 2 (x)-[:R]->{1,3}(y) RETURN x, y      39 / 39               39 / 39   (native was 40)
+  p = SHORTEST 2 {1,4} RETURN count(*)           120 / 120             120 / 120
+  SHORTEST 1 GROUP {2,3} RETURN x, y             39 / 1                36 / 1
+```
+
+The last row is the accepted asymmetry, the other way round from item 3719's: native answers `SHORTEST 1 GROUP` from a
+shortest-path BFS (computed, no hops, no held trails) while TS enumerates every trail. It is an OPEN LEVER for TS, which
+could compute it the same way.
+
+**Priced.** 3,000 vertices, fanout 4, `MATCH SHORTEST 2 (x)-[:R]->{1,4}(y) RETURN count(*)` (1,015,719 rows, equal in
+every run), one arm per process, median of 11 after 3 warm-up, three alternated rounds; the TS arms asserted distinct
+by counting the new guard (0 / 1):
+
+```text
+              pre                    post
+  native      128.07 129.04 127.89   129.06 130.96 130.31
+  TS          268.59 278.19 271.49   264.01 269.92 274.90
+```
+
+Native +1-1.5%, TS level: one decrement next to a trail clone, one increment next to a `Map` lookup.
+
+**Tests.** `trail-limits-split-q9.test.ts` gains the SHORTEST k suite: `trailHops` 39 answers and 38 refuses, `trailRows`
+39 answers and 38 refuses, in both engines with equal row counts; and the dead-end walk that holds nothing, 5,460
+answers `0` rows and 5,459 refuses, in both.
+
+**Mutants: 6, all killed.** Native: no hop counted; the old row off-by-one restored; a hop off-by-one; the hop error not
+reported. TS: no row cap; the row cap off by one.
+
+**Q9 IN FULL** (items 3717-3720): two knobs, `trailHops` per source on every route that walks and `trailRows` where an
+expansion's rows are held, always refusing and never truncating. Arithmetic routes take neither. Where one engine
+computes and the other walks, the two can disagree near the limit, by the owner's rule; each such place is recorded as a
+lever (items 3719 and 3720).
+
 ## Item 3719: FIXED (owner ruling Q9, part 3) — every remaining route that WALKS paths to answer a count, a fold or a DISTINCT now counts `trailHops`: native's lean count/fold walker (`varlen_scan_walk`) and distinct-endpoint walk (`DistinctEndpointEmit`), TS's ACYCLIC and `min >= 2` TRAIL reached-set DFS. Where both engines walk they now refuse at the same hop. Priced to the noise floor after two rejected forms
 
 **The census.** For each count / fold / DISTINCT shape, the smallest `trailHops` at which each engine answers, and its
@@ -134270,8 +134335,11 @@ What remains, +4% on two DISTINCT walks, is at the noise floor for a single fixt
 - EQUIVALENT: the fold walking the remaining sources after one is blown. It declines either way; the extra work is
   bounded by the budget per source and paid only by a query that is refusing.
 
-**Not done here.** Native refuses `g.V().repeat(out('R').simplePath()).times(n).count()` at every limit up to 10,000,000,
-so its error is not the hop budget; noted for its own look. The TS row cap where TS holds rows is Q9's last part.
+**Not done here.** Native refuses `g.V().repeat(out('R').simplePath()).times(n).count()` at every limit up to 10,000,000.
+LOOKED AT (after this entry was first written): it is a PARSE refusal, `expected RParen at token 12`. Native's Gremlin
+parser accepts `simplePath()` only at the top level of a traversal, not inside a `repeat()` body, while TS runs it there
+(item 3703 measures `repeat(both().simplePath())`). A native coverage gap, OPEN; not a budget question. The TS row cap is
+item 3720.
 
 ## Item 3718: FIXED (owner ruling Q9, part 2) — native's streaming var-length route (`RETURN y.k`, Gremlin `repeat(...).values(k)`) walked with NO hop budget, so it answered where TS refused, and a walk emitting nothing ran unbounded; it now counts `trailHops` like every walking route. Cost: none measurable
 
@@ -134349,7 +134417,7 @@ cargo 1603 + 4 + 13 + 727; native 3244, gremlin 12333; `bun run fuzz` 57/0. TS s
   fallback and the distinct-endpoint walk, plus whatever TS count routes walk rather than compute. Each needs checking
   for whether it walks.
 
-## Item 3717: SHIPPED (owner ruling Q9, part 1 of 4) — `limits.trail` split into `trailHops` (per source, the stall guard) and `trailRows` (per expansion, the OOM guard) in both engines; `trail` kept as a write-only alias setting both. Every existing read site now reads the knob its quantity names. No answer moves at the defaults
+## Item 3717: SHIPPED (owner ruling Q9, part 1 of 4; parts 2-4 DONE at items 3718-3720) — `limits.trail` split into `trailHops` (per source, the stall guard) and `trailRows` (per expansion, the OOM guard) in both engines; `trail` kept as a write-only alias setting both. Every existing read site now reads the knob its quantity names. No answer moves at the defaults
 
 The ruling: two knobs, always refuse, never truncate. `trailHops` applies on EVERY path, including the lean count walkers, with
 their hot-loop cost priced first. `trailRows` applies on materializing paths, and TS gains the row cap. Whether the

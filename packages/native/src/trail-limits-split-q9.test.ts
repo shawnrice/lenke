@@ -309,3 +309,83 @@ suite(
     }
   },
 );
+
+// Item 3720: `SHORTEST k` both WALKS (every trail from a seed) and HOLDS (each one, until the k
+// shortest per end are known), so both guards apply, per source, in both engines. Before, TS had no
+// row cap there, native counted no hops there, and native's row cap admitted one trail fewer than
+// its limit. 30-vertex ring, `{1,3}`: each source walks 39 hops and holds 39 trails.
+suite('Q9: SHORTEST k counts hops and caps held trails, per source, in both (item 3720)', () => {
+  const Q = 'MATCH SHORTEST 2 (x)-[:R]->{1,3}(y) RETURN x, y';
+
+  test('trailHops: 39 answers, 38 refuses', () => {
+    const ok = run({ trailHops: 39 }, Q);
+    expect(ok.native).toBe(ok.ts);
+    expect(ok.ts).toEqual(expect.any(Number));
+    expect(run({ trailHops: 38 }, Q)).toEqual({ ts: OVER, native: OVER });
+  });
+
+  test('trailRows: a limit of 39 admits 39 trails, 38 refuses', () => {
+    const ok = run({ trailRows: 39 }, Q);
+    expect(ok.native).toBe(ok.ts);
+    expect(ok.ts).toEqual(expect.any(Number));
+    expect(run({ trailRows: 38 }, Q)).toEqual({ ts: OVER, native: OVER });
+  });
+
+  // A walk that holds NOTHING: every path from the one source dead-ends at depth 6, so `{7,7}`
+  // keeps no trail while walking 4 + 16 + ... + 4^6 = 5460 hops. The row cap cannot see it.
+  test('a walk holding nothing still stops at trailHops', () => {
+    const layered: string[] = [
+      JSON.stringify({ type: 'node', id: 's', labels: ['S'], properties: {} }),
+    ];
+    let prev = ['s'];
+    let e = 0;
+
+    for (let l = 0; l < 6; l++) {
+      const layer = [0, 1, 2, 3].map((i) => `l${l}_${i}`);
+
+      for (const id of layer) {
+        layered.push(JSON.stringify({ type: 'node', id, labels: ['L'], properties: {} }));
+      }
+
+      for (const from of prev) {
+        for (const to of layer) {
+          layered.push(
+            JSON.stringify({
+              type: 'edge',
+              id: `e${e++}`,
+              from,
+              to,
+              labels: ['R'],
+              properties: {},
+            }),
+          );
+        }
+      }
+
+      prev = layer;
+    }
+
+    const DOC = layered.join('\n');
+    const dead = 'MATCH SHORTEST 2 (x:S)-[:R]->{7,7}(y) RETURN x, y';
+    const at = (trailHops: number): unknown[] => {
+      const settle = (f: () => unknown): unknown => {
+        try {
+          return (f() as unknown[]).length;
+        } catch (err) {
+          return (err as { code?: unknown }).code;
+        }
+      };
+      using native = graphFromNdjson(createFfiEngineBackend(LIB), DOC, { limits: { trailHops } });
+
+      return [
+        settle(() =>
+          tsQuery(tsDeserialize(DOC, 'ndjson', new Graph({ limits: { trailHops } })), dead),
+        ),
+        settle(() => native.query(dead)),
+      ];
+    };
+
+    expect(at(5460)).toEqual([0, 0]);
+    expect(at(5459)).toEqual([OVER, OVER]);
+  });
+});

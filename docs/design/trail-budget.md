@@ -7,7 +7,8 @@
 > maps which paths still run neither guard. Item 3719 then gave the hop guard to every remaining route that WALKS
 > (native's lean count/fold walker and distinct-endpoint walk; TS's ACYCLIC and `min >= 2` TRAIL reached-set DFS), under
 > the owner's rule that a guard protects work actually done: a count or set COMPUTED without walking takes no hops. The
-> table in §3 is updated; the analysis below is kept as the record of why.
+> table in §3 is updated. Item 3720 gave `SHORTEST k` both guards in both engines (TS lacked the row cap, native the
+> hop budget). The analysis below is kept as the record of why.
 
 You said the budget has to exist because a var-length expansion can fan out without bound and
 either stall or OOM us. That is right, and it is the reason this note is not arguing about whether

@@ -1896,6 +1896,21 @@ pub(super) fn edge_pred_ok(pred: Option<&Expr>, store: &Store, eid: u32) -> bool
 /// Endpoint → its trails as `(length, node chain, edge chain)`, in discovery order.
 type TrailsByEnd = FnvMap<u32, Vec<(u32, Vec<u32>, Vec<u32>)>>;
 
+/// The two per-source guards on `SHORTEST k`'s trail enumeration, which both WALKS and HOLDS:
+/// hops taken (`limits.trail_hops`, the stall guard) and trails held (`limits.trail_rows`, the OOM
+/// guard). Each starts at its limit PLUS ONE and the enumeration stops when either reaches zero, so a
+/// limit of N admits exactly N, as every other route's `> limit` test does (item 3720).
+pub(super) struct TrailBudget {
+    pub(super) rows_left: u64,
+    pub(super) hops_left: u64,
+}
+
+impl TrailBudget {
+    fn spent(&self) -> bool {
+        self.rows_left == 0 || self.hops_left == 0
+    }
+}
+
 /// `SHORTEST k [GROUP]` (k >= 2): enumerate every TRAIL from each source (no edge
 /// reuse → finite), group by endpoint, order each endpoint's trails by (length,
 /// discovery), then keep the first `k` (plain) or every trail whose length is among
@@ -1947,9 +1962,14 @@ pub(super) fn shortest_k_path(
         // The materialized-trail ceiling (`limits.trail_rows`, the OOM guard), applied per source
         // row exactly as the var-length guard is (item 373). Before this, `SHORTEST k` was the one
         // traversal shape with no bound on how many trails it could materialize. It counts
-        // trails HELD, so it is the row knob, not the hop knob.
+        // trails HELD, so it is the row knob. It also WALKS, so it counts hops too (item 3720):
+        // before, a walk that held few trails ran unbounded, and a limit of N admitted N - 1 trails.
         let budget = store.limits().trail_rows;
-        let mut left = budget;
+        let hops = store.limits().trail_hops;
+        let mut left = TrailBudget {
+            rows_left: budget.saturating_add(1),
+            hops_left: hops.saturating_add(1),
+        };
 
         collect_trails(
             store,
@@ -1967,7 +1987,14 @@ pub(super) fn shortest_k_path(
             &mut left,
         );
 
-        if left == 0 {
+        if left.hops_left == 0 {
+            return Err(format!(
+                "E_RESOURCE_EXHAUSTED: shortest-path trail enumeration exceeded the trail limit \
+                 of {hops} hops from a single source; add a tighter bound/`LIMIT`, make the \
+                 pattern more selective, or raise the limit (limits.trailHops)"
+            ));
+        }
+        if left.rows_left == 0 {
             return Err(format!(
                 "E_RESOURCE_EXHAUSTED: shortest-path trail enumeration exceeded the trail limit \
                  of {budget} trails from a single source; add a tighter bound/`LIMIT`, make the \
@@ -2094,17 +2121,20 @@ pub(super) fn collect_trails(
     node_stack: &mut Vec<u32>,
     edge_stack: &mut Vec<u32>,
     per_end: &mut TrailsByEnd,
-    budget: &mut u64,
+    budget: &mut TrailBudget,
 ) {
-    if *budget == 0 {
+    if budget.spent() {
         return;
     }
     if len >= min {
+        budget.rows_left -= 1;
+        if budget.rows_left == 0 {
+            return; // one trail over the cap: refuse rather than hold it
+        }
         per_end
             .entry(v)
             .or_default()
             .push((len, node_stack.clone(), edge_stack.clone()));
-        *budget -= 1;
     }
     if len == max {
         return;
@@ -2136,6 +2166,12 @@ pub(super) fn collect_trails(
         if is_inc && drop_loop && a.nbr == v {
             continue;
         }
+        // A hop, counted where the TS walker counts one: after the type, predicate and reuse
+        // tests, which are free.
+        budget.hops_left -= 1;
+        if budget.hops_left == 0 {
+            return;
+        }
         used.push(a.eid);
         node_stack.push(a.nbr);
         edge_stack.push(a.eid);
@@ -2161,7 +2197,7 @@ pub(super) fn collect_trails(
         // Unwind the whole DFS once the budget is gone rather than finishing this node's
         // remaining neighbours: the caller is going to fault, and every further trail is work
         // thrown away.
-        if *budget == 0 {
+        if budget.spent() {
             return;
         }
     }
