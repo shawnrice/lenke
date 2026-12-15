@@ -134162,6 +134162,33 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3726: PRICED, NOT BUILT (owner ruling Q11, step 4: "edges if measured worthwhile") — after node reuse (item 3725), edge churn leaves about 25 B per churned edge, against ~250 B per churned node+edge pair before. An edge free list would also have to re-derive four couplings, so it is judged NOT worth it at that size. Open for the owner to overrule
+
+**The measurement** is item 3725's churn probe: 24 rounds of 20,000 node+edge inserts and their deletes.
+
+- Post-reuse RSS still grows about 0.5 MB a round after round 8: +26 MB at r8, +31 at r16, +34 at r24.
+- That is the per-EID arrays, which still append: `edge_etype` (4 B), `edge_ends` (8 B), `edge_has_extra` (1 B) and
+  `edge_ext` (a `GStr`, 16-24 B).
+- Their property cells are already reclaimed (item 3724's sweep), and the adjacency entries are freed with the edge.
+
+So the remaining cost is about 25-35 B per edge EVER created: 25-35 MB per million churned edges, against a store whose
+live edges cost far more each.
+
+**What edge reuse would have to re-derive**, beyond the node work (item 3721's audit, applied to eids):
+
+- **Edge insertion ORDER is a value input.** PageRank's sums run in eid order, which is TS's edge insertion order, and
+  `g.E()`'s rows come in eid order. Reuse needs an edge insertion sequence and every eid-ordered reader moved onto it,
+  the node work again.
+- **`ext_to_edge` is lowest-eid-wins** (`note_edge_ext`), and `edge_by_ext` relies on it to resolve a reused id. A
+  reused low eid would win over a live duplicate it should not.
+- **A reused eid must have its cells swept first.** Item 3724's sweep is bulk and deferred, so reuse waits on it or
+  forces a per-eid drop: the probe cost item 3723 priced at 3-4x.
+- **The edge-type index and the interval index** key on eids and rebuild per node; both need write-in-place.
+
+**Not built.** The ruling made it conditional on the measurement, and at ~25 B per churned edge the measurement says
+the risk is not repaid. A long-running, edge-churning host can still reclaim everything with an `encode` / `decode`
+round trip. If a workload shows edge churn dominating memory, this entry is the starting map.
+
 ## Item 3725: BUILT (owner ruling Q11, step 3) — native reuses deleted NODE slots. Under item 2865's churn, RSS after 24 rounds goes 119 MB -> 34 MB and the slot count stays at the live size (21,000, not 481,000). Values ranked by insertion order now read a per-slot insertion sequence, so they still match TS. Also FIXED, found by the new churn fuzzer: a rolled-back `DETACH DELETE` of a node with a self-loop restored it one in-edge short (native, pre-existing). OPEN for the owner: rollback-restore ORDER differs between the engines (pre-existing)
 
 **What reuse needed** (item 3721's audit, points 1, 3-6):
