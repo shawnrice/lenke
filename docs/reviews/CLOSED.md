@@ -134162,6 +134162,66 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3721: AUDIT (owner ruling Q11, the precondition) — every internal node/edge slot coupling, before a native free list reuses deleted slots. Nothing outside `store.rs` holds a slot across calls; inside it, six things must change, and one is NEW: slot order stands in for INSERTION order in values that reach the host
+
+The owner chose a free list (item 2865's option a) CONTINGENT ON this audit: list every internal id coupling and
+confirm each is pruned on delete. Read-only. `store.rs` read directly; the rest of the crate and the TS host wrapper
+(`packages/native/src`) by two delegated read-only passes, their load-bearing claims re-checked in the code.
+
+**No holder outside `store.rs` keeps a slot past the call that made it.** Prepared plans and the parse caches hold
+`Plan`s, which never contain a slot (`Value::Node` / `Value::Edge` are built only at run time). `count_memo` is keyed by
+plan text and stamped with `(version, rollbacks)`. There are no result cursors at the ABI: `lnk_query`, `lnk_command` and
+`prepared_run` render inside the call. The TS wrapper has no element handles and no identity maps: every read decodes
+into plain rows carrying EXTERNAL ids. So a free list cannot make anything outside the store read the wrong element.
+
+**Inside `store.rs`, what a reused slot would expose today:**
+
+1. **External-id maps are not pruned on delete.** `delete_node_inner` leaves `ext_to_node[ext]` in place; `node_by_ext`
+   filters it only by `deleted[id]`. Under reuse that filter passes and the deleted node's external id resolves to the
+   NEW node. `node_ext_id` / `edge_ext_id` read `node_ext` / `edge_ext` with no deleted check. `ext_to_edge` is built
+   lazily first-eid-wins (`note_edge_ext` uses `or_insert`) and `edge_by_ext` checks liveness by scanning adjacency.
+   All must be pruned on delete or overwritten on reuse.
+2. **Generated external ids are minted from slot counters.** `add_node` mints from `node_count` (the SLOT count, which
+   never decreases today); `add_edge` mints `e<next_eid>`; `render.rs:133` and `json_out.rs:660` print `e{eid}`, the raw
+   slot, for an edge without an external id. Users keep these ids. Each must come from a counter that never goes down
+   (the ruling names this) and the render fallback must not print a slot.
+3. **Per-slot arrays are APPENDED, never written in place.** `add_node_with_id` / `add_node_bulk` push to `node_ext`,
+   every property column, `out_adj` / `in_adj`, the per-node edge-type maps, the interval index, `deleted`, and
+   `node_labels`. Reuse means overwriting each at the slot, and every column kind needs a write-at-index. Edge side:
+   `edge_etype`, `edge_ends`, `edge_has_extra`, `edge_extra`, `edge_ext`, and `edge_props` — which is NEVER pruned on
+   delete (a per-key `HashMap<eid, Value>` with no removal), so today a deleted edge's properties stay in memory, and
+   under reuse a new edge would inherit them.
+4. **Label buckets are SORTED by slot and searched by `binary_search`** (`store.rs` batch delete, `exec.rs:4299`,
+   `:4320`, `render.rs:513`, `is_labeled`). A reused slot is lower than the bucket's tail, so it must be inserted at its
+   sorted position, not pushed. That shifts the bucket: an insert cost under churn that appending never paid. If the
+   free list hands slots out in ASCENDING order, the common churn shape (delete a batch, insert a batch of the same
+   label) lands at the end anyway; interleaved churn pays the shift.
+5. **Rollback restores a deleted node IN PLACE** (`Undo::RestoreNode { id }`) and `Undo::AddNode` pops the highest
+   slot. A slot freed inside a transaction can be released only at COMMIT (the ruling names this), and undoing an add
+   into a reused slot must return it to the free list rather than pop.
+6. **NEW: slot order stands in for INSERTION order, including in VALUES.** Today the smallest slot is the oldest
+   element, and code relies on that beyond ordering:
+   - connected components take the SMALLEST SLOT as the representative (`algo.rs:166-180` WCC, `:1107` SCC); TS takes
+     the first-INSERTED vertex (`connected-components.ts:47`: "insertion index == native dense id"). Under reuse a low
+     slot holds a newer node and native's `componentId` would differ from TS's — a value divergence, not an order one.
+     Label propagation and peer pressure tie-break the same way (`algo.rs:667`, `:839`, `:851`), Dijkstra ties at
+     `:1563`;
+   - PageRank and closeness sum floats in ascending-slot order to stay bit-identical with TS's insertion order
+     (`algo.rs:331-334` "live eids, ascending = edge-insertion order", `:554`, `:1025`, `:1264`);
+   - `edge_by_ext`'s lowest-eid-wins reproduces the ascending scan.
+     Keeping VALUES equal across engines is the standing contract, so a free list needs an insertion SEQUENCE per slot
+     (a counter that never goes down), and these sites rank by it instead of by slot.
+
+**Order changes that are allowed.** Unordered `MATCH` / `g.V()` / `g.E()` results and exports (`ndjson.rs:102`,
+`binary.rs:299`, `codec.rs:122`) are in slot order; after a delete-then-add the new element appears where the old one
+was rather than at the end. Row order is unspecified by ruling (2026-11-22) and stays deterministic run to run. Tests
+that pin insertion order across a delete pin implementation behaviour and may move.
+
+**What this costs the build, beyond the ruling's list:** an 8-byte insertion sequence per slot plus a ranking by it in
+the algorithms (to be priced), sorted insertion into label buckets (to be priced against the ascending free-list
+order), and pruning `edge_props` on edge delete (a leak fix in its own right). The churn fuzzer against TS the ruling
+requires is what proves it.
+
 ## Item 3720: FIXED (owner ruling Q9, part 4 — the last) — `SHORTEST k` both walks and holds, so it gets both guards per source in both engines: TS gains the row cap (it had only hops), native gains the hop budget (it had only rows) and its row cap stops admitting one trail fewer than its limit. Q9 is complete. Cost: none measurable
 
 **Where TS holds var-length rows.** The general TS matcher STREAMS: `trailEnds` / `trailEndsUnit` are generators, and
