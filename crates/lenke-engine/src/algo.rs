@@ -1522,7 +1522,12 @@ fn betweenness_source(
             stack.push(v);
             let dv = dist[v as usize];
             for a in store.out(v) {
-                if !type_ok(a.eid) {
+                // A SELF-LOOP is never on a shortest path. At weight 0 it tied one (`nd == dist[v]`) and
+                // doubled `sigma[v]` MID-relaxation, so every neighbour relaxed after it inherited the doubled
+                // count: zero-weight betweenness depended on where the loop sat in the adjacency, which a
+                // rolled-back delete reorders differently in the two engines (owner ruling 2026-12-17).
+                // At any positive weight it never ties, so only that case changes. TS `sssp` twin.
+                if !type_ok(a.eid) || a.nbr == v {
                     continue;
                 }
                 let to = a.nbr;

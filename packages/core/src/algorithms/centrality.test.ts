@@ -80,6 +80,50 @@ describe('betweenness (Brandes)', () => {
     ]);
   });
 
+  // Owner ruling 2026-12-17, item 3729: a self-loop is never on a shortest path. At weight 0 it tied one and doubled
+  // the source's path count mid-relaxation, so the answer depended on where the loop sat in the edge order: with
+  // `0->1, 0->0, 0->2, 1->2` node 1 scored 1/3, with the loop first 1/2. Every position, and no loop, now give 0.5.
+  test('a zero-weight self-loop never counts as a shortest path, wherever it sits', async () => {
+    const orders: [string, string][][] = [
+      [
+        ['0', '0'],
+        ['0', '1'],
+        ['0', '2'],
+        ['1', '2'],
+      ],
+      [
+        ['0', '1'],
+        ['0', '0'],
+        ['0', '2'],
+        ['1', '2'],
+      ],
+      [
+        ['0', '1'],
+        ['0', '2'],
+        ['0', '0'],
+        ['1', '2'],
+      ],
+      [
+        ['0', '1'],
+        ['0', '2'],
+        ['1', '2'],
+      ],
+    ];
+
+    for (const order of orders) {
+      const g = graphFrom(
+        ['0', '1', '2'],
+        order.map(([from, to]) => [from, to, 'E', 0]),
+      );
+
+      expect(await betweenness({ weightProperty: 'w' }, g)).toEqual([
+        { node: '0', centrality: 0 },
+        { node: '1', centrality: 0.5 },
+        { node: '2', centrality: 0 },
+      ]);
+    }
+  });
+
   test('writeProperty writes each score back to its vertex', async () => {
     const g = graphFrom(
       ['1', '2', '3'],

@@ -273,30 +273,26 @@ suite('algorithm differential: random graphs agree across engines', () => {
 // ties by it, PageRank and betweenness pin their f64 sum order to it and betweenness samples its
 // pivots by it. The same random graph goes into both engines, then the same churn runs through
 // GQL on each: deletes, inserts that land in the freed slots, new edges, and rounds that roll back
-// (so a reused slot is handed back too). Then every algorithm, every config, byte-identical.
+// (so a reused slot is handed back, and a deleted node and its edges come back). Then every algorithm,
+// every config: the same values, floats to the precision contract (`sameValues`).
 type Churn = { live: Map<number, string>; next: number; queries: string[] };
 
 /**
- * One churn round from state `live`/`next`: its queries and the state it leaves. `deletes` is
- * false for a round that will be ROLLED BACK: undoing a delete restores the node and its edges,
- * and the two engines restore incident edges in different adjacency orders — TS re-adds each at
- * the end of its label buckets in reverse removal order, native restores the node's own lists
- * whole. That predates slot reuse, shows on order-sensitive values (zero-weight betweenness,
- * PageRank's last bits) and is OPEN for an owner decision (item 3725), so it is kept out of this
- * fuzzer, whose subject is the reuse. A rolled-back round still inserts — into freed slots — and
- * so still exercises handing a reused slot back.
+ * One churn round from state `live`/`next`: its queries and the state it leaves. A round that is
+ * ROLLED BACK deletes too (owner ruling 2026-12-17, item 3729). Undoing a delete restores the node
+ * and its edges, and the two engines restore incident edges in different ADJACENCY orders — TS
+ * re-adds each at the end of the edge order in reverse removal order, native restores the node's
+ * own lists whole. The owner ruled that this order is free, but the VALUES that depend on it are
+ * not. A float sum re-associated by it (PageRank's last bits) is within the precision contract
+ * (item 2401), so `sameValues` compares floats to that. Zero-weight betweenness was a VALUE that
+ * depended on it, through a self-loop counted as a shortest path; both engines now skip self-loops.
  */
-const churnRound = (
-  r: () => number,
-  live: Map<number, string>,
-  next: number,
-  deletes: boolean,
-): Churn => {
+const churnRound = (r: () => number, live: Map<number, string>, next: number): Churn => {
   const l = new Map(live);
   let n = next;
   const queries: string[] = [];
 
-  for (let k = int(r, 3); deletes && k >= 0 && l.size > 1; k--) {
+  for (let k = int(r, 3); k >= 0 && l.size > 1; k--) {
     const idx = pick(r, [...l.keys()]);
     queries.push(`MATCH (n) WHERE n.idx = ${idx} DETACH DELETE n`);
     l.delete(idx);
@@ -323,6 +319,50 @@ const churnRound = (
 };
 
 type Engine = { g: { transaction: (fn: () => void) => void }; run: (q: string) => unknown };
+
+/**
+ * The same VALUES, floats within the precision contract (item 2401, `closeEnough` in
+ * `hop-order-sensitive-aggregates.test.ts`): a relative 1e-9 sits ~3 orders above reassociation noise and ~4 below
+ * a dropped term. Everything else, including every integer, a component name and an error code, exactly. Row
+ * POSITION still counts: both engines list a restored node where its re-insertion put it.
+ */
+const sameValues = (a: unknown, b: unknown): boolean => {
+  if (typeof a === 'number' && typeof b === 'number') {
+    return Object.is(a, b) || Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+  }
+
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => sameValues(v, b[i]));
+  }
+
+  if (a !== null && b !== null && typeof a === 'object' && typeof b === 'object') {
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+
+    return (
+      ka.length === kb.length &&
+      ka.every((k, i) => k === kb[i]) &&
+      ka.every((k) =>
+        sameValues((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]),
+      )
+    );
+  }
+
+  return a === b;
+};
+
+/** `sameValues` over two rendered results; an error renders as `ERR <code>`, which is not JSON and compares exactly. */
+const sameResult = (a: string, b: string): boolean => {
+  if (a === b) {
+    return true;
+  }
+
+  try {
+    return sameValues(JSON.parse(a), JSON.parse(b));
+  } catch {
+    return false;
+  }
+};
 
 /** Run `queries` inside a transaction that throws, in each engine: the graph must not change. */
 const rolledBackInEach = (engines: Engine[], queries: string[]): void => {
@@ -370,7 +410,7 @@ suite('algorithm differential: random graphs agree across engines after CHURN', 
       try {
         for (let k = 0; k < 4; k++) {
           const rollBack = r() < 0.3;
-          const c = churnRound(r, live, next, !rollBack);
+          const c = churnRound(r, live, next);
           inserted += c.queries.filter((q) => q.startsWith('INSERT')).length;
 
           if (rollBack) {
@@ -402,7 +442,7 @@ suite('algorithm differential: random graphs agree across engines after CHURN', 
             const a = await run(() => algo.ts(c, tsG));
             const b = await run(() => algo.nat(natG, c));
 
-            if (a !== b && findings.length < 3) {
+            if (!sameResult(a, b) && findings.length < 3) {
               findings.push(
                 `${algo.name} ${JSON.stringify(c)}\n  ts:     ${a.slice(0, 300)}\n  native: ${b.slice(0, 300)}\n  graph:\n${ndjson}\n  churn:\n${script.join('\n')}`,
               );

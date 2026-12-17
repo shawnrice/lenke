@@ -406,6 +406,39 @@ fn betweenness_weighted_reroutes_dependency() {
     );
 }
 
+/// A self-loop is never on a shortest path (owner ruling 2026-12-17, item 3729). At weight 0 it tied one and doubled
+/// the source's path count MID-relaxation, so the answer depended on where the loop sat among the source's edges:
+/// with `0->1, 0->0, 0->2, 1->2` node 1 scored 1/3, with the loop first 1/2. A rolled-back delete moves the loop
+/// differently in the two engines. Now every position, and no loop at all, give 0.5.
+#[test]
+fn a_zero_weight_self_loop_never_counts_as_a_shortest_path() {
+    let build = |order: &[(u32, u32)]| {
+        let mut b = Builder::default();
+        for _ in 0..3 {
+            b.node(&["N"], &[]);
+        }
+        let mut st = b.build();
+        for &(from, to) in order {
+            let e = st.add_edge(from, to, "R");
+            st.set_edge_prop(e, "w", Value::Num(0.0));
+        }
+        st
+    };
+    let want = vec![(0, 0.0), (1, 0.5), (2, 0.0)];
+    for order in [
+        &[(0, 0), (0, 1), (0, 2), (1, 2)][..],
+        &[(0, 1), (0, 0), (0, 2), (1, 2)][..],
+        &[(0, 1), (0, 2), (0, 0), (1, 2)][..],
+        &[(0, 1), (0, 2), (1, 2)][..],
+    ] {
+        assert_eq!(
+            betweenness(&build(order), None, Some("w"), None, 1),
+            want,
+            "{order:?}"
+        );
+    }
+}
+
 #[test]
 fn astar_matches_dijkstra_distance() {
     // 0→1 (w=10), 0→2 (1), 2→1 (1): the shortest 0→1 is the light detour (2).
@@ -1271,6 +1304,10 @@ fn weighted_paths_read_the_same_weights_from_the_table() {
                 stack.push(v);
                 let dv = dist[v as usize];
                 for a in store.out(v) {
+                    // A self-loop is never on a shortest path (item 3729), in the oracle as in `betweenness_source`.
+                    if a.nbr == v {
+                        continue;
+                    }
                     let to = a.nbr;
                     let nd = dv + edge_weight(store, a.eid, key);
                     if nd < dist[to as usize] {

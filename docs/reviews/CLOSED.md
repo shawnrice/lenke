@@ -134162,6 +134162,81 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3729: SETTLED (owner ruling 2026-12-17, item 3725's open rollback-order question) — a rollback may leave rows and edges in a different ORDER, but the VALUES that order reaches must still agree: a component's name exactly, a float sum to the precision contract (item 2401). The one order-sensitive VALUE the churn fuzzer then found was zero-weight betweenness. It counted a self-loop as a shortest path, which doubled a node's path count mid-relaxation. Both engines now skip self-loops in the weighted search; no other answer changes and the cost is level. The churn fuzzer deletes in rolled-back rounds again
+
+**THE RULING.** The owner, on item 3725's question: "Order doesn't matter, so putting it back in a different order
+doesn't matter." On the values that ride on order: "Those don't count as order. If numbers sum differently it's past a
+decimal point that we guarantee." So:
+
+- a component's representative, Dijkstra's tie, betweenness and closeness are VALUES, and must match;
+- PageRank's last bits, re-associated by a different edge order, are within the precision contract;
+- the restore ORDER itself is free. Neither engine has to emulate the other's, which item 3725 had priced as fragile.
+
+**WHAT THE FUZZER FOUND.** With deletes back in rolled-back rounds and floats compared to the contract, 12 seeds of 12
+failed at first. Every PageRank finding was last-bit noise, which `sameValues` now accepts. Betweenness with
+`weightProperty: 'missing'` was not noise: v2 scored 1.9 in TS against 2.07 native.
+
+Minimized from 40 graph lines and 27 churn lines to 6 nodes, 6 edges and 4 statements. Node v13 has a self-loop and an
+edge to v2. A rolled-back `DETACH DELETE` of v13 puts both back: TS re-adds them at the end of the edge order in reverse
+removal order (edge, then loop), native restores v13's own list whole (loop, then edge).
+
+The mechanism:
+
+- A missing weight property reads as weight 0 in both engines.
+- In the weighted search a 0-weight self-loop TIES the node's own distance (`nd == dist[v]`), so `sigma[v] += sigma[v]`
+  doubles the node's path count in the middle of its own relaxation loop.
+- Every neighbour relaxed AFTER the loop inherits the doubled count. Before it, the original.
+- So the answer depended on where the loop sat in the node's edge list, which is exactly what a rollback reorders.
+
+With `0->1, 0->0, 0->2, 1->2` all at weight 0, node 1 scored 1/3; with the loop first, 1/2; without it, 1/2.
+
+**THE FIX.** A self-loop is never on a shortest path, so the weighted search skips it, in TS `sssp` (`centrality.ts`) and
+native `betweenness_source` (`algo.rs`).
+
+- At any POSITIVE weight a loop can never tie, so nothing else changes.
+- The unweighted BFS never counted one (`dist[to] == dv + 1` is false for `to == v`).
+- With the loop gone, an edge's position inside one node's list can no longer move a path count: `sigma[v]` is fixed
+  while `v` relaxes, and settle order is `(dist, insertion rank)` in both engines.
+- `algo/tests.rs`'s reference Brandes, the oracle for `weighted_paths_read_the_same_weights_from_the_table`, skips them
+  too.
+
+This is a VALUE change for one input class: a weighted betweenness over a graph with a zero-weight self-loop. The
+answer is now the loop-free graph's, where before it depended on insertion order. NetworkX's
+`_single_source_dijkstra_path_basic` has the same `elif dist == seen` arm and would count the loop the same way; no
+external reference fixes this value.
+
+**PRICE.** Native `algo_bench run`, three alternated rounds against HEAD built in a worktree:
+
+```text
+betweenness w   (2000 nodes)   PRE 467.07 463.26 462.11   POST 463.93 465.18 465.21   level
+closeness w     (2000 nodes)   PRE 406.05 407.24 406.52   POST 406.37 409.12 411.94   level (untouched)
+betweenness     (unweighted)   PRE 156.34 156.18 155.96   POST 158.33 157.33 158.31   untouched code; layout
+```
+
+**TESTS.**
+
+- `algo-fuzz.test.ts` churn suite:
+  - rolled-back rounds DELETE again;
+  - `sameValues` compares floats to a relative 1e-9 and everything else exactly;
+  - 12 random seeds and the 6 that failed are clean.
+- `a_zero_weight_self_loop_never_counts_as_a_shortest_path` (Rust) and its TS twin in `centrality.test.ts`: the loop
+  first, in the middle, last, and absent, all 0.5.
+
+| Mutant                                                            | Result                                  |
+| ----------------------------------------------------------------- | --------------------------------------- |
+| the native skip removed                                           | KILLED (the Rust test)                  |
+| the TS skip removed                                               | KILLED (the TS test)                    |
+| `stamp_restored_seq` removed (a restored node keeps its old rank) | KILLED by the churn fuzzer, 4 runs of 4 |
+
+GATES.
+
+- `cargo fmt --check` 0; clippy 0 without and with `capi`.
+- Rust 1641 + 4 + 13 + 727; core 576; native 3295.
+- `bun run fmt` / `lint` / `check` 0.
+- `bun run fuzz` 58 in four of five runs. In the third, every differential attempt hit the accepted GQL `AND` raise
+  asymmetry (`ANY SHORTEST ... WHERE (<false> AND <raising call>)`: TS `[]`, native `E_INVALID_VALUE`). That is
+  unrelated to this change and still awaits the owner's tolerance decision.
+
 ## Item 3728: BUILT (owner ruling 2026-12-17) — a Gremlin `math()` variable that is not a NUMBER RAISES in both engines, as TinkerPop does: a stored null, a string, a boolean or an element. A `by('k')` over an ABSENT key drops the traverser. Native now deals several `by()`s out to the variables in turn, as TS and TinkerPop do. On the way, native's streamed presence gate became a column read: `values(k).math(...).sum()` is 2.3x faster and `out().values(k).math(...).max()` 1.5x; the `by()` spelling pays +21% for the new drop
 
 **TinkerPop ground truth** (`podman run -i docker.io/tinkerpop/gremlin-console:3.7.3` and `:latest`, a TinkerGraph
@@ -134459,7 +134534,7 @@ live edges cost far more each.
 the risk is not repaid. A long-running, edge-churning host can still reclaim everything with an `encode` / `decode`
 round trip. If a workload shows edge churn dominating memory, this entry is the starting map.
 
-## Item 3725: BUILT (owner ruling Q11, step 3) — native reuses deleted NODE slots. Under item 2865's churn, RSS after 24 rounds goes 119 MB -> 34 MB and the slot count stays at the live size (21,000, not 481,000). Values ranked by insertion order now read a per-slot insertion sequence, so they still match TS. Also FIXED, found by the new churn fuzzer: a rolled-back `DETACH DELETE` of a node with a self-loop restored it one in-edge short (native, pre-existing). OPEN for the owner: rollback-restore ORDER differs between the engines (pre-existing)
+## Item 3725: BUILT (owner ruling Q11, step 3) — native reuses deleted NODE slots. Under item 2865's churn, RSS after 24 rounds goes 119 MB -> 34 MB and the slot count stays at the live size (21,000, not 481,000). Values ranked by insertion order now read a per-slot insertion sequence, so they still match TS. Also FIXED, found by the new churn fuzzer: a rolled-back `DETACH DELETE` of a node with a self-loop restored it one in-edge short (native, pre-existing). ~~OPEN for the owner: rollback-restore ORDER differs between the engines (pre-existing)~~ SETTLED at item 3729: order is free, values must match, and the one value it moved (zero-weight betweenness through a self-loop) is fixed
 
 **What reuse needed** (item 3721's audit, points 1, 3-6):
 
@@ -134524,7 +134599,7 @@ before the node's own in-list was captured for the undo record. A rolled-back `D
 in-degree one short, and `degree` disagreed with TS. Self-loops now skip that removal; the in-entry leaves with the
 node's own in-list. Test: `a_rolled_back_delete_restores_a_self_loop_in_both_lists`.
 
-**ALIGNED, and OPEN for the owner: what a rollback promises about ORDER (pre-existing).** Each engine undoes a delete
+**ALIGNED, and ~~OPEN for the owner~~ SETTLED at item 3729: what a rollback promises about ORDER (pre-existing).** Each engine undoes a delete
 differently:
 
 - TS re-adds the vertex at the END of its vertex map, and re-adds each incident edge at the end of its label buckets,
@@ -134541,7 +134616,8 @@ sequence, as TS's re-add does. The EDGE half is not aligned. Matching TS would m
 label-bucket order on restore, which is fragile. Restoring exact order in both engines is the other road, and would
 mean TS rebuilding its maps on rollback. Either is a semantics decision ("a rolled-back transaction changes nothing"
 would argue for exact restoration), so it is left to the owner. The churn fuzzer keeps rolled-back rounds to inserts,
-so it tests reuse rather than this.
+so it tests reuse rather than this. **Item 3729: the owner ruled order free and values binding. Rolled-back rounds delete again,
+and the one value this order moved (zero-weight betweenness, through a self-loop) is fixed.**
 
 **The churn fuzzer the ruling requires** (`algo-fuzz.test.ts`, "after CHURN"):
 

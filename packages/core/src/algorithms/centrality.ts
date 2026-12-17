@@ -187,6 +187,15 @@ const sssp = (csr: OutCsr, n: number, s: number): Sssp => {
 
       for (let j = csr.off[v]; j < csr.off[v + 1]; j++) {
         const to = csr.nbr[j];
+
+        // A SELF-LOOP is never on a shortest path. At weight 0 it tied one and doubled `sigma[v]` mid-relaxation,
+        // so the neighbours relaxed after it inherited the doubled count: zero-weight betweenness depended on
+        // where the loop sat in the edge order, which a rolled-back delete changes (owner ruling 2026-12-17). At
+        // any positive weight it never ties, so only that case changes. Native `betweenness_source` twin.
+        if (to === v) {
+          continue;
+        }
+
         const nd = dv + csr.w[j];
 
         if (nd < dist[to]) {
