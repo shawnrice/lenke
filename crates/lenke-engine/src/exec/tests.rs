@@ -38450,6 +38450,78 @@ fn streamed_fold_disabled_does_not_serve() {
     assert_eq!(fold_served(), before);
 }
 
+/// The streamed body's presence gate (`presence_keep`, owner ruling 2026-12-17's `math().by('k')` drop) keeps
+/// exactly the rows the materialized `Filter` keeps: absent rows drop, a STORED null stays (`present_at`), a repeated
+/// gate (`has('n')` beside `values('n')`) is one test, and an all-present block passes through. Every block size, against the streamed arm disabled; the streamed arm must serve each.
+#[test]
+fn a_streamed_presence_gate_keeps_what_the_materialized_filter_keeps() {
+    let mut b = Builder::default();
+    let (mut n_cnt, mut m_sum) = (0u32, 0f64);
+    for i in 0..200u32 {
+        let mut props: Vec<(&str, Value)> = Vec::new();
+        let x = f64::from(i);
+        if i % 11 == 0 {
+            // A stored null, set after the build below so the column stays TYPED (`nulls` bit, not a `Gen` null).
+        } else if i % 5 != 0 {
+            props.push(("n", Value::Num(x)));
+        }
+        if i % 5 != 0 || i % 11 == 0 {
+            n_cnt += 1;
+        }
+        if i % 3 != 0 {
+            props.push(("m", Value::Num(2.0 * x)));
+            m_sum += 2.0 * x + 1.0;
+        }
+        b.node(&["P"], &props);
+    }
+    let mut st = b.build();
+    for i in (0..200u32).step_by(11) {
+        st.set_prop(i, "n", Value::Null);
+    }
+    assert!(
+        matches!(st.column("n"), Some(crate::store::Column::Num { .. })),
+        "the stored nulls must sit in a typed column"
+    );
+    let cases: [(&str, Value); 5] = [
+        ("g.V().math('_ + 1').by('m').sum()", Value::Num(m_sum)),
+        // `values('n')`'s gate in the streamed body: a STORED null passes it (one row each), an absent `n` does not.
+        (
+            "g.V().values('n').math('1').sum()",
+            Value::Num(f64::from(n_cnt)),
+        ),
+        // A key no node carries keeps nothing: no row, where keeping every row would raise on the null read.
+        ("g.V().math('_ + 1').by('nope').count()", Value::Num(0.0)),
+        // `has('n')` beside `values('n')`'s gate: `And(exists n, exists n)`, one test.
+        (
+            "g.V().has('n').values('n').math('1').sum()",
+            Value::Num(f64::from(n_cnt)),
+        ),
+        (
+            "g.V().has('n').math('1').count()",
+            Value::Num(f64::from(n_cnt)),
+        ),
+    ];
+    for (q, want) in cases {
+        let plan = crate::gremlin::parse(q).unwrap();
+        let reference = with_fold_block(usize::MAX, || fold_render(&run(&plan, &st)));
+        assert_eq!(
+            reference,
+            format!("Flat {{ data: [{want:?}], ncols: 1 }}"),
+            "{q}"
+        );
+        for block in [1usize, 7, 64, 199] {
+            let before = fold_served();
+            let got = with_fold_block(block, || fold_render(&run(&plan, &st)));
+            assert_eq!(got, reference, "{q} at block {block}");
+            assert_eq!(
+                fold_served(),
+                before + 1,
+                "{q} at block {block}: not streamed"
+            );
+        }
+    }
+}
+
 /// A type fault in a LATE block must surface exactly as the materialized path raises it: the
 /// arm DECLINES on any error and the general aggregate re-runs. One string `k`, on the LAST
 /// vertex, so the first blocks fold cleanly before the fault.

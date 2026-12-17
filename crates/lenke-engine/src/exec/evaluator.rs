@@ -1976,6 +1976,28 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             }
             // Whether a `sum`/`mean`/`min`/`max(local)` has anything to reduce: false only for an EMPTY list (owner
             // ruling Q1, item 3727 — that traverser emits no row). A scalar is a one-element local list, a null too.
+            // A Gremlin `math()` variable must be a number (owner ruling 2026-12-17). A dense `Num` column holds no
+            // null, so it passes through untouched; anything else is checked row by row, and an element column —
+            // which `value_at` would read back as its id — raises as the element it is.
+            if name == "_gremlin_math_num" {
+                let arg = eval(&args[0], store, batch)?;
+                if matches!(arg, Col::Num(_)) {
+                    return Ok(arg);
+                }
+                let var = eval(&args[1], store, batch)?;
+                for i in 0..batch.rows() {
+                    let v = match &arg {
+                        Col::Nodes(ids) | Col::Edges(ids) if ids[i] != u32::MAX => {
+                            Value::Map(Default::default())
+                        }
+                        other => other.value_at(i),
+                    };
+                    if !matches!(v, Value::Num(_)) {
+                        super::scalar::call_scalar_checked(name, &[v, var.value_at(i)])?;
+                    }
+                }
+                return Ok(arg);
+            }
             if name == "list_nonempty" {
                 let arg = eval(&args[0], store, batch)?;
                 let out: Vec<Value> = (0..batch.rows())

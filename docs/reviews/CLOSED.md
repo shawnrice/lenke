@@ -129494,7 +129494,7 @@ read the result line, do not truncate it.
 **I wrote the mutation script with `cat >`,** which this repo's shell rules forbid outright. It
 worked only because the path was fresh — precisely the reliance the rule exists to remove.
 
-## Item 2499 — **THE `math()` AND `project()` FAMILIES HAD NO INSTRUMENT AT ALL, AND SIX ROWS OF 24 DIVERGE.** `math(` was not mentioned ONCE in `CLOSED.md`; natural log turns out to be a MUTUAL naming divergence, and I mischaracterized it three times before checking the adjacent spelling
+## Item 2499 — (the 6th owner decision, `math()` on a non-number, ~~open~~ SETTLED at item 3728: both engines raise) **THE `math()` AND `project()` FAMILIES HAD NO INSTRUMENT AT ALL, AND SIX ROWS OF 24 DIVERGE.** `math(` was not mentioned ONCE in `CLOSED.md`; natural log turns out to be a MUTUAL naming divergence, and I mischaracterized it three times before checking the adjacent spelling
 
 ### WHY THIS FAMILY
 
@@ -134162,6 +134162,146 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3728: BUILT (owner ruling 2026-12-17) — a Gremlin `math()` variable that is not a NUMBER RAISES in both engines, as TinkerPop does: a stored null, a string, a boolean or an element. A `by('k')` over an ABSENT key drops the traverser. Native now deals several `by()`s out to the variables in turn, as TS and TinkerPop do. On the way, native's streamed presence gate became a column read: `values(k).math(...).sum()` is 2.3x faster and `out().values(k).math(...).max()` 1.5x; the `by()` spelling pays +21% for the new drop
+
+**TinkerPop ground truth** (`podman run -i docker.io/tinkerpop/gremlin-console:3.7.3` and `:latest`, a TinkerGraph
+with `gremlin.tinkergraph.allowNullPropertyValues`; the two agree on every line):
+
+```text
+values('n').math('_ + 1')           n stored null      THROWS  The variable _ for math() step must resolve to a Number - it is instead of type null
+values('n').math('_ + 1')           n a string         THROWS  ... java.lang.String
+inject(true).math('_ + 1')                             THROWS  ... java.lang.Boolean
+math('_ + 1').by('n')               n stored null      THROWS
+math('_ + 1').by('n')               n ABSENT           []      (the traverser is dropped)
+...as('y').math('x + y').by('n')    y's n null         THROWS  The variable y ...
+...as('y').math('x + y').by('n')    y's n absent       []
+project('p').by('n').math('p + 1')  n null or absent   THROWS  The variable p ...
+out().values('n').math('_ * 2').sum()  one n null      THROWS
+inject(null).math('1 + 1')                             [2.0]   (no variable, nothing to check)
+```
+
+**Before, neither engine matched, and they disagreed with each other.**
+
+- TS read `Number(v)`, so a stored null was 0 (`_ + 1` answered `[1]`) and a string was NaN (rendered `null`).
+- Native propagated a null (`[null]`) and raised on a string.
+- An absent `by()` key answered `[null]` in both.
+- Native also IGNORED `by()` for a named variable: `math('x + y').by('n')` raised "arithmetic requires a number, got
+  a node", where TS answers.
+
+**THE CHANGE.**
+
+- **TS** (`executor/misc.ts`). `mathNumber(name, v)` raises with TinkerPop's wording and the shared type names
+  (`gremlinTypeName`).
+  - `mathStep`'s `resolve` records an absent `by()` (`NO_VALUE`) as a DROP and a non-number as a pending raise,
+    returning NaN meanwhile. A 0 would trip the division-by-zero fault first.
+  - After the expression, a drop wins, then the raise. TinkerPop drops `x + y` when `y` is absent even if `x` is a
+    string.
+  - The two shortcuts that evaluate `math` themselves call `mathNumber`. `math-values-reduce` raises in place;
+    `walk-count-reduce` declines on the raise, as it always did, so the generic step raises.
+- **Native** (`gremlin.rs`). Every variable read is wrapped in `_gremlin_math_num(read, 'name')`, which raises at run
+  time (`exec/scalar.rs`).
+  - The `by()` list is parsed in full and dealt out by `math_vars`, which mirrors TS `mathVars`: variables in order
+    of first appearance, function names excluded.
+  - A named variable reads through `tag_by_key`.
+  - The by-reads feed `key_present_gate`, so an absent key filters the row before the projection.
+  - A `by()` on a map entry is `E_NOT_IMPLEMENTED`; it was silently ignored before.
+  - The evaluator passes a dense `Col::Num` straight through, since it holds no null. An element column raises as
+    the element it is, because `value_at` would read it back as its id.
+
+**PRICE, AND THE LEVER IT EXPOSED.** Native A/B, one arm per process, min of 11, two alternated rounds, HEAD built in
+a worktree, arms asserted by symbol count:
+
+```text
+                                                 200k: before -> after      1M: before -> after
+math('_ * 2').by('n').sum()      THE COST          0.62 -> 0.75             3.12 -> 3.78   +21%
+math('_ * 2').by('n').count()                      0.50 -> 0.61             2.48 -> 3.11   +25%
+values('n').math('_ * 2').sum()                    1.76 -> 0.77             8.73 -> 3.85   2.3x faster
+has('n').math('_ * 2').by('n').sum()               1.78 -> 0.75             8.66 -> 3.71   2.3x faster
+out().values('n').math('_ + 1').max()              3.05 -> 1.98            15.35 -> 10.0   1.5x faster
+values('n').sum()                (control)         0.11 -> 0.11             0.56 -> 0.56
+```
+
+The first build was 3x on the `by()` row: 3.09 -> 8.93 ms at 1M. Two measurements located it:
+
+- The gate turned off, with the number check still on: 3.20. So the check costs ~3% and the FILTER was the rest.
+- The `has('n')` spelling, which always carried that filter, measured 8.57 BEFORE the change.
+
+So the cost was a pre-existing one: `pull_body`'s `Filter` arm ran a presence gate through the general evaluator and
+copied every block. The `values(k)` spelling had paid it all along, and that is why `values('n').math()` cost 2.8x
+`by('n')` before.
+
+`presence_keep` reads the gate straight off `presence_bits`, the same test as `try_filter_keep`, and passes an
+all-present block through without a copy. That took the `by()` row to 3.53. Each step in between was measured:
+
+```text
+first build (general evaluator)                          8.93
+keep from `try_filter_keep`, gather skipped when all     4.39
+all-present test before building the keep               3.89
+`presence_bits` hoisted, not `present_at` per row        3.53
+a general loop over N gates (reverted: 4.14)
+```
+
+What remains is one presence pass over the column, which the drop requires. An `And` of gates on ONE key
+(`has('n')` beside `values('n')`, merged by the optimizer) is taken. Gates on two different keys are NOT: a streamed
+fold's source already applies those (`endpoint_exists_conjuncts`, item 2700). A general arm here was built, traced
+and found unreachable from every Gremlin spelling tried, so it was removed.
+
+TS A/B on the same shapes at 200k (median of 11 after 3 warm-up reps, three alternated rounds):
+
+```text
+values  pre 3.69 to 4.32, post 3.62 to 3.67        by     pre 12.48 to 13.82, post 12.67 to 13.42
+walk    pre 6.17 to 6.51, post 6.27 to 6.53        named  pre 76.77 to 81.89, post 77.30 to 78.19
+```
+
+Every row is level within its own spread.
+
+**TESTS.**
+
+- `packages/native/src/math-non-number.test.ts`, NEW, 19 cross-engine rows. The expectations are TinkerPop's, and
+  both engines must give the value or raise `E_INVALID_VALUE` with the message.
+- `packages/gremlin/src/executor/math-non-number.test.ts`, NEW, 17 tests. They include an absent row BEFORE a present
+  one, the division-by-zero ordering, and the values-math shortcut raising when called directly.
+- `walk-count-math.test.ts` changed. Its fixture had stored nulls and strings whose answers were the old coercion.
+  The answers are now compared on an all-number fixture. Over nulls and over strings, both spellings must raise the
+  same message, and the rung must DECLINE when called directly.
+- Rust:
+  - `gremlin::tests::math_raises_on_a_non_number_and_drops_an_absent_by`;
+  - `exec::tests::a_streamed_presence_gate_keeps_what_the_materialized_filter_keeps`. It covers blocks 1, 7, 64 and
+    199 against the streamed arm disabled, asserting the arm served. Its stored nulls are set AFTER the build: a
+    builder null makes a `Gen` column, where the typed `nulls` bit under test does not exist.
+
+| Mutant                               | Result                                                                                  |
+| ------------------------------------ | --------------------------------------------------------------------------------------- |
+| null passes the native check         | KILLED (1)                                                                              |
+| any column skips the row check       | KILLED (1)                                                                              |
+| an element column reads as its id    | KILLED (1, after the vertex row was added)                                              |
+| no absent-key gate                   | KILLED (2)                                                                              |
+| every variable takes the first `by`  | KILLED (1)                                                                              |
+| only one `by` parsed                 | KILLED (1)                                                                              |
+| a named variable ignores its `by`    | KILLED (1)                                                                              |
+| `math_vars` keeps function names     | KILLED (1, after the `abs(x) + y` row was added)                                        |
+| presence ignores stored nulls        | KILLED (1, after the typed-null fixture)                                                |
+| presence always all-present          | KILLED (1)                                                                              |
+| an absent column keeps all           | KILLED (1)                                                                              |
+| a second key taken as the first      | SURVIVES: unreachable, as traced above; it keeps a wrong `And` on the general evaluator |
+| presence path off                    | SURVIVES: equivalent, speed only                                                        |
+| TS: a string passes `mathNumber`     | KILLED (31)                                                                             |
+| TS: an absent `by` not dropped       | KILLED (4)                                                                              |
+| TS: the deferred raise skipped       | KILLED (86)                                                                             |
+| TS: a non-number reads as 0          | KILLED (1)                                                                              |
+| TS: the values-math shortcut coerces | KILLED (61)                                                                             |
+| TS: the walk-count shortcut coerces  | KILLED (7)                                                                              |
+| TS: the drop flag never resets       | KILLED (1, after the absent-first row was added)                                        |
+
+GATES.
+
+- `cargo fmt --check` 0; clippy 0 without and with `capi`.
+- Rust 1640 + 4 + 13 + 727; `rewrite_fuzz` at 500000 seeds 0 failures (106 s).
+- `bun run fmt` / `lint` / `check` 0.
+- gremlin 12434 pass; native 3295 pass.
+- `bun run fuzz` 58 x 3. In run 2, differential seed 207982525 diverged once and passed on retry: the accepted
+  GQL `AND` raise asymmetry, unrelated.
+
 ## Item 3727: BUILT (owner ruling Q1) — Gremlin `sum` / `mean` / `min` / `max` over an EMPTY stream emit NO ROW, as TinkerPop does, in both engines; over a stream of only nulls they still answer `null`, and `count` stays `[0]`. Around them, every step behaves as TinkerPop's: a `group` drops the key, `project` omits it, `local` and `sum(local)` emit nothing, `coalesce` falls through, and `union` drops the arm. GQL keeps SQL's one row. Cost: TS level, native nothing on a non-null answer
 
 **TinkerPop ground truth** (`podman run -i docker.io/tinkerpop/gremlin-console:3.7.3` and `:latest`, the Modern graph;
@@ -134231,7 +134371,8 @@ A stored null is an element (`values(k)` emits it), which is why a stream of onl
 count/fold>)` and `where(<reducer>)`. Those shapes are TS-only, and the TS truth-table test pins them.
 
 **Seen on the way, NOT this change: `math` over a stored null DIVERGES.** `g.V().values('n').math('_ + 1')` answers
-`[1]` in TS and `[null]` in native, where `n` is a stored null. OPEN.
+`[1]` in TS and `[null]` in native, where `n` is a stored null. ~~OPEN.~~ **SETTLED at item 3728: both raise, as
+TinkerPop does.**
 
 **Tests.**
 
@@ -160919,16 +161060,17 @@ Cold reads ~390, two CSR builds (one per branch direction), against the generic 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8631 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3173: SHIPPED (~36x, TS Gremlin) — item 2951's walk-count reducer admits a bare `math(expr)` whose only variable is `_`, between `values(k)` and `sum` / `mean` / `min` / `max`, mapping each reached vertex's (or edge's) value before the weighting: `out().values(n).math('_ * 2').sum()` 304-331 ms -> 8.7 warm (474-557 -> 202-212 cold), at 200,000 vertices / fanout 8; identical answers. Census 3168's row
+## Item 3173: SHIPPED (~36x, TS Gremlin; ~~a stored null maps to `f(0)`~~ a non-number now RAISES, item 3728) — item 2951's walk-count reducer admits a bare `math(expr)` whose only variable is `_`, between `values(k)` and `sum` / `mean` / `min` / `max`, mapping each reached vertex's (or edge's) value before the weighting: `out().values(n).math('_ * 2').sum()` 304-331 ms -> 8.7 warm (474-557 -> 202-212 cold), at 200,000 vertices / fanout 8; identical answers. Census 3168's row
 
 ### THE CHANGE (`walk-count-reduce.ts`; `mathVars` exported from `misc.ts`)
 
 A `math` over `_` alone is a per-VALUE function, so `fold` applies it to each value before the weight multiplies it.
 It is exactly the generic step's arithmetic: `_` resolves to `Number(value)` (`mathStep`'s identity `by`), so:
 
-- a stored null maps to `f(0)` and is COUNTED, where the plain reducer skips nulls;
-- a numeric string coerces;
-- a non-numeric one gives NaN, which the exactness gate declines.
+- ~~a stored null maps to `f(0)` and is COUNTED, where the plain reducer skips nulls;~~
+- ~~a numeric string coerces;~~
+- ~~a non-numeric one gives NaN, which the exactness gate declines.~~
+- **Superseded at item 3728:** every non-number now raises, and the rung declines on the raise.
 
 The mapped value then meets the reducer's existing gates: safe integers and `Σ|x|·C ≤ 2^53` for `sum` / `mean`, and
 no `-0` or object for `min` / `max`. A raise inside `math` DECLINES, so the generic step raises the same fault.

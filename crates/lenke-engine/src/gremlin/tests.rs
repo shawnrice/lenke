@@ -448,6 +448,100 @@ fn math_reads_named_vars_from_project_row() {
     );
 }
 
+/// Owner ruling 2026-12-17: a `math()` variable that is not a number RAISES (TinkerPop 3.7.3: `The variable _ for
+/// math() step must resolve to a Number`), a `by('k')` over an ABSENT key drops the traverser, and the `by()`s are
+/// dealt out in turn to the variables in order of first appearance — a named variable once ignored its `by` here and
+/// raised on the raw node. The cross-engine twin is `packages/native/src/math-non-number.test.ts`.
+#[test]
+fn math_raises_on_a_non_number_and_drops_an_absent_by() {
+    let st = crate::ndjson::from_ndjson(
+        r#"{"id":"a","labels":["P"],"props":{"k":"a","n":null}}
+{"id":"b","labels":["P"],"props":{"k":"b","n":5}}
+{"id":"c","labels":["P"],"props":{"k":"c"}}
+{"id":"d","labels":["P"],"props":{"k":"d","n":"s"}}
+{"type":"edge","id":"e1","from":"b","to":"a","labels":["R"]}
+{"type":"edge","id":"e2","from":"b","to":"c","labels":["R"]}"#,
+    )
+    .unwrap();
+    // Each answer's first column, debug-printed (`Value` has no `PartialEq`).
+    let outcome = |q: &str| -> Result<Vec<String>, String> {
+        let plan = super::parse(q).unwrap_or_else(|e| panic!("parse gremlin `{q}`: {e}"));
+        crate::exec::try_run(&plan, &st)
+            .map(|r| r.rows.iter().map(|row| format!("{:?}", row[0])).collect())
+    };
+    let nums = |xs: &[f64]| -> Result<Vec<String>, String> {
+        Ok(xs.iter().map(|x| format!("{:?}", Value::Num(*x))).collect())
+    };
+    let raises = |q: &str, var: &str, got: &str| {
+        let err = outcome(q).expect_err(q);
+        let want =
+            format!("The variable {var} for math() step must resolve to a Number (got {got})");
+        assert!(err.contains(&want), "{q}: {err}");
+    };
+
+    raises("g.V().has('k','a').values('n').math('_ + 1')", "_", "null");
+    raises(
+        "g.V().has('k','d').values('n').math('_ + 1')",
+        "_",
+        "a string",
+    );
+    raises("g.V().has('k','a').math('_ + 1').by('n')", "_", "null");
+    raises("g.V().has('k','a').math('1 / _').by('n')", "_", "null");
+    // A vertex is not a number either (an element column must not read as its id).
+    raises(
+        "g.V().has('k','b').math('_ + 1')",
+        "_",
+        "an unsupported value",
+    );
+    // A function name is not a variable: `abs` takes no by(), so x reads `n` and y reads `k`.
+    raises(
+        "g.V().has('k','b').as('x').as('y').math('abs(x) + y').by('n').by('k')",
+        "y",
+        "a string",
+    );
+    raises(
+        "g.V().has('k','b').as('x').out().has('k','a').as('y').math('x + y').by('n')",
+        "y",
+        "null",
+    );
+    // Two by()s: x reads `n` (5), y reads `k` (a string).
+    raises(
+        "g.V().has('k','b').as('x').out().has('k','a').as('y').math('x + y').by('n').by('k')",
+        "y",
+        "a string",
+    );
+
+    assert_eq!(
+        outcome("g.V().has('k','c').math('_ + 1').by('n')"),
+        nums(&[])
+    );
+    assert_eq!(
+        outcome("g.V().has('k','b').math('_ + 1').by('n')"),
+        nums(&[6.0])
+    );
+    // Over every vertex: b answers, c drops, and the first null or string raises.
+    assert_eq!(
+        outcome("g.V().has('k', within('b','c')).math('_ * 2').by('n')"),
+        nums(&[10.0])
+    );
+    assert_eq!(
+        outcome("g.V().has('k','b').as('x').as('y').math('x * y').by('n')"),
+        nums(&[25.0])
+    );
+    // An absent by() drops the traverser even when another variable would raise.
+    assert_eq!(
+        outcome(
+            "g.V().has('k','b').as('x').out().has('k','c').as('y').math('x + y').by('k').by('n')"
+        ),
+        nums(&[])
+    );
+    // No variable, nothing to check.
+    assert_eq!(
+        outcome("g.V().has('k','a').values('n').math('1 + 1')"),
+        nums(&[2.0])
+    );
+}
+
 /// `values(k).dedup()` over every column representation — item 854's widened fast path.
 ///
 /// THREE MUTANTS SURVIVED THE WHOLE SUITE BEFORE THIS TEST: a constant date key, a `Num` key on

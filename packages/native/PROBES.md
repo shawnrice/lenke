@@ -3249,7 +3249,8 @@ TinkerPop's on lenke) rather than asserted:
   side rejects the other's spelling. Same class as item 2488's `startsWith`/`startingWith`.
 - **`cbrt` and `log2` are genuinely absent** from both lenke engines; TinkerPop has `cbrt(8)`=2.0
   and `log2(8)`=3.0.
-- **`math()` on a STRING returns NaN** where TinkerPop raises `IllegalStateException`.
+- ~~**`math()` on a STRING returns NaN** where TinkerPop raises `IllegalStateException`.~~ **SETTLED at item
+  3728 (owner ruling 2026-12-17): both engines now raise on any non-number `math()` variable, a stored null included.**
 - **`project()` with FEWER `by()`s than keys fills `{}`** where TinkerPop CYCLES the `by()` list:
   `project('n','a').by('name')` is `[n:marko, a:marko]` in TinkerPop, `{n:marko, a:{}}` in lenke.
 

@@ -108,8 +108,11 @@ cannot exist in a text-driven engine:
 Now at parity (previously TS-only):
 
 - **`math()`** — the Rust engine ships the same infix evaluator (`+ - * /`,
-  parens, `_`/`as_`-bound operands, cycling `by()` projection); non-numeric
-  operands fault on both engines.
+  parens, `_`/`as_`-bound operands, cycling `by()` projection). Every variable
+  must resolve to a NUMBER, as in TinkerPop: a stored null, a string, a boolean
+  or an element RAISES `E_INVALID_VALUE` (`The variable _ for math() step must
+resolve to a Number`) on both engines, and a `by('k')` over an ABSENT key
+  drops the traverser (owner ruling 2026-12-17, item 3728).
 - **`branch()`** — `branch(test).option(match, …)…option(none, …)`; the `none`
   default is TinkerPop's `Pick.none`. Routes each traverser by its test result.
 - **`regex`** predicate — same unanchored match semantics as JS `RegExp.test`

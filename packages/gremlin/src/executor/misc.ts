@@ -12,11 +12,12 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import type { By, Step } from '../ast.js';
 import {
-  byOr,
   evalBy,
   extend,
+  gremlinTypeName,
   isEdge,
   isVertex,
+  NO_VALUE,
   recallTag,
   type RunContext,
   type Traverser,
@@ -111,6 +112,21 @@ const mathCall = (name: string, a: number, b: number | undefined): number | unde
 const mathFault = (msg: string): LenkeError =>
   new LenkeError(`math: ${msg}`, { code: ErrorCode.InvalidValue });
 
+/**
+ * A `math()` variable's value, which must be a NUMBER: TinkerPop 3.7.3 raises `The variable _ for math() step must
+ * resolve to a Number` on a null, a string or a boolean (owner ruling 2026-12-17), where this engine once read
+ * `Number(v)` — a stored null as 0, a string as NaN. The native twin is `_gremlin_math_num` (`exec/scalar.rs`).
+ */
+export const mathNumber = (name: string, v: unknown): number => {
+  if (typeof v !== 'number') {
+    throw mathFault(
+      `The variable ${name} for math() step must resolve to a Number (got ${gremlinTypeName(v)})`,
+    );
+  }
+
+  return v;
+};
+
 /** Item 3619: the identity `by` a bare `math()` operand reads, shared rather than built per operand read. */
 const IDENTITY_MATH_BY: By = { kind: 'identity' };
 
@@ -128,6 +144,11 @@ export const mathStep = function* (
   // `hasLabel(Q).values(n).math(_ * 2).sum()`: a function and its scope per value). `evalMath` calls it synchronously,
   // before the `yield`, and never keeps it, so the traverser it reads is always the one being evaluated.
   let t: Traverser<unknown> = undefined as unknown as Traverser<unknown>;
+  // A `by()` that produced NOTHING (an absent property) drops the traverser (TinkerPop answers `[]`), and that wins
+  // over a non-number elsewhere in the same expression, so the raise waits until every variable has been read.
+  let dropped = false;
+  let notNumber: string | undefined;
+  let notNumberValue: unknown;
 
   // Resolve an operand name to a number, or `undefined` when unbound (the
   // parser may then fall back to a constant, else fault). `_` is the current
@@ -163,15 +184,43 @@ export const mathStep = function* (
       }
     }
 
-    // A no-value by() coerces to `undefined` → NaN (unchanged from before NO_VALUE;
-    // `Number(NO_VALUE)` would otherwise throw on the symbol).
-    return Number(byOr(evalBy(byFor(name), base, graph, ctx)));
+    const v = evalBy(byFor(name), base, graph, ctx);
+
+    if (v === NO_VALUE) {
+      dropped = true;
+
+      return Number.NaN;
+    }
+
+    if (typeof v !== 'number') {
+      if (notNumber === undefined) {
+        notNumber = name;
+        notNumberValue = v;
+      }
+
+      // NaN, not 0: a 0 would trip the division-by-zero fault before the raise this variable owes.
+      return Number.NaN;
+    }
+
+    return v;
   };
 
   for (const current of stream) {
     t = current;
+    dropped = false;
+    notNumber = undefined;
 
-    yield extend(t, evalMath(step.expr, resolve));
+    const value = evalMath(step.expr, resolve);
+
+    if (dropped) {
+      continue;
+    }
+
+    if (notNumber !== undefined) {
+      mathNumber(notNumber, notNumberValue);
+    }
+
+    yield extend(t, value);
   }
 };
 
@@ -198,8 +247,8 @@ const notCompiled = (): never => {
  * It cannot be compiled in general, because the interleaved parser resolves each identifier AS it
  * parses. A name that resolves (an `as_` tag, a projected key) is a VARIABLE; otherwise it may be a
  * function call, a juxtaposed unary function or a constant. So the tree's SHAPE can depend on the
- * traverser. With `_` as the ONLY identifier it cannot: `_` always resolves (to `Number(...)` of the
- * current value, possibly NaN). The tree is fixed, and this builds it once.
+ * traverser. With `_` as the ONLY identifier it cannot: `_` always resolves (to the current value,
+ * which must be a number). The tree is fixed, and this builds it once.
  *
  * The closures keep the interleaved evaluator's ORDER: left operand, then right, then the zero check,
  * and one `resolve('_')` per occurrence, left to right. The faults are the same ones (division by

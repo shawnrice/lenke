@@ -5176,6 +5176,50 @@ fn chain_width(plan: &Plan) -> Option<usize> {
     }
 }
 
+/// The rows a presence gate keeps — one `PropertyExists`, or an `And` of them on ONE slot and key (the optimizer
+/// merges `has('n')` and `values('n')`'s gate into `And(exists n, exists n)`) — read off the column: `Some(None)`
+/// when every row passes, `Some(Some(keep))` otherwise, and `None` for any other predicate or a slot that is not a
+/// node column (the general evaluator's). Present = `present_at`: a stored null counts, the OPTIONAL sentinel does
+/// not — `try_filter_keep`'s test for this predicate, off `presence_bits` hoisted once.
+///
+/// Gates on DIFFERENT keys are not taken: a streamed fold's source already applies an `And` of them
+/// (`endpoint_exists_conjuncts`, item 2700), and a general arm for them here was unreachable from every
+/// Gremlin spelling tried, so its mutants could not be caught.
+fn presence_keep(pred: &Expr, store: &Store, batch: &Batch) -> Option<Option<Vec<usize>>> {
+    fn sole<'a>(e: &'a Expr, out: &mut Option<(usize, &'a str)>) -> bool {
+        match e {
+            Expr::And(a, b) => sole(a, out) && sole(b, out),
+            Expr::PropertyExists { slot, key } => match out {
+                None => {
+                    *out = Some((*slot, key.as_str()));
+                    true
+                }
+                Some(seen) => *seen == (*slot, key.as_str()),
+            },
+            _ => false,
+        }
+    }
+    let mut test = None;
+    if !sole(pred, &mut test) {
+        return None;
+    }
+    let (slot, key) = test?;
+    let Some(Col::Nodes(ids)) = batch.slots.get(slot) else {
+        return None;
+    };
+    let Some(column) = store.column(key) else {
+        return Some(Some(Vec::new()));
+    };
+    let (present, nulls) = column.presence_bits();
+    let has = |id: u32| {
+        id != u32::MAX && (present[id as usize] || (!nulls.is_empty() && nulls[id as usize]))
+    };
+    if ids.iter().all(|&id| has(id)) {
+        return Some(None);
+    }
+    Some(Some((0..ids.len()).filter(|&r| has(ids[r])).collect()))
+}
+
 /// Item 2700: the conjuncts of `pred` when it is an `And` of ONLY `PropertyExists` / `IsLabeled` tests,
 /// else `None` (a lone test is the existing arms').
 fn endpoint_exists_conjuncts(pred: &Expr) -> Option<Vec<&Expr>> {
@@ -7622,6 +7666,15 @@ fn pull_body(plan: &Plan, store: &Store, seed: &Batch) -> Result<Batch, String> 
                 let keep = filter_keep_ordered(&parts, store, &b)?;
 
                 return Ok(b.gather(&keep));
+            }
+            // A presence gate (`values(k)`, a `by('k')`, `has('k')`, or an `And` of them — the optimizer merges a
+            // `has('n')` and a `by('n')` gate into `And(exists n, exists n)`) straight off the columns, as the main
+            // `Plan::Filter` arm reads one, and a block where every row passes goes through without a copy.
+            if let Some(keep) = presence_keep(pred, store, &b) {
+                return Ok(match keep {
+                    None => b,
+                    Some(keep) => b.gather(&keep),
+                });
             }
 
             let mask = as_truth(&eval(pred, store, &b)?)?;

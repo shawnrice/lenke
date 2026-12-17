@@ -6,7 +6,7 @@ import { assertMutuallyComparable } from './aggregation.js';
 import { allPass } from './all-pass.js';
 import { chainCsrFor } from './count-shortcut.js';
 import { seekWorthTaking } from './index-seed.js';
-import { evalMath, mathVars } from './misc.js';
+import { evalMath, mathNumber, mathVars } from './misc.js';
 import { bare, vertexGateOf } from './vertex-gate.js';
 
 export { bare, gateChainOf, vertexGateOf } from './vertex-gate.js';
@@ -70,7 +70,8 @@ export const walkCountReduce = (plan: Plan, graph: Graph): unknown[] | undefined
   // Item 3514: ONE lookup reading a cell, not an arrow per value capturing it (census BA11 `out().values(n).math(_ * 2)
   // .sum()` made 200,000 scopes a query). `evalMath` is synchronous, so the cell holds the value being mapped.
   let current: unknown;
-  const lookup = (name: string): number | undefined => (name === '_' ? Number(current) : undefined);
+  const lookup = (name: string): number | undefined =>
+    name === '_' ? mathNumber('_', current) : undefined;
   const map =
     math === undefined
       ? undefined
@@ -665,8 +666,8 @@ const shapeOf = (
   const [values, maybeMath, ...afterMath] = tail.slice(g);
   /*
    * Item 3173: a `math(expr)` over `_` alone between `values(k)` and the reducer is a per-VALUE function, so it maps each
-   * reached vertex's value before the weighting. Exactly the generic step's arithmetic: `_` resolves to `Number(value)`
-   * (`mathStep`'s identity `by`), so a stored null is `f(0)` and is NOT skipped. Any other variable (a tag, a map entry,
+   * reached vertex's value before the weighting. Exactly the generic step's arithmetic: `_` resolves to the value, checked by `mathNumber`
+   * (`mathStep`'s identity `by`), so a stored null RAISES, as TinkerPop's does (owner ruling 2026-12-17). Any other variable (a tag, a map entry,
    * a constant name), or a `by`, keeps the generic step.
    */
   const math = mathOf(maybeMath);

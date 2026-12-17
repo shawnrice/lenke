@@ -262,6 +262,31 @@ fn math_lex(s: &str) -> Result<Vec<MathTok>, String> {
     Ok(out)
 }
 
+/// `read` checked to be a number at run time: TinkerPop raises on a null, string or boolean `math()` variable.
+fn math_num(read: Expr, name: &str) -> Expr {
+    Expr::Call {
+        name: "_gremlin_math_num".into(),
+        args: vec![read, Expr::Lit(Value::Str(name.into()))],
+    }
+}
+
+/// A `math()` expression's variables in order of first appearance: every name or `_` not called as a function. The
+/// order `by()` modulators are dealt out in; TS `mathVars` (`executor/misc.ts`) is the twin.
+fn math_vars(toks: &[MathTok]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        let name = match t {
+            MathTok::Underscore => "_".to_string(),
+            MathTok::Ident(n) if toks.get(i + 1) != Some(&MathTok::LParen) => n.clone(),
+            _ => continue,
+        };
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 fn math_const(name: &str) -> Option<f64> {
     match name {
         "pi" => Some(std::f64::consts::PI),
@@ -330,7 +355,15 @@ fn math_fn_name(name: &str) -> &str {
 struct MathParser<'a> {
     toks: Vec<MathTok>,
     pos: usize,
-    operand: &'a Expr,
+    /// The lowering `Parser`: a `by('k')` read off a tag's or the frontier's slot is its `tag_by_key`/`guarded_by_key`.
+    parser: &'a Parser,
+    /// The `by()` keys, applied round-robin to the expression's variables in order of first appearance (`vars`), as
+    /// TS `mathStep`'s `byFor` and TinkerPop's MathStep do. Empty: every variable reads its value itself.
+    bys: &'a [String],
+    vars: Vec<String>,
+    /// Every by-read the expression USES, for the absent-key gate: a `by('k')` whose property is missing drops the
+    /// traverser (TinkerPop 3.7.3 answers `[]`), where a present non-number raises.
+    by_reads: Vec<Expr>,
     labels: &'a std::collections::HashMap<String, usize>,
     /// The slot of the current frontier when it is a Map (a `project()`/`group()`/
     /// select-scope row). A named variable that is not a step-label reads its entry from
@@ -342,6 +375,24 @@ struct MathParser<'a> {
 impl MathParser<'_> {
     fn peek(&self) -> Option<&MathTok> {
         self.toks.get(self.pos)
+    }
+
+    /// Variable `name`'s value, read off `slot` through its round-robin `by()` (a tag's read when `tag` is set), and
+    /// checked to be a number at run time.
+    fn var_read(&mut self, name: &str, slot: usize, tag: Option<&str>) -> Result<Expr, String> {
+        let read = if self.bys.is_empty() {
+            Expr::Slot(slot)
+        } else {
+            let i = self.vars.iter().position(|v| v == name).unwrap_or(0);
+            let key = self.bys[i % self.bys.len()].clone();
+            let read = match tag {
+                Some(tag) => self.parser.tag_by_key(tag, slot, key),
+                None => self.parser.guarded_by_key(slot, key),
+            };
+            self.by_reads.push(read.clone());
+            read
+        };
+        Ok(math_num(read, name))
     }
     fn expr(&mut self) -> Result<Expr, String> {
         let mut left = self.term()?;
@@ -413,7 +464,7 @@ impl MathParser<'_> {
             }
             Some(MathTok::Underscore) => {
                 self.pos += 1;
-                Ok(self.operand.clone())
+                self.var_read("_", self.parser.current, None)
             }
             Some(MathTok::LParen) => {
                 self.pos += 1;
@@ -479,14 +530,20 @@ impl MathParser<'_> {
                     return Ok(Expr::Lit(Value::Num(c)));
                 }
                 match self.labels.get(&name) {
-                    Some(&slot) => Ok(Expr::Slot(slot)),
+                    Some(&slot) => self.var_read(&name, slot, Some(&name)),
                     // Not a step-label: read the entry from the current Map row, if any
                     // (project/group/select scope). Otherwise the name is unbound.
                     None => match self.map_slot {
-                        Some(slot) => Ok(Expr::Field {
-                            base: Box::new(Expr::Slot(slot)),
-                            key: name,
-                        }),
+                        Some(_) if !self.bys.is_empty() => Err(format!(
+                            "E_NOT_IMPLEMENTED: math(): a by() on the map entry `{name}` is not supported"
+                        )),
+                        Some(slot) => Ok(math_num(
+                            Expr::Field {
+                                base: Box::new(Expr::Slot(slot)),
+                                key: name.clone(),
+                            },
+                            &name,
+                        )),
                         None => Err(format!("math(): unknown variable `{name}`")),
                     },
                 }
@@ -5412,26 +5469,34 @@ impl Parser {
                 // scalar-fn kernels (bit-identical to GQL).
                 let expr_str = self.str_arg()?;
                 self.expect(&Tok::RParen)?;
-                let operand = if self.peek() == Some(&Tok::Dot)
+                // Every `.by('k')`, dealt round-robin to the variables in order of first appearance (TinkerPop's
+                // MathStep, and TS `mathStep`'s `byFor`).
+                let mut bys: Vec<String> = Vec::new();
+                while self.peek() == Some(&Tok::Dot)
                     && matches!(self.toks.get(self.pos + 1), Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("by"))
                 {
                     self.expect(&Tok::Dot)?;
                     self.ident()?; // `by`
                     self.expect(&Tok::LParen)?;
-                    let k = self.str_arg()?;
+                    bys.push(self.str_arg()?);
                     self.expect(&Tok::RParen)?;
-                    Expr::Prop {
-                        slot: self.current,
-                        key: k,
-                    }
-                } else {
-                    Expr::Slot(self.current)
-                };
+                }
                 // On a Map frontier (a project()/group()/select row), a named math variable
                 // reads its entry from that map (TinkerPop MathStep scoping). Use the
                 // INCOMING map flag — the pre-step reset above already cleared the live one.
                 let map_slot = incoming_is_map.then_some(self.current);
-                let e = self.parse_math(&expr_str, &operand, map_slot)?;
+                let (e, by_reads) = self.parse_math(&expr_str, &bys, map_slot)?;
+                // A `by('k')` whose property is ABSENT drops the traverser (TinkerPop 3.7.3:
+                // `math('_ + 1').by('n')` over a vertex without `n` is `[]`); a present null raises.
+                let gate = if self.by_absent_gates(incoming_is_map) {
+                    key_present_gate(&by_reads.iter().collect::<Vec<_>>())
+                } else {
+                    None
+                };
+                let plan = match gate {
+                    Some(g) => plan.filter(g),
+                    None => plan,
+                };
                 let p = plan.project(vec![("math".to_string(), e)]);
                 self.current = 0;
                 self.slots = 1;
@@ -6955,16 +7020,16 @@ impl Parser {
     fn parse_math(
         &self,
         src: &str,
-        operand: &Expr,
+        bys: &[String],
         map_slot: Option<usize>,
-    ) -> Result<Expr, String> {
+    ) -> Result<(Expr, Vec<Expr>), String> {
         // math() is an evaluation sublanguage: every failure — unknown function,
         // unknown variable, malformed expression — is a value error, matching the
         // pure-TS engine (which throws E_INVALID_VALUE for all of them). The prefix
         // routes it past the Gremlin parser's default E_SYNTAX classification at the
         // FFI boundary. See `crate::ffi` (Gremlin parse-error branch).
-        self.parse_math_inner(src, operand, map_slot).map_err(|e| {
-            if e.starts_with("E_INVALID_VALUE: ") {
+        self.parse_math_inner(src, bys, map_slot).map_err(|e| {
+            if e.starts_with("E_INVALID_VALUE: ") || e.starts_with("E_NOT_IMPLEMENTED: ") {
                 e
             } else {
                 format!("E_INVALID_VALUE: {e}")
@@ -6975,14 +7040,18 @@ impl Parser {
     fn parse_math_inner(
         &self,
         src: &str,
-        operand: &Expr,
+        bys: &[String],
         map_slot: Option<usize>,
-    ) -> Result<Expr, String> {
+    ) -> Result<(Expr, Vec<Expr>), String> {
         let toks = math_lex(src)?;
+        let vars = math_vars(&toks);
         let mut mp = MathParser {
             toks,
             pos: 0,
-            operand,
+            parser: self,
+            bys,
+            vars,
+            by_reads: Vec::new(),
             labels: &self.labels,
             map_slot,
         };
@@ -6990,7 +7059,7 @@ impl Parser {
         if mp.pos != mp.toks.len() {
             return Err(format!("math('{src}'): trailing tokens"));
         }
-        Ok(e)
+        Ok((e, mp.by_reads))
     }
 
     /// Parse a match hop head `as('s').<hop>('L'?)[.as('e')]`, returning

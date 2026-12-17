@@ -1,8 +1,8 @@
 /**
  * Item 3173: item 2951's walk-count reducer admits a `math(expr)` over `_` alone between `values(k)` and the reducer,
- * mapping each reached vertex's value (`_` is `Number(value)`, so a stored null is `f(0)`, counted). ORACLE: an
- * `identity()` between the `math` and the reducer, which breaks the shape. Every element is compared with `Object.is`.
- * A malformed expression must raise in both spellings.
+ * mapping each reached vertex's value. ORACLE: an `identity()` between the `math` and the reducer, which breaks the
+ * shape. Every element is compared with `Object.is`. A malformed expression must raise in both spellings, and so must a
+ * stored null or a string reaching `_` (TinkerPop raises; owner ruling 2026-12-17), with the same message.
  */
 import { describe, expect, test } from 'bun:test';
 
@@ -26,15 +26,17 @@ import {
 } from '../index.js';
 import { walkCountReduce } from './walk-count-reduce.js';
 
-const build = (withStrings: boolean): Graph => {
+type Fixture = 'numbers' | 'nulls' | 'strings';
+
+const build = (fixture: Fixture): Graph => {
   const g = new Graph();
 
   for (let i = 0; i < 40; i += 1) {
     const properties: Record<string, unknown> = {};
 
-    if (i % 9 === 4) {
+    if (fixture === 'nulls' && i % 9 === 4) {
       properties.n = null;
-    } else if (withStrings && i % 13 === 6) {
+    } else if (fixture === 'strings' && i % 13 === 6) {
       properties.n = i % 2 === 0 ? '7' : 'x';
     } else if (i % 7 !== 3) {
       properties.n = i * 3 - 50;
@@ -125,24 +127,56 @@ const SHAPES: [string, Mk, boolean][] = [
 const same = (a: readonly unknown[], b: readonly unknown[]): boolean =>
   a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
 
+const raised = (f: () => unknown): string => {
+  try {
+    f();
+  } catch (error) {
+    return String(error);
+  }
+
+  return 'no raise';
+};
+
 describe('math(_) between values(k) and a walk-count reducer (item 3173)', () => {
-  for (const strings of [false, true]) {
-    const g = build(strings);
+  const g = build('numbers');
+
+  for (const [name, mk, answers] of SHAPES) {
+    test(name, () => {
+      if (answers) {
+        expect(walkCountReduce(effectivePlan(mk(false), g, false), g)).toBeDefined();
+      }
+
+      expect(same(toArray(mk(false), g), toArray(mk(true), g))).toBe(true);
+    });
+  }
+
+  for (const fixture of ['nulls', 'strings'] as const) {
+    const bad = build(fixture);
+    const got = fixture === 'nulls' ? 'null' : 'a string';
 
     for (const [name, mk, answers] of SHAPES) {
-      test(`${strings ? '[strings] ' : ''}${name}`, () => {
-        if (answers && !strings) {
-          expect(walkCountReduce(effectivePlan(mk(false), g, false), g)).toBeDefined();
+      if (name.includes('values(w)')) {
+        continue; // `w` is always a number
+      }
+
+      test(`[${fixture}] ${name} raises in both spellings`, () => {
+        const fused = raised(() => toArray(mk(false), bad));
+
+        // Called directly, a shape the rung admits DECLINES at the raise (its `folder` catches it), so the generic
+        // `math` step raises the same fault in its own order.
+        if (answers) {
+          expect(walkCountReduce(effectivePlan(mk(false), bad, false), bad)).toBeUndefined();
         }
 
-        expect(same(toArray(mk(false), g), toArray(mk(true), g))).toBe(true);
+        expect(fused).toContain(
+          `The variable _ for math() step must resolve to a Number (got ${got})`,
+        );
+        expect(raised(() => toArray(mk(true), bad))).toBe(fused);
       });
     }
   }
 
   test('not taken: a tag variable, a constant name, a by()', () => {
-    const g = build(false);
-
     for (const plan of [
       traversal(V(), out('E'), values('n'), math('_ + a'), sum()),
       traversal(V(), out('E'), values('n'), math('_ * pi'), sum()),
@@ -153,8 +187,6 @@ describe('math(_) between values(k) and a walk-count reducer (item 3173)', () =>
   });
 
   test('a malformed expression raises in both spellings', () => {
-    const g = build(false);
-
     expect(() => toArray(traversal(V(), out('E'), values('n'), math('_ +'), sum()), g)).toThrow();
     expect(() =>
       toArray(traversal(V(), out('E'), values('n'), math('_ +'), identity(), sum()), g),

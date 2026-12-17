@@ -126,6 +126,25 @@ pub(super) fn call_scalar_checked(name: &str, args: &[Value]) -> Result<Value, S
             }
         };
     }
+    // Gremlin `math()`: every variable must resolve to a NUMBER, as in TinkerPop 3.7.3 (`The variable _ for math() step
+    // must resolve to a Number`), so a stored null, a string or a boolean RAISES rather than answering null (owner ruling
+    // 2026-12-17). Lowered by `gremlin::MathParser` as `_gremlin_math_num(read, 'name')` around each variable read; the
+    // TS twin is `mathNumber` (`executor/misc.ts`).
+    if name == "_gremlin_math_num" {
+        return match &args[0] {
+            Value::Num(_) => Ok(args[0].clone()),
+            other => {
+                let var = match &args[1] {
+                    Value::Str(k) => k.to_string(),
+                    _ => String::new(),
+                };
+                Err(format!(
+                    "E_INVALID_VALUE: The variable {var} for math() step must resolve to a Number (got {})",
+                    gremlin_type_name(other)
+                ))
+            }
+        };
+    }
     if matches!(
         name,
         "_year" | "_month" | "_day" | "_hour" | "_minute" | "_second"

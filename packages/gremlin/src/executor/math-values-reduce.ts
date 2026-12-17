@@ -1,7 +1,7 @@
 /**
  * Item 3637: `V()[.hasLabel(L)][<start gates>].values(k).math(expr).sum|mean|min|max()` with no traverser per value.
  * Each start that OWNS `k` (`k in props`, as `values` reads it) gives one value `x`; `evalMath(expr, resolve)` runs on
- * it with `mathStep`'s own resolver for that traverser — `_` is `Number(x)`, and a NAMED variable reads `x`'s entry
+ * it with `mathStep`'s own resolver for that traverser — `_` is `x`, which must be a number (`mathNumber`), and a NAMED variable reads `x`'s entry
  * when `x` is a Map or a plain object (no tag can bind one: a plan with an `as` step declines), else is unbound (the
  * parser's constant fallback or fault). Every `by` is the identity (a `math` with `by` modulators declines), so
  * `evalBy` is the value itself. Each result steps the terminal through `stepGroupReducer`, `aggregateNumber` /
@@ -20,7 +20,7 @@ import {
   type GroupReducerKind,
 } from './aggregation.js';
 import { startGatesOf } from './element-group-count.js';
-import { evalMath } from './misc.js';
+import { evalMath, mathNumber } from './misc.js';
 import { isEdge, isVertex } from './runtime.js';
 import { bare, headOf } from './walk-count-reduce.js';
 
@@ -58,7 +58,7 @@ const resolve = (name: string): number | undefined => {
     return undefined;
   }
 
-  return Number(base);
+  return mathNumber(name, base);
 };
 
 const visitStart = (v: Vertex): void => {
