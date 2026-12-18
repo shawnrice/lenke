@@ -17,7 +17,9 @@ import {
   gt,
   has,
   groupCount,
+  hasKey,
   hasLabel,
+  hasNot,
   id,
   identity,
   label,
@@ -390,5 +392,67 @@ describe('the labelled accessor walk (item 3741)', () => {
     expect(labelAccessorShortcut(traversal(V('v1'), hasLabel('T'), id()), g)).toBeUndefined();
     expect(labelAccessorShortcut(traversal(V(), id()), g)).toBeUndefined();
     expect(labelAccessorShortcut(traversal(V(), hasLabel('T'), values('n')), g)).toBeUndefined();
+  });
+});
+
+/**
+ * Item 3744: the walks take a PRESENCE filter (`has(k)`, which is `hasKey(k)`) and an ABSENCE one (`hasNot(k)`), one key
+ * each. The fixture stores a NULL on some vertices (present), omits `k` on others (absent) and holds a string, so both
+ * tests are exercised for real. Compared IN ORDER against the `identity()` oracle.
+ */
+describe('presence and absence filters on the has-values walks (item 3744)', () => {
+  const g = build();
+  const shapes: [string, () => Parameters<typeof traversal>, boolean][] = [
+    ['has(k).values(n).sum()', () => [V(), has('k'), values('n'), sum()], false],
+    ['hasKey(k).values(n).max()', () => [V(), hasKey('k'), values('n'), max()], false],
+    ['hasNot(k).values(n).sum()', () => [V(), hasNot('k'), values('n'), sum()], false],
+    ['hasNot(k).values(n).fold()', () => [V(), hasNot('k'), values('n'), fold()], false],
+    ['hasLabel(T).has(k).values(n)', () => [V(), hasLabel('T'), has('k'), values('n')], true],
+    ['hasLabel(T).hasNot(k).values(n)', () => [V(), hasLabel('T'), hasNot('k'), values('n')], true],
+    [
+      'hasLabel(T).hasNot(k).values(n).sum()',
+      () => [V(), hasLabel('T'), hasNot('k'), values('n'), sum()],
+      true,
+    ],
+  ];
+
+  for (const [name, steps, labelled] of shapes) {
+    test(name, () => {
+      const fast = traversal(...steps());
+      const [head, ...rest] = steps();
+      const slow = traversal(head, identity(), ...rest);
+      const before = labelHasValuesRunsForTest();
+      const got = JSON.stringify(toArray(fast, g));
+
+      // `run()` reaches a has-values walk (the labelled rung, its residual, or the unlabelled residual).
+      expect(labelHasValuesRunsForTest()).toBeGreaterThan(before);
+      expect(got).toBe(JSON.stringify(toArray(slow, g)));
+
+      if (labelled && rest.length === 3) {
+        expect(labelHasValuesShortcut(fast, g)).toBeDefined();
+      }
+    });
+  }
+
+  test('not vacuous: presence keeps a stored null, absence keeps only the vertices without k, and they partition', () => {
+    const all = toArray(traversal(V(), values('n')), g).length;
+    const present = toArray(traversal(V(), has('k'), values('n')), g).length;
+    const absent = toArray(traversal(V(), hasNot('k'), values('n')), g).length;
+    const nullK = [...g.vertices].filter(
+      (v) => v.properties.k === null && 'n' in v.properties,
+    ).length;
+
+    expect(nullK).toBeGreaterThan(0);
+    expect(absent).toBeGreaterThan(0);
+    expect(present + absent).toBe(all);
+  });
+
+  test('declines a two-key hasKey / hasNot', () => {
+    expect(
+      unindexedHasValuesResidual(traversal(V(), hasKey('k', 'n'), values('n'), sum()), g),
+    ).toBeUndefined();
+    expect(
+      unindexedHasValuesResidual(traversal(V(), hasNot('k', 'n'), values('n'), sum()), g),
+    ).toBeUndefined();
   });
 });

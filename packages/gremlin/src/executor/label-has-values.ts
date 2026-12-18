@@ -45,7 +45,9 @@ export const labelHasValuesShortcut = (plan: Plan, graph: Graph): NodeValues | u
   // The two filters commute, so either order: one `hasLabel` with ONE label and one `has`.
   const [label, filter]: [Step, Step] = a.kind === 'hasLabel' ? [a, b] : [b, a];
 
-  if (label.kind !== 'hasLabel' || label.labels.length !== 1 || filter.kind !== 'has') {
+  const filt = filterOf(filter);
+
+  if (label.kind !== 'hasLabel' || label.labels.length !== 1 || filt === undefined) {
     return undefined;
   }
 
@@ -53,7 +55,7 @@ export const labelHasValuesShortcut = (plan: Plan, graph: Graph): NodeValues | u
     return undefined;
   }
 
-  const { key, pred } = filter;
+  const { key, pred, fast } = filt;
 
   if (graph.vertexPropertyIndex.isIndexed(key)) {
     return undefined;
@@ -63,11 +65,10 @@ export const labelHasValuesShortcut = (plan: Plan, graph: Graph): NodeValues | u
 
   const [labelName] = label.labels;
   const [projKey] = proj.keys;
-  const fast = specializePredicate(pred);
   const test = testOf(fast, pred);
   const walk = (out: unknown[]): unknown[] =>
     fast === undefined
-      ? walkGeneral(graph.verticesByLabel.get(labelName), key, projKey, pred, out)
+      ? walkGeneral(graph.verticesByLabel.get(labelName), key, projKey, pred as Predicate, out)
       : walkFast(graph.verticesByLabel.get(labelName), key, projKey, fast, out);
 
   return {
@@ -76,10 +77,7 @@ export const labelHasValuesShortcut = (plan: Plan, graph: Graph): NodeValues | u
       for (const v of graph.verticesByLabel.get(labelName) ?? []) {
         const props = v.properties;
 
-        if (
-          (fast === undefined ? matches(pred, props[key]) : fast(props[key])) &&
-          projKey in props
-        ) {
+        if (test(props[key]) && projKey in props) {
           yield props[projKey];
         }
       }
@@ -96,8 +94,41 @@ export const labelHasValuesShortcut = (plan: Plan, graph: Graph): NodeValues | u
 /** The filter as one function, built ONCE per query: the specialized predicate, or the general `matches`. */
 const testOf = (
   fast: ((value: unknown) => boolean) | undefined,
-  pred: Predicate,
-): ((value: unknown) => boolean) => fast ?? ((value: unknown): boolean => matches(pred, value));
+  pred: Predicate | undefined,
+): ((value: unknown) => boolean) =>
+  fast ?? ((value: unknown): boolean => matches(pred as Predicate, value));
+
+/*
+ * Item 3744: `has(k)` (a `hasKey` of one key) and `hasNot(k)` are a key's PRESENCE and ABSENCE. Since owner ruling #2
+ * (item 3696) a property written as `undefined` is absent (dropped at write), so present is exactly `!== undefined`,
+ * the generic step's `k in bag`. Module-level, so a query builds no closure for them.
+ */
+const isPresent = (value: unknown): boolean => value !== undefined;
+const isAbsent = (value: unknown): boolean => value === undefined;
+
+/**
+ * The walk's filter step as a key and a test: `has(k, p)` (its specialized predicate when there is one, else `p` for the
+ * general walk), `has(k)` / `hasKey(k)` (presence) and `hasNot(k)` (absence), one key each. Anything else declines.
+ */
+const filterOf = (
+  step: Step,
+):
+  | { key: string; pred: Predicate | undefined; fast: ((value: unknown) => boolean) | undefined }
+  | undefined => {
+  if (step.kind === 'has') {
+    return { key: step.key, pred: step.pred, fast: specializePredicate(step.pred) };
+  }
+
+  if ((step.kind === 'hasKey' || step.kind === 'hasNot') && step.keys.length === 1) {
+    return {
+      key: step.keys[0],
+      pred: undefined,
+      fast: step.kind === 'hasKey' ? isPresent : isAbsent,
+    };
+  }
+
+  return undefined;
+};
 
 /**
  * Item 3740: a cursor STEPPING a label bucket's own iterator, filling the caller's buffer. Not a snapshot
@@ -263,7 +294,9 @@ export const unindexedHasValuesResidual = (
   const [source, filter, proj] = steps;
 
   // Item 2059's gates, re-stated: a bare `V()`, one `has`, a one-key `values`, an UNINDEXED key.
-  if (source.kind !== 'V' || (source.ids?.length ?? 0) > 0 || filter.kind !== 'has') {
+  const filt = filterOf(filter);
+
+  if (source.kind !== 'V' || (source.ids?.length ?? 0) > 0 || filt === undefined) {
     return undefined;
   }
 
@@ -271,7 +304,7 @@ export const unindexedHasValuesResidual = (
     return undefined;
   }
 
-  const { key, pred } = filter;
+  const { key, pred, fast } = filt;
 
   if (graph.vertexPropertyIndex.isIndexed(key)) {
     return undefined;
@@ -280,7 +313,7 @@ export const unindexedHasValuesResidual = (
   runs += 1;
 
   const [projKey] = proj.keys;
-  const test = testOf(specializePredicate(pred), pred);
+  const test = testOf(fast, pred);
   // Its OWN walk rather than item 2059's `unindexedHasValuesShortcut`, which has no cursor: see the cursor note on the
   // labelled walk. `verticesById.values()` is `graph.vertices`' order (item 3673), so the rows are the pipeline's.
   const values: NodeValues = {

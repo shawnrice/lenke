@@ -134162,6 +134162,43 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3744: SHIPPED, MEMORY (TS Gremlin) — the has-values walks (items 3738-3740) take a PRESENCE filter (`has(k)`, i.e. `hasKey(k)`) and an ABSENCE one (`hasNot(k)`), one key each: census BG5a `V().has(k).values(n).sum()` 500,407 -> 597 objects a run and BG5b `V().hasNot(k).values(n).sum()` 391,997 -> 616. This is the route item 3618 left waiting on item 2916, which owner ruling #2 (item 3696) settled
+
+**Why now.** Item 3618 cut the generic `hasKey` / `hasNot` step's closure per element. It left BG5a / BG5b's
+remaining ~0.5M objects, the generic pipeline's own traversers, because a fused route had to say what a stored
+`undefined` is. Owner ruling #2 (item 3696) answered that: it is ABSENT, dropped at write. So "key present" is
+exactly `value !== undefined`, the generic step's `k in bag`, with no ambiguity.
+
+**The change** (`label-has-values.ts`). One `filterOf` turns the filter step into a key and a test:
+
+- `has(k, p)`: its specialized predicate, or `p` for the general walk, as before;
+- `has(k)` / `hasKey(k)`: module-level `isPresent`;
+- `hasNot(k)`: `isAbsent`.
+
+Two-key forms decline. Both walks use it: the labelled rung, its residual, and the unlabelled residual. A stored
+`null` is PRESENT, as `k in bag` says, and the tests pin it.
+
+**Measured** (census rows run alone, `OBJS=1`; the machine was at load ~12, so times are indicative only):
+
+| row                                  | PRE objects | POST objects | PRE ms | POST ms |
+| ------------------------------------ | ----------- | ------------ | ------ | ------- |
+| BG5a `V().has(k).values(n).sum()`    | 500,407     | 597          | 12.3   | 5.3     |
+| BG5b `V().hasNot(k).values(n).sum()` | 391,997     | 616          | 12.9   | 5.6     |
+
+**Tests** (`label-has-values.test.ts`, +9):
+
+- seven shapes against the `identity()` oracle, IN ORDER: unlabelled `has(k)` / `hasKey(k)` / `hasNot(k)` with
+  `sum` / `max` / `fold`, and labelled `has(k)` / `hasNot(k)` plain and under `sum`. Each asserts `run()` reaches
+  a has-values walk through the claim counter.
+- a not-vacuous check: a stored null exists, absence keeps vertices, and presence plus absence partition the
+  vertices with `n`.
+- two-key declines.
+
+**Mutants (5, all killed):** a null read as absent; absence inverted; presence and absence swapped; two keys
+admitted; `hasNot` declined.
+
+GATES. `bun run fmt` / `lint` / `check` 0; gremlin `bun test` 12,499 / 0; `bun run fuzz` 58 / 0.
+
 ## Item 3743: FIXED, A MEMORY REGRESSION FROM ITEM 3714 (core) — `soleLabelSet` built a throwaway one-element array on EVERY call (`internLabelSet([label])`), so every `labelSet` read of a single-label vertex or edge allocated one. It now answers from its own cache: the Gremlin census drops from 19.6M to 3.7M objects a run across 607 rows (-81%; 90 rows shed over 50k each). W16 `out().outE().has(w, gt(3)).count()` 1.6M -> 994 and BDx5 1.6M -> 777, back to item 3642's figures
 
 **Found from the census ranked by objects.** W16 and BDx5 each built 1.6M `Array`s a run, isolated, one per edge.
@@ -139233,7 +139270,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 11137 / 0; greml
 
 The same sums. The generic step is the general path, so every unfused `has(k)` / `hasKey` / `hasNot` benefits.
 
-### WHAT IS LEFT, AND WHY IT IS NOT TAKEN: item 2916
+### WHAT IS LEFT, AND WHY IT IS NOT TAKEN: item 2916 (~~held~~ TAKEN at item 3744 after owner ruling #2: 500k -> 597 objects)
 
 The remaining ~0.5M objects are the generic pipeline's own traversers. `has(k).values(n).sum()` has no fused route.
 Item 2916 HELD exactly that route ("`has(k)` then another key's projection … ~20x off") pending the owner's ruling on
