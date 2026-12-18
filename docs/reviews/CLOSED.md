@@ -134162,6 +134162,41 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3747: PRICED (docs only) — item 3746's sweep for `Map`-entry destructuring in per-element loops finds no other HOT instance; and the GQL census's top allocators after item 3746 are each priced already, or design-sized
+
+**The sweep** (`for (const [k, v] of <map>)` and `Object.entries(<element>.properties)` over
+`packages/gql/src/executor`, `packages/gremlin/src/executor` and `packages/core/src`):
+
+| site                                                                                                                           | what runs it                                             | verdict                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type-group-count.ts`                                                                                                          | census S2, per start                                     | TAKEN item 3746                                                                                                                                                                                                   |
+| `gremlin/…/index-seed.ts` `arrivalsFrom` (`for (const [type, set] of box)`, plus a `pass` closure and a `pick` arrow per call) | item 2833's reverse prune, per vertex in the reached set | NOT taken: it runs only when an index seek is worth taking (`seekWorthTaking`), and the reach is bounded (it gives up past `size / 4`), so its allocations are small beside the answer. No census row reaches it. |
+| `gql/…/clauses.ts` MERGE update (`Object.entries(properties)`)                                                                 | per merged row                                           | NOT taken: the writes dominate                                                                                                                                                                                    |
+
+`for (const bucket of buckets)` loops elsewhere build ONE iterator per loop, not one per entry, and are not this class.
+
+**The GQL census's top allocators** (`gql-census-full-3746.log`, `OBJS=1`):
+
+| row                                                                        | objects     | status                                                                                                                     |
+| -------------------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
+| I10 `… RETURN a.s \|\| '-' \|\| b.s AS p ORDER BY p LIMIT 3`               | 2,050,415   | priced after item 3655: the per-edge concatenated keys; the one lever left, a sort-key prefix bound, is bespoke. Not taken |
+| cEg1-3 general grouped folds                                               | ~1.40M each | the general path (items 3645-3667 took 3.2M -> 1.4M); ~6 objects a binding are structural                                  |
+| D12 two closing hops                                                       | 1,033,694   | TRAIL semantics (item 3660 note)                                                                                           |
+| R11 two-hop sum of edge props                                              | 928,213     | linearity REFUTED, item 3423                                                                                               |
+| Q9 edge-filtered hop page                                                  | 610,383     | item 1062's deferred-order design                                                                                          |
+| L11 WITH aggregate then filter page                                        | 492,224     | retained bindings, item 3691 (structural)                                                                                  |
+| cA17 collect page                                                          | 400,426     | taken by item 3657; `collect` order is not a target (item 2404)                                                            |
+| B11 grouped min string                                                     | 364,895     | REFUTED, item 3689 (JIT-sinkable)                                                                                          |
+| bT6 edge WHERE in a quantifier                                             | 355,340     | design-sized, item 3689                                                                                                    |
+| cC13 `MATCH (a)-[:E]->(b) RETURN sum(CASE WHEN a.k = 1 THEN 1 ELSE 0 END)` | 300,364     | see below                                                                                                                  |
+
+**cC13, re-priced as design-sized.** Item 3577 left it OPEN: one shared template row per start, ~300k objects. The
+lever is a DEGREE-WEIGHTED fold (value x out-degree), and its float caveat does not apply to integer values, because
+a sum of safe integers is exact in any order. Gated to safe integers as item 3478's `memoizedSums` is, it would be
+bit-identical. But the walk (`filteredHopWalk`'s `projStartOnly` branch, inside the 7,300-line `hop-projection.ts`)
+would have to emit a row WITH A MULTIPLICITY, a change to a hot shared walk for one aggregate shape. That is a design
+item, not a loop tick, and is recorded here at that size.
+
 ## Item 3746: SHIPPED, MEMORY (TS GQL) — `type-group-count`'s per-start tally reads the type buckets through `forEach` and a module-level visitor instead of `for (const [type, set] of byType)`: census S2 `MATCH (a:Q)-[r]->(b) RETURN type(r) AS t, count(*) AS c` 133,711 -> 373 objects a run. And the first full GQL census since item 3714: objects 25.9M -> 17.3M over 616 rows, with S2 the one row that grew
 
 **The GQL census** (`gql-census-full-3746.log`, `OBJS=1`, `gql-census-3234.ts`; compared row by row with
@@ -140995,7 +141030,7 @@ MEASURED one census row per process, two rounds alternated, load 4.8-11.5 (high,
 asserted in Python. Controls that do not take the branch were flat: cC6 15.7-22.9 / 16.8-18.3, and cB7 17.0-17.9 /
 15.1-15.6.
 
-OPEN: the 300k objects left on cC13 are one template row per START (200k starts) plus the walk's row array. A weighted
+OPEN: the 300k objects left on cC13 are one template row per START (200k starts) plus the walk's row array. (Re-priced at item 3747: exact for integers, but DESIGN-SIZED, needing a multiplicity-emitting walk.) A weighted
 fold (value × bucket size) would remove them, but `sum` of a float would then differ from adding in row order (item
 2401's contract allows it; not taken here).
 
