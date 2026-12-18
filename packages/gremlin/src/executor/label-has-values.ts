@@ -4,6 +4,7 @@ import type { Plan, Predicate, Step } from '../ast.js';
 import { withSteps } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
 import type { NodeValues } from './node-values.js';
+import { labelOf } from './runtime.js';
 
 /**
  * Item 3738: `V().hasLabel(L).has(k, p).values(n)` (either filter order) walks L's BUCKET with the filter and the
@@ -309,4 +310,100 @@ export const unindexedHasValuesResidual = (
   };
 
   return { values, rest: steps.slice(3) };
+};
+
+/**
+ * Item 3741: `V().hasLabel(L).id()` / `.label()` from L's bucket, without a traverser per vertex. Item 2089 fused these
+ * accessors onto the label-SEEDED stream, but that stream still wraps each vertex in a traverser: at 200,000 vertices
+ * (`T` on two thirds, every vertex single-labelled) `hasLabel(T).label()` read 6.7 ms and `.id()` 4.8 against a hand
+ * bucket loop's 1.5. Item 3533 did this for `values(k)`; `matchShape` admits no labelled accessor, and it feeds other
+ * rungs, so the accessors get their own rung here rather than a wider gate there.
+ *
+ * SAME ROWS, SAME ORDER: the seed walks this bucket. `labelOf` needs no `?? null`: a vertex in L's bucket carries L
+ * (item 2089's argument, which three of its mutants proved).
+ */
+const accessorOf = (steps: readonly Step[]): { label: string; wantId: boolean } | undefined => {
+  if (steps.length !== 3) {
+    return undefined;
+  }
+
+  const [source, label, acc] = steps;
+
+  if (source.kind !== 'V' || (source.ids?.length ?? 0) > 0) {
+    return undefined;
+  }
+
+  if (label.kind !== 'hasLabel' || label.labels.length !== 1) {
+    return undefined;
+  }
+
+  if (acc.kind !== 'id' && acc.kind !== 'label') {
+    return undefined;
+  }
+
+  return { label: label.labels[0], wantId: acc.kind === 'id' };
+};
+
+const accessorWalk = (graph: Graph, label: string, wantId: boolean): NodeValues => {
+  runs += 1;
+
+  const bucketOf = (): ReadonlySet<Vertex> => graph.verticesByLabel.get(label) ?? EMPTY;
+
+  return {
+    [Symbol.iterator]: function* (): Generator<unknown> {
+      for (const v of bucketOf()) {
+        yield wantId ? v.id : labelOf(v);
+      }
+    },
+    drain: () => {
+      const out: unknown[] = [];
+
+      if (wantId) {
+        for (const v of bucketOf()) {
+          out.push(v.id);
+        }
+      } else {
+        for (const v of bucketOf()) {
+          out.push(labelOf(v));
+        }
+      }
+
+      return out;
+    },
+    cursor: () => accessorCursor(bucketOf().values(), wantId),
+  };
+};
+
+/** `bucketCursor`'s accessor twin: its OWN function, so its iterator `next()` site stays monomorphic (item 3740). */
+const accessorCursor = (vs: SetIterator<Vertex>, wantId: boolean): ((buf: unknown[]) => number) => {
+  let done = false;
+
+  return (buf: unknown[]): number => {
+    let m = 0;
+
+    while (!done && m < buf.length) {
+      const r = vs.next();
+
+      if (r.done === true) {
+        done = true;
+        break;
+      }
+
+      buf[m] = wantId ? r.value.id : labelOf(r.value);
+      m += 1;
+    }
+
+    return m;
+  };
+};
+
+/*
+ * NO RESIDUAL FORM, measured (item 3741): routed through `fusedProjectedResidual`, `hasLabel(T).id().order().limit(5)`
+ * read 6.8-8.3 ms against 6.7-7.8 without it, and `label().dedup().fold()` 10.6-10.9 against 9.4-11.0, one shape per
+ * process, three rounds. Their time is in the tail, not the walk, so the hook was surface with no gain.
+ */
+export const labelAccessorShortcut = (plan: Plan, graph: Graph): NodeValues | undefined => {
+  const shape = accessorOf(plan.steps);
+
+  return shape === undefined ? undefined : accessorWalk(graph, shape.label, shape.wantId);
 };

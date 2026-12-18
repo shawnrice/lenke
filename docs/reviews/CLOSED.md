@@ -134162,6 +134162,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3741: SHIPPED (TS Gremlin) — `V().hasLabel(L).id()` / `.label()` read L's bucket directly, without a traverser per vertex: `label()` 7.28 -> 2.57 ms and `id()` 3.35 -> 1.13 at 200,000 vertices (`label()` 6.68 -> 2.31 and `id()` 4.77 -> 0.56 with every vertex single-labelled), at a hand bucket loop's floor. A RESIDUAL form was built, measured, and REMOVED: no gain
+
+**The gap, from item 3737's re-price.** Item 2089 fused `id()` / `label()` onto the label-SEEDED stream, but that
+stream still wraps each vertex in a traverser. The cost was that wrapping, not `labelOf`: with every vertex
+single-labelled, `label()` read 6.68 ms and `id()` 4.77, against 1.49 for a hand loop calling the same `labelOf`.
+Item 3533 had removed this for `values(k)` (`labelBucketValues`). But `matchShape`, which feeds several rungs, admits
+no labelled accessor, so this is its own rung, `labelAccessorShortcut` in `label-has-values.ts`. It sits beside item
+3738's in `valuesFromIndexOrScan`, which is reached before the seed. It has three faces, each over the bucket:
+
+- a lazy generator;
+- `drain`;
+- a cursor, its own function (item 3740's lesson: one iterator `next()` site per function).
+
+It emits the same rows in the same order as the seed. `labelOf` needs no `?? null`, as item 2089 argued.
+
+**Measured** (median of 15; the default fixture has a third of `T` also carrying `U`):
+
+| shape                       | default before | default after | single-label before | single-label after |
+| --------------------------- | -------------- | ------------- | ------------------- | ------------------ |
+| HAND bucket loop, `labelOf` | 2.26           | 2.35          | 1.49                | 2.04               |
+| `V().hasLabel(T).label()`   | 7.28           | 2.57          | 6.68                | 2.31               |
+| `V().hasLabel(T).id()`      | 3.35           | 1.13          | 4.77                | 0.56               |
+| `V().label()` (control)     | 3.03           | 3.28          | 3.33                | 2.56               |
+
+In a mixed process (item 3740's probe plus accessor shapes), the labelled has-values `sum` after the accessor shapes
+read 2.27-2.29 against HEAD's 2.16-2.49: no cross-shape slowdown.
+
+**REJECTED: the residual form.** A `labelAccessorResidual` routed `…id().order().limit(5)` and
+`…label().dedup().fold()` through `fusedProjectedResidual`. One shape per process, three rounds:
+
+- `id().order().limit(5)`: 6.8-8.3 ms against 6.7-7.8 without the hook;
+- `label().dedup().fold()`: 10.6-10.9 against 9.4-11.0.
+
+Their time is in the tail, not the walk, so the hook was removed. A mixed process gave no signal either way: both
+rows are BIMODAL there, flipping between ~6-7 and ~14-15 ms in both arms. The residual shapes stay in the tests as
+answer-only checks.
+
+**Tests** (`label-has-values.test.ts`, +14). Seven shapes over two labels are checked against the `identity()`
+oracle in order. The bare accessors also assert the gate and the claim counter. The residual shapes assert the
+rung DECLINES them, and include `label().dedup().fold()`, whose dedup a dropped-step mutant would lose. Also:
+
+- a multi-labelled bucket reporting two distinct labels, identical on cursor, `drain` and iterator;
+- five declines.
+
+**Mutants (6 on the shipped code, all killed):** `wantId` inverted; two labels admitted; the cursor always reading
+`id`; `drain`'s label branch reading `id`; an id source admitted; a longer plan admitted. While the residual form
+existed, its dropped-step mutant SURVIVED until `label().dedup().fold()` was added: the ids sort in bucket order, so
+dropping `order()` was invisible.
+
+GATES. `bun run fmt` / `lint` / `check` 0 (lint caught a missing blank line); gremlin `bun test` 12,490 / 0;
+`bun run fuzz` 58 / 0.
+
 ## Item 3740: SHIPPED (TS Gremlin) — the UNLABELLED `V().has(k, p).values(n)` takes a trailing residual too: `.sum()` 8.1-8.4 -> 2.9 ms (2.8x) at 200,000 vertices, `.max()` 8.0-8.9 -> 2.75 (3x). Its walk and item 3739's labelled one now carry a CURSOR. Without it, two has-values walks at one fold site made the labelled `sum` 70% slower in a mixed process. And the cursor is TWO copies, one per iterator type: one shared cursor made it 2.5x slower
 
 **The hook.** Item 3739 left this open: item 2059's `unindexedHasValuesShortcut` had no residual prefix in
@@ -134356,7 +134408,7 @@ The property-index `Candidate<E>` keeps returning a `ReadonlySet`, which three o
 | `V().values(k)` (control)                                      | 3.10 | 3.22 |
 
 The covering `T, U` case is unchanged. Why the union does not help there was not dug into. Still open from the
-re-price: ~~`hasLabel(T).has(k, gt(50)).values(n)` at 8.75 against a ~3 ms bucket read~~ (TAKEN item 3738, 2.06 ms), and `label()` at 11.3.
+re-price: ~~`hasLabel(T).has(k, gt(50)).values(n)` at 8.75 against a ~3 ms bucket read~~ (TAKEN item 3738, 2.06 ms), and ~~`label()` at 11.3~~ (TAKEN item 3741, 2.57 ms).
 
 **Tests.** `index-seed.test.ts`'s 'a MULTI-label hasLabel does NOT seed' is REPLACED (item 537's rule) by a union
 test:

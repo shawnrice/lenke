@@ -92,6 +92,7 @@ import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
 import { hasAnyLabel } from './label-any.js';
 import {
+  labelAccessorShortcut,
   labelHasValuesResidual,
   labelHasValuesShortcut,
   unindexedHasValuesResidual,
@@ -5287,7 +5288,9 @@ const valuesFromIndexOrScan = (
     : (seededNodeValuesShortcut(effective, graph) ??
       unindexedHasValuesShortcut(effective, graph) ??
       // Item 3738: the labelled twin, walking one label's bucket. LAST: both above decline a label-led shape.
-      labelHasValuesShortcut(effective, graph));
+      labelHasValuesShortcut(effective, graph) ??
+      // Item 3741: `V().hasLabel(L).id()` / `.label()` from the bucket, no traverser per vertex.
+      labelAccessorShortcut(effective, graph));
 
 const scanResidualWalk = (
   effective: Plan,

@@ -16,8 +16,11 @@ import {
   fold,
   gt,
   has,
+  groupCount,
   hasLabel,
+  id,
   identity,
+  label,
   limit,
   lt,
   max,
@@ -30,6 +33,7 @@ import {
   values,
 } from '../index.js';
 import {
+  labelAccessorShortcut,
   labelHasValuesResidual,
   labelHasValuesRunsForTest,
   labelHasValuesShortcut,
@@ -318,5 +322,73 @@ describe('the unlabelled has-values walk with a residual (item 3740)', () => {
       expect(JSON.stringify(read(w.cursor!()))).toBe(drained);
       expect(JSON.stringify([...w])).toBe(drained);
     }
+  });
+});
+
+/**
+ * Item 3741: `V().hasLabel(L).id()` / `.label()` from the bucket; residual shapes are answer-checked only. The `identity()` oracle
+ * leaves the label seed but takes the generic accessor; compared IN ORDER (the seed walks the same bucket).
+ */
+describe('the labelled accessor walk (item 3741)', () => {
+  const g = build();
+  const shapes: [string, () => Parameters<typeof traversal>][] = [
+    ['id()', () => [id()]],
+    ['label()', () => [label()]],
+    ['id().order().limit(3)', () => [id(), order(), limit(3)]],
+    ['label().dedup().count()', () => [label(), dedupe(), count()]],
+    ['label().groupCount()', () => [label(), groupCount()]],
+    ['id().fold()', () => [id(), fold()]],
+    // Two residual steps whose FIRST matters: dropping `dedup` leaves every vertex's label in the list.
+    ['label().dedup().fold()', () => [label(), dedupe(), fold()]],
+  ];
+  const json = (rows: unknown[]): string =>
+    JSON.stringify(rows, (_k, v: unknown) => (v instanceof Map ? [...v.entries()] : v));
+
+  for (const lbl of ['T', 'U']) {
+    for (const [name, tail] of shapes) {
+      test(`hasLabel(${lbl}).${name}`, () => {
+        const fast = traversal(V(), hasLabel(lbl), ...tail());
+        const slow = traversal(V(), hasLabel(lbl), identity(), ...tail());
+
+        // The bare accessor is this rung's; a residual shape is answer-only (no residual form, see the rung).
+        if (tail().length === 1) {
+          expect(labelAccessorShortcut(fast, g)).toBeDefined();
+          expect(labelAccessorShortcut(slow, g)).toBeUndefined();
+
+          const before = labelHasValuesRunsForTest();
+
+          toArray(fast, g);
+          expect(labelHasValuesRunsForTest()).toBeGreaterThan(before);
+        } else {
+          expect(labelAccessorShortcut(fast, g)).toBeUndefined();
+        }
+
+        expect(json(toArray(fast, g))).toBe(json(toArray(slow, g)));
+      });
+    }
+  }
+
+  test('a multi-labelled vertex reports the label labelOf reports, on every face', () => {
+    // `U`'s bucket holds pure `U` vertices and `['T', 'U']` ones (`labelsOf`), so `label()` reports two distinct values.
+    const walk = labelAccessorShortcut(traversal(V(), hasLabel('U'), label()), g)!;
+    const drained = walk.drain!();
+    const read: unknown[] = [];
+    const next = walk.cursor!();
+    const buf: unknown[] = Array.from({ length: 3 }, () => undefined);
+
+    for (let m = next(buf); m > 0; m = next(buf)) {
+      read.push(...buf.slice(0, m));
+    }
+
+    expect(new Set(drained).size).toBeGreaterThan(1);
+    expect(read).toEqual(drained);
+    expect([...walk]).toEqual(drained);
+  });
+
+  test('declines: two labels, an id source, no label, a values projection', () => {
+    expect(labelAccessorShortcut(traversal(V(), hasLabel('T', 'U'), id()), g)).toBeUndefined();
+    expect(labelAccessorShortcut(traversal(V('v1'), hasLabel('T'), id()), g)).toBeUndefined();
+    expect(labelAccessorShortcut(traversal(V(), id()), g)).toBeUndefined();
+    expect(labelAccessorShortcut(traversal(V(), hasLabel('T'), values('n')), g)).toBeUndefined();
   });
 });
