@@ -91,7 +91,7 @@ import type { HopValues, HopWalk } from './hop-values.js';
 import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
 import { hasAnyLabel } from './label-any.js';
-import { labelHasValuesShortcut } from './label-has-values.js';
+import { labelHasValuesResidual, labelHasValuesShortcut } from './label-has-values.js';
 import { localFirstReduce } from './local-first-reduce.js';
 import { normalizeLocalLimitOneBeforeCount } from './local-limit-one.js';
 import { localRangeCount } from './local-range-count.js';
@@ -5310,7 +5310,10 @@ const scanResidualWalk = (
     scanWhereHasKeyCountResidual(effective, graph) ??
     // Item 3603: a gate chain with an existence filter before `values(k)`, then a residual. LAST: each sibling above
     // needs `values` right after the source, a lone `where(<one hop>)`, or a `count` residual of its own rewrite.
-    gatedValuesResidual(effective, graph);
+    gatedValuesResidual(effective, graph) ??
+    // Item 3739: the labelled has-values walk (item 3738) with a residual. LAST: its four-step prefix (`V`, one label,
+    // one `has`, `values`) is one no sibling above admits.
+    labelHasValuesResidual(effective, graph);
 
   return scanned === undefined ? undefined : fusedProjectedResidual(scanned, effective, ctx, graph);
 };

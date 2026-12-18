@@ -8,8 +8,32 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { V, eq, gt, has, hasLabel, identity, lt, toArray, traversal, values } from '../index.js';
-import { labelHasValuesRunsForTest, labelHasValuesShortcut } from './label-has-values.js';
+import {
+  V,
+  count,
+  dedupe,
+  eq,
+  fold,
+  gt,
+  has,
+  hasLabel,
+  identity,
+  limit,
+  lt,
+  max,
+  mean,
+  min,
+  order,
+  sum,
+  toArray,
+  traversal,
+  values,
+} from '../index.js';
+import {
+  labelHasValuesResidual,
+  labelHasValuesRunsForTest,
+  labelHasValuesShortcut,
+} from './label-has-values.js';
 
 const labelsOf = (i: number): string[] => {
   if (i % 5 === 0) {
@@ -166,6 +190,54 @@ describe('the labelled has-values walk (item 3738)', () => {
     indexed.createIndex({ on: 'vertex', kind: 'hash', keys: ['k'] });
     expect(
       labelHasValuesShortcut(traversal(V(), hasLabel('T'), has('k', gt(2)), values('n')), indexed),
+    ).toBeUndefined();
+  });
+});
+
+/**
+ * Item 3739: a trailing RESIDUAL after the labelled walk goes through `fusedProjectedResidual`, as the unlabelled scans
+ * do (item 2021). Compared IN ORDER against the `identity()` oracle: the walk emits the label seed's order, so a float
+ * `sum` keeps its bits too.
+ */
+describe('the labelled has-values walk with a residual (item 3739)', () => {
+  const g = build();
+  const head = (o: boolean): Parameters<typeof traversal> =>
+    o ? [V(), hasLabel('T'), identity(), has('k', gt(1))] : [V(), hasLabel('T'), has('k', gt(1))];
+  const tails: [string, () => Parameters<typeof traversal>][] = [
+    ['values(n).sum()', () => [values('n'), sum()] as never],
+    ['values(n).mean()', () => [values('n'), mean()] as never],
+    ['values(n).min()', () => [values('n'), min()] as never],
+    ['values(n).max()', () => [values('n'), max()] as never],
+    ['values(k).dedup().count()', () => [values('k'), dedupe(), count()] as never],
+    ['values(n).order().limit(3)', () => [values('n'), order(), limit(3)] as never],
+    ['values(n).fold()', () => [values('n'), fold()] as never],
+  ];
+
+  for (const [name, tail] of tails) {
+    test(`hasLabel(T).has(k, gt(1)).${name}`, () => {
+      const fast = traversal(...head(false), ...tail());
+      const slow = traversal(...head(true), ...tail());
+
+      expect(labelHasValuesResidual(fast, g)).toBeDefined();
+      expect(labelHasValuesResidual(slow, g)).toBeUndefined();
+
+      const before = labelHasValuesRunsForTest();
+      const got = JSON.stringify(toArray(fast, g));
+
+      expect(labelHasValuesRunsForTest()).toBeGreaterThan(before);
+      expect(got).toBe(JSON.stringify(toArray(slow, g)));
+    });
+  }
+
+  test('a float sum over a filter that keeps nothing emits no row (Q1)', () => {
+    expect(toArray(traversal(V(), hasLabel('T'), has('k', gt(99)), values('n'), sum()), g)).toEqual(
+      [],
+    );
+  });
+
+  test('declines with no residual (the plain rung owns that plan)', () => {
+    expect(
+      labelHasValuesResidual(traversal(V(), hasLabel('T'), has('k', gt(1)), values('n')), g),
     ).toBeUndefined();
   });
 });

@@ -1,6 +1,7 @@
 import type { Graph, Vertex } from '@lenke/core';
 
 import type { Plan, Predicate, Step } from '../ast.js';
+import { withSteps } from '../ast.js';
 import { matches, specializePredicate } from '../predicates.js';
 import type { NodeValues } from './node-values.js';
 
@@ -129,4 +130,24 @@ const walkGeneral = (
   }
 
   return out;
+};
+
+/**
+ * Item 3739: the same walk with a trailing RESIDUAL (`…values(n).sum()`, `.dedup()`, `.order().limit(5)`, …), for
+ * `scanResidualWalk` to hand to `fusedProjectedResidual`, as `scanValuesResidual` does for the unlabelled scans. The
+ * prefix is exactly the four steps the rung above admits; with nothing after them, that rung owns the plan.
+ */
+export const labelHasValuesResidual = (
+  plan: Plan,
+  graph: Graph,
+): { values: NodeValues; rest: readonly Step[] } | undefined => {
+  const { steps } = plan;
+
+  if (steps.length <= 4) {
+    return undefined;
+  }
+
+  const values = labelHasValuesShortcut(withSteps(plan, steps.slice(0, 4)), graph);
+
+  return values === undefined ? undefined : { values, rest: steps.slice(4) };
 };
