@@ -1328,7 +1328,13 @@ export const valueCannotRaise = (e: Expr): boolean =>
   // comparison arm was widened, all of them this. Only a numeric LITERAL: `-n.s` negates a
   // string and faults, which is why this is not `neg` of anything value-safe.
   (e.kind === 'neg' && e.expr.kind === 'lit' && typeof e.expr.value === 'number') ||
-  // A DOTTED FIELD ACCESS (`n.m.k`), unconditionally and WITHOUT recursing into the base.
+  // A DOTTED FIELD ACCESS (`n.m.k`) whose BASE cannot raise. Item 3730 made this RECURSE, as the
+  // engine's `operand_cannot_raise` now does, so the two ordering keys are one key again: before
+  // it, the engine called `n.m.k` unsafe and `WHERE <raising> AND NOT (n.m.k >= 1)` raised there
+  // while this engine answered no rows, and this engine called `(1.0 / 0.0).k` safe where the
+  // engine did not. The history below is kept for the measurements it records.
+  //
+  // (Before item 3730:) unconditionally and WITHOUT recursing into the base.
   //
   // ⚠️ THE ENGINE NO LONGER MATCHES THIS, AS OF ITEM 2548. This arm used to be justified by "that
   // is exactly what the engine does: `Expr::Field` falls into `can_raise`'s `_ => false` however
@@ -1363,7 +1369,7 @@ export const valueCannotRaise = (e: Expr): boolean =>
   // rows out first, while this engine could not, because a field access was not in this list.
   // Two further shapes diverged the same way (`WHERE n.s AND n.m.k = 99`, and the reversed
   // spelling), both TS raising against the engine's `ok []`.
-  e.kind === 'field';
+  (e.kind === 'field' && valueCannotRaise(e.base));
 /**
  * Whether evaluating `e` as a TRUTH VALUE cannot raise — the question a conjunct of a filter
  * poses, which is stricter than {@link valueCannotRaise} because the coercion itself can fault:

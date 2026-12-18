@@ -37728,7 +37728,7 @@ cannot reach it. Isolated, three alternated rounds, it is flat in both items: 27
 27.7-28.7 here. **Use `bound_count_isolated_probe` for that shape and do not read its sweep row as
 a regression.** This is the `pull`-alignment family of hazard, in a specific named row.
 
-### Item 1226 — CI's differential-fuzz failure is PRE-EXISTING (proven by replay), and it is a conformance DECISION the registry forbids me to take (OPEN, diagnosed + pinned)
+### Item 1226 — CI's differential-fuzz failure is PRE-EXISTING (proven by replay), and it is a conformance DECISION the registry forbids me to take (~~OPEN, diagnosed + pinned~~ **CLOSED by item 3730: native lacked a dotted-read arm in its filter's "cannot raise" list, and now agrees with TS on every form**)
 
 CI went red on `fb71eb01` (item 1225) with the TS-vs-Rust differential fuzzer. It is not item 1225,
 and not anything from 1219-1225.
@@ -134162,6 +134162,85 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3730: FIXED (owner, 2026-12-17: "false is a shorter circuit than a raise") — a filter conjunct on a DOTTED read (`n.m.k`) now goes ahead of a raising sibling in native as it did in TS, so `WHERE <raising> AND NOT (n.m.k >= 1)` answers no rows in both instead of faulting in native. Both engines now call a dotted read safe exactly when its BASE is. The optimizer's `can_raise` also gains its missing `IS NULL` arm, which let `('a' - 100) IS UNKNOWN` be pushed below a hop and fault where the raw plan answered. Closes the item 1226 / 3699 pinned divergences. One fuzzer seed of the class is left: `EXISTS` (below)
+
+**What the fuzzer found.** Seed 2952889776 (logged at item 3724) diverged on two queries:
+
+```text
+MATCH (n:T) WHERE ((('ä' / 'Z') > 'Infinity') AND NOT (n.m.k >= 1)) ...           TS ok []  native E_INVALID_VALUE
+MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE ((left(duration('PT-2.5S'), true)
+  IS NOT NULL) AND NOT (n.m.k >= 1))) ...                                           TS rows   native E_INVALID_VALUE
+```
+
+It was not constant folding. A probe of 15 variants showed every case agreeing except a dotted read
+under `NOT`. Both engines move the conjuncts that cannot raise to the front of a filter (items 258-259),
+and the ordering key must be ONE key (the 41-divergence lesson). TS's `valueCannotRaise` has had a
+`field` arm since item 1168. Native's `operand_cannot_raise` never did; `n.m.k = 99` agreed only
+because other routes absorbed it.
+
+**The shared rule.** A dotted read cannot raise when its base cannot: a field of a record, a number, a
+string or an absent key is null (measured at item 1168). Native gains the arm, recursive. TS's arm used
+to accept ANY `field`, so `(1.0 / 0.0).k` was safe in TS and not in native, the same disagreement the
+other way. It now recurses too. Controls in both test files keep a dotted read over a raising base
+unsafe in both.
+
+**The second bug, found by the plain-match twin.** With the filter fixed,
+`MATCH (t:P)-[:E]->(x WHERE ((x.m.absent > 'Infinity') AND (('a' - 100) IS UNKNOWN)))` still faulted
+natively. The optimized plan had split the `AND` and pushed `('a' - 100) IS UNKNOWN`, which reads no
+slot, below the `Expand` to the scan. `can_raise` had no `IsNull` arm, so `IS NULL` over arithmetic fell
+to `_ => false`. It was the last container that did not recurse (item 2548 fixed `Xor`, `Case`, `List`,
+`Record`, `MapLit`, `Field` and `Index`). The raw plan answered `[]` and the optimized plan faulted.
+`rewrite_fuzz` cannot see this because the optimized plan produces no rows to compare, as item 69
+says. The arm is added, with a row in item 2548's container table.
+
+**Pinned tests that now agree.** `and-short-circuit-conformance.test.ts` asserted two OPEN divergences:
+item 1226's element `WHERE` under an OPTIONAL hop (with its plain-match twin) and item 3699's clause
+`WHERE` on `OPTIONAL MATCH`. Native now gives TS's answer on all four forms, and the tests assert
+agreement.
+
+**Price.** `operand_cannot_raise` is on `fold_operand`'s hot path, and growing that path is a
+recorded 1.17x toll. Measured with `query_bench`, min-of-N, three alternated rounds, against HEAD built
+in a worktree:
+
+| version                                      | `project bool AND`  | `pred AND exists`  | `filter age>50` (control) |
+| -------------------------------------------- | ------------------- | ------------------ | ------------------------- |
+| HEAD                                         | 861-876             | 529-539            | 29-36                     |
+| recursive arm in the hot check               | 994-1052 (**+17%**) | 618-659 (**+17%**) | 35-39                     |
+| arm moved out of line                        | 903-916 (+3.5%)     | 528-537            | 30-35                     |
+| const generic, filter-only arm               | 918-924 (+5%)       | 536-537            | 29-34                     |
+| (split: filter change alone)                 | 939-955 (+9%)       | 527-540            | 32-35                     |
+| (split: optimizer arm alone)                 | 858-876 (level)     | 527-535            | 34-35                     |
+| **shipped: generic body `#[inline(never)]`** | **902-905 (+3.5%)** | **524-529 (-2%)**  | 34-36                     |
+
+The shipped form keeps the speed path's logic exactly as HEAD had it (`FIELDS = false`). Only
+the filter reorder, where the answer depends on it, asks with dotted reads on. The remaining
+movement goes both ways on rows whose logic did not change: `project bool AND` +3.5%,
+`pred AND exists` -2%, `optional hop + landing pred` 10.6 -> 10.4 ms, `project is null num` -1.5%.
+That is the layout toll of editing `exec.rs` (`executor-edits-perturb`), accepted for a correctness fix.
+The TS change touches only `valueCannotRaise`'s `field` arm and was not timed.
+
+**Mutants, all killed.**
+
+- Native field arm removed; arm made always-safe; the filter asking without `FIELDS`; and `FIELDS` dropped
+  on the `Not` recursion: each fails `a_dotted_conjunct_goes_first_when_its_base_cannot_raise`.
+- `can_raise`'s `IsNull` arm removed: fails `a_raising_predicate_inside_any_container_is_not_pushed_below_a_hop`.
+- TS arm made unconditional: fails the conformance test's control row.
+- TS arm removed: fails two conformance tests.
+
+**STILL OPEN in this class: `EXISTS`.** Seed 2699280867:
+`MATCH (n:T) WHERE (EXISTS { MATCH (n)-[:E]->(n) }) AND (<raising>)` gives TS `E_INVALID_VALUE` and
+native `ok []`. That holds whichever conjunct is written first. Native calls an `EXISTS` whose body
+cannot raise safe (`plan_is_transparent`) and runs it first, where it is false on every row. TS
+calls every `EXISTS` unsafe and runs it after its sibling. This is the same mismatched ordering key,
+reversed: hand-matched "cannot raise" lists have now disagreed five times (41 compares, `IS UNKNOWN`,
+negative literals, dotted reads, `EXISTS`). Deciding at run time would remove the lists altogether:
+a raising conjunct in a filter is set aside, and its error is raised only if every other conjunct is
+TRUE. That is offered to the owner.
+
+GATES. `cargo fmt --check` 0; clippy 0, with and without capi; engine 1626 + 4 + 13 + 727;
+`rewrite_fuzz` at 500,000 seeds clean (96 s); `bun run fmt` / `lint` / `check` 0; gql `bun test`
+11,924 / 0; native `bun test` 3,295 / 0; `bun run fuzz` 58 / 0; seed 2952889776 replays clean.
+
 ## Item 3729: SETTLED (owner ruling 2026-12-17, item 3725's open rollback-order question) — a rollback may leave rows and edges in a different ORDER, but the VALUES that order reaches must still agree: a component's name exactly, a float sum to the precision contract (item 2401). The one order-sensitive VALUE the churn fuzzer then found was zero-weight betweenness. It counted a self-loop as a shortest path, which doubled a node's path count mid-relaxation. Both engines now skip self-loops in the weighted search; no other answer changes and the cost is level. The churn fuzzer deletes in rolled-back rounds again
 
 **THE RULING.** The owner, on item 3725's question: "Order doesn't matter, so putting it back in a different order
@@ -134760,7 +134839,7 @@ The sweep threshold's factor (`/ 2`) is a memory-vs-CPU constant and is not pinn
 diverge identically on item 3723's build. Example: `MATCH (n:T) WHERE ((EXISTS { MATCH (n)-[:E]->(n) }) AND ((2 >= 1e21)
 = left(9007199254740992, 'Infinity'))) ...` gives TS `E_INVALID_VALUE` and native `ok []`. Native short-circuits the false
 `EXISTS` before the raising conjunct. That is the accepted raise asymmetry of conjunct order, but this fuzzer does not
-tolerate it, so it trips whenever three consecutive seeds draw one (seeds 2952889776, 2699280867).
+tolerate it, so it trips whenever three consecutive seeds draw one (seeds 2952889776, 2699280867). **Item 3730: seed 2952889776 FIXED (a dotted-read arm); 2699280867 (`EXISTS`) still OPEN, see there.**
 
 ## Item 3723: FIXED (A ROLLED-BACK DELETE LOST THE NODE'S ID; Q11 step 2, first half) — a transaction that deleted node `x` and then inserted a new `x` left the restored `x` unresolvable after a rollback, so a later `INSERT {id: 'x'}` was accepted as new where TS refuses it as a duplicate. The restore now puts the id back. Also PRICED and NOT SHIPPED: pruning on delete. Dropping the external id costs +16-20% per batch-deleted node for nothing a test can see, so it moves to slot reuse (step 3). Dropping deleted edges' property cells costs 3-4x on `DETACH DELETE`, so it gets its own design (DONE item 3724: a bulk sweep after commit, eager only where a statement reads its deletes; +1-3%)
 

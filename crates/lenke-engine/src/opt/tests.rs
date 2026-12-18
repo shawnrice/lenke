@@ -4017,6 +4017,20 @@ fn a_raising_predicate_inside_any_container_is_not_pushed_below_a_hop() {
                 Expr::Lit(n(1.0)),
             ),
         ),
+        // Item 3730, MEASURED: `IS NULL` over arithmetic fell to `_ => false`, so
+        // `('a' - 100) IS UNKNOWN` was pushed to the scan below a hop and faulted where the raw
+        // plan answered.
+        (
+            "an IS NULL operand",
+            Expr::IsNull {
+                expr: Box::new(Expr::Arith {
+                    op: crate::ir::ArithOp::Rem,
+                    left: Box::new(Expr::Lit(n(2.0))),
+                    right: Box::new(prop(0, "x")),
+                }),
+                negated: false,
+            },
+        ),
     ];
 
     for (tag, pred) in containers {

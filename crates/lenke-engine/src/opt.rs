@@ -4547,6 +4547,11 @@ fn can_raise(e: &Expr) -> bool {
         Expr::Index { base, index, .. } => can_raise(base) || can_raise(index),
         Expr::Compare { left, right, .. } => can_raise(left) || can_raise(right),
         Expr::In { needle, haystack } => can_raise(needle) || can_raise(haystack),
+        // Item 3730: `IS [NOT] NULL` / `IS [NOT] UNKNOWN` is a container like the ones above and
+        // was the last one that did not recurse. `('a' - 100) IS UNKNOWN` reads no slot, so it was
+        // pushed below a hop to the scan, where it raised before the sibling conjunct that settles
+        // every row could run — the raw plan answered no rows and the optimized one faulted.
+        Expr::IsNull { expr, .. } => can_raise(expr),
         _ => false,
     }
 }

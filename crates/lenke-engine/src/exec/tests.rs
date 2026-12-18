@@ -16202,6 +16202,47 @@ fn a_filter_evaluates_the_conjunct_that_cannot_raise_first() {
     assert!(err.contains("E_INVALID_VALUE"), "{ctl} -> {err}");
 }
 
+/// Item 3730: a DOTTED read cannot raise when its base cannot, so a comparison on one goes FIRST
+/// too — the TS engine's `valueCannotRaise` has had a `field` arm since item 1168, and without
+/// this one the two engines ordered `WHERE <raising> AND NOT (n.m.k >= 1)` differently: TS
+/// answered no rows, native faulted. `n.m` is absent, so `n.m.k` is null and the conjunct is
+/// UNKNOWN on every row.
+#[test]
+fn a_dotted_conjunct_goes_first_when_its_base_cannot_raise() {
+    let store = chain_store(8);
+
+    for q in [
+        "MATCH (n:N) WHERE n.name AND NOT (n.m.k >= 1) RETURN n.name AS x",
+        "MATCH (n:N) WHERE (('a' / 'Z') > 'x') AND NOT (n.m.k >= 1) RETURN n.name AS x",
+        "MATCH (n:N) WHERE n.name AND n.m.k.z = 1 RETURN n.name AS x",
+    ] {
+        assert_eq!(
+            try_gql(q, &store).unwrap_or_else(|e| panic!("{q} must not fault: {e}")),
+            0,
+            "{q} must admit no row"
+        );
+    }
+
+    // CONTROL: a dotted read over a RAISING base is not safe, so written order stands and the
+    // first conjunct is reached.
+    let ctl = "MATCH (n:N) WHERE n.name AND NOT ((n.name / 2).k >= 1) RETURN n.name AS x";
+    let err = try_gql(ctl, &store).expect_err("a raising base must keep the dotted read unsafe");
+
+    assert!(err.contains("E_INVALID_VALUE"), "{ctl} -> {err}");
+
+    // And the control that separates "safe when its base is" from "always safe": the first
+    // conjunct can raise (it holds arithmetic) and is FALSE on every row, so with both unsafe the
+    // written order stands and the FALSE settles each row. Calling the dotted read safe whatever
+    // its base would move it first, where it faults.
+    let q = "MATCH (n:N) WHERE NOT ((n.zz + 0) IS NULL) AND NOT ((n.name / 2).k >= 1) RETURN n.name AS x";
+
+    assert_eq!(
+        try_gql(q, &store).unwrap_or_else(|e| panic!("{q} must not fault: {e}")),
+        0,
+        "{q} must admit no row"
+    );
+}
+
 /// A BOOLEAN or NULL literal conjunct settles a filter from either side. `narrowing_is_transparent`
 /// deliberately refuses a bare `Lit` — an `AND` operand goes through `as_truth`, which faults on a
 /// non-boolean — so `filter_conjunct_cannot_raise` adds back exactly the literals that cannot.

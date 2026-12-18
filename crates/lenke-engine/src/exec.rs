@@ -2695,7 +2695,7 @@ pub(super) fn filter_keep(pred: &Expr, store: &Store, batch: &Batch) -> Result<V
 fn filter_conjunct_cannot_raise(e: &Expr) -> bool {
     match e {
         Expr::Lit(v) => matches!(v, Value::Bool(_) | Value::Null),
-        _ => narrowing_is_transparent(e),
+        _ => transparent_with::<true>(e),
     }
 }
 
@@ -9781,16 +9781,27 @@ fn slots_read(e: &Expr, out: &mut Vec<usize>) -> bool {
 /// raised `E_INVALID_VALUE` and native answered. So the top-level operand must be something that
 /// definitely YIELDS a boolean, and only the inside of a comparison may be a plain read.
 fn narrowing_is_transparent(e: &Expr) -> bool {
+    transparent_with::<false>(e)
+}
+
+/// `narrowing_is_transparent`'s body, with `operand_cannot_raise`'s `FIELDS` passed through.
+///
+/// `#[inline(never)]` is load-bearing: without it the non-recursive wrapper above lets the whole
+/// body inline into `fold_operand`, which grows that function — the toll its comment measured at
+/// 1.17x. Measured here at +5-9% on `query_bench`'s `project bool AND` (869 -> ~950us), whose
+/// logic this change does not touch; HEAD's recursive function was a call, and so is this.
+#[inline(never)]
+fn transparent_with<const FIELDS: bool>(e: &Expr) -> bool {
     match e {
         // Definitely boolean, and cannot fault.
         Expr::IsLabeled { .. } | Expr::PropertyExists { .. } => true,
-        Expr::IsNull { expr, .. } => operand_cannot_raise(expr),
+        Expr::IsNull { expr, .. } => operand_cannot_raise::<FIELDS>(expr),
         Expr::Compare { left, right, .. } => {
-            operand_cannot_raise(left) && operand_cannot_raise(right)
+            operand_cannot_raise::<FIELDS>(left) && operand_cannot_raise::<FIELDS>(right)
         }
-        Expr::Not(a) => narrowing_is_transparent(a),
+        Expr::Not(a) => transparent_with::<FIELDS>(a),
         Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
-            narrowing_is_transparent(a) && narrowing_is_transparent(b)
+            transparent_with::<FIELDS>(a) && transparent_with::<FIELDS>(b)
         }
         // An `EXISTS` yields a boolean by construction and raises only if its BODY does. It is
         // also where the prize is: a correlated subquery is the most expensive thing a predicate
@@ -9807,16 +9818,31 @@ fn narrowing_is_transparent(e: &Expr) -> bool {
 ///
 /// A whitelist. Arithmetic, calls and casts are excluded because they fault; everything
 /// unrecognized is excluded because it has not been checked.
-fn operand_cannot_raise(e: &Expr) -> bool {
-    matches!(
-        e,
+///
+///
+/// `FIELDS` adds one arm: a dotted read (`n.m.k`) cannot raise when its BASE cannot — a field of a
+/// record, a number, a string or an absent key is null, never a fault, which is `opt.rs`'s
+/// `can_raise` arm too. Only the FILTER reorder asks with it on (`filter_conjunct_cannot_raise`),
+/// because that is where the answer depends on it: the TS engine's `valueCannotRaise` has the same
+/// recursive arm, the ordering key has to be the SAME key in both engines, and without it
+/// `WHERE <raising> AND NOT (n.m.k >= 1)` faulted here and answered no rows in TS (item 3730).
+///
+/// `fold_operand`'s speed path asks with it OFF, and keeps HEAD's code exactly: there a dotted
+/// read being called transparent changes only how much work is skipped, never the answer, and the
+/// recursive arm on that path cost a measured **1.17x** on `query_bench`'s `project bool AND`
+/// (867 -> ~1,020us) and `pred AND exists` (532 -> ~620us) — neither holds a dotted read. Moved
+/// out of line it was still +3.5%. A const generic gives the hot path its old body back.
+fn operand_cannot_raise<const FIELDS: bool>(e: &Expr) -> bool {
+    match e {
         Expr::Lit(_)
-            | Expr::Param(_)
-            | Expr::Slot(_)
-            | Expr::Prop { .. }
-            | Expr::PropertyExists { .. }
-            | Expr::IsLabeled { .. }
-    )
+        | Expr::Param(_)
+        | Expr::Slot(_)
+        | Expr::Prop { .. }
+        | Expr::PropertyExists { .. }
+        | Expr::IsLabeled { .. } => true,
+        Expr::Field { base, .. } if FIELDS => operand_cannot_raise::<true>(base),
+        _ => false,
+    }
 }
 
 /// Does this expression hold a correlated subquery — the one thing that makes an operand expensive
