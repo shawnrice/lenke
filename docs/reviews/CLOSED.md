@@ -134162,6 +134162,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3731: DECLARED (owner, 2026-12-18; revisits ruling #6) — the differential fuzzer accepts ONE whitelisted evaluation-order case: `WHERE (EXISTS {…}) AND <raising>`, where TS raises `E_INVALID_VALUE` and native answers no rows. Each engine keeps its own order: native runs a safe `EXISTS` first, TS runs `EXISTS` last because it is expensive there. The owner's condition: "I don't want it to be a general difference because a too general difference will hide things. We can whitelist individual cases"
+
+**The owner's stance, which this applies.** The engines were built to be identical so that each could be
+the other's oracle. TS came first, by hand; Rust was built to match; then the common IR was built under
+both languages. With correctness largely in hand, the phase is speed: "let Rust do things better and don't
+hold it to typescript" and vice versa. The cost premise is that a raise (a stack trace) costs more
+than an empty list. So native skipping an inessential raise that TS hits is native doing better, not a bug.
+Making TS run an expensive `EXISTS` first to dodge a rare raise would slow its common case.
+
+**The entry.** `exists-conjunct-runs-first-in-native` in `divergence-registry.ts`, the registry's only entry.
+It matches when all of these hold:
+
+- TS raised `E_INVALID_VALUE`;
+- native answered NO rows;
+- the query's `WHERE` (the text before `RETURN`) holds a parenthesized `EXISTS { … }` joined by `AND`, on
+  either side;
+- that `WHERE` contains no `OR` or `XOR`.
+
+These stay failures:
+
+- native returning rows (that could be a wrong answer);
+- the other direction;
+- any other error code;
+- an `EXISTS` in a `RETURN`, which keeps written order in both engines;
+- an `OR` in the filter.
+
+`divergence-registry.test.ts` asserts the seed's exact case, the `EXISTS` written second, and each of
+those refusals.
+
+**Rejected: deciding at run time.** The alternative was a run-time rule: set a raising filter conjunct aside, and raise only if every other conjunct is TRUE. That would have removed the need for the engines to agree on conjunct order. Declined for these reasons:
+
+- **Native** evaluates by batch, so with two raising conjuncts on different rows it needs a row-at-a-time
+  fallback to be right.
+- **Both engines** would have to classify errors identically, so a resource limit still raises.
+- **It moves the risk rather than removing it.** Every predicate-evaluating route, including the dozens of TS
+  shortcut routes, would need the fallback. Missing one gives the same divergence as today.
+- **In TS** it builds an `Error` and throws it away, which is the cost the premise wants avoided.
+
+**Mutants.** Dropping each of the five matcher conditions (the code, the empty result, the `EXISTS`
+pattern, the `OR` guard, the `WHERE` cut) fails `refuses every widening of it`. Changing the direction to
+`either` survives because it is EQUIVALENT: the matcher already requires TS to raise and native to answer,
+so the direction field only states that again.
+
+**Seed 2699280867** now passes, reporting `DECLARED exists-conjunct-runs-first-in-native=1`.
+
+GATES. `bun run fmt` / `lint` / `check` 0; native `bun test` 3,297 / 0; `bun run fuzz` 58 / 0.
+
 ## Item 3730: FIXED (owner, 2026-12-17: "false is a shorter circuit than a raise") — a filter conjunct on a DOTTED read (`n.m.k`) now goes ahead of a raising sibling in native as it did in TS, so `WHERE <raising> AND NOT (n.m.k >= 1)` answers no rows in both instead of faulting in native. Both engines now call a dotted read safe exactly when its BASE is. The optimizer's `can_raise` also gains its missing `IS NULL` arm, which let `('a' - 100) IS UNKNOWN` be pushed below a hop and fault where the raw plan answered. Closes the item 1226 / 3699 pinned divergences. One fuzzer seed of the class is left: `EXISTS` (below)
 
 **What the fuzzer found.** Seed 2952889776 (logged at item 3724) diverged on two queries:
@@ -134227,7 +134274,7 @@ The TS change touches only `valueCannotRaise`'s `field` arm and was not timed.
 - TS arm made unconditional: fails the conformance test's control row.
 - TS arm removed: fails two conformance tests.
 
-**STILL OPEN in this class: `EXISTS`.** Seed 2699280867:
+~~**STILL OPEN in this class: `EXISTS`.**~~ **DECLARED at item 3731, a whitelisted registry entry; the run-time rule offered below was declined.** Seed 2699280867:
 `MATCH (n:T) WHERE (EXISTS { MATCH (n)-[:E]->(n) }) AND (<raising>)` gives TS `E_INVALID_VALUE` and
 native `ok []`. That holds whichever conjunct is written first. Native calls an `EXISTS` whose body
 cannot raise safe (`plan_is_transparent`) and runs it first, where it is false on every row. TS
@@ -134839,7 +134886,7 @@ The sweep threshold's factor (`/ 2`) is a memory-vs-CPU constant and is not pinn
 diverge identically on item 3723's build. Example: `MATCH (n:T) WHERE ((EXISTS { MATCH (n)-[:E]->(n) }) AND ((2 >= 1e21)
 = left(9007199254740992, 'Infinity'))) ...` gives TS `E_INVALID_VALUE` and native `ok []`. Native short-circuits the false
 `EXISTS` before the raising conjunct. That is the accepted raise asymmetry of conjunct order, but this fuzzer does not
-tolerate it, so it trips whenever three consecutive seeds draw one (seeds 2952889776, 2699280867). **Item 3730: seed 2952889776 FIXED (a dotted-read arm); 2699280867 (`EXISTS`) still OPEN, see there.**
+tolerate it, so it trips whenever three consecutive seeds draw one (seeds 2952889776, 2699280867). **Item 3730: seed 2952889776 FIXED (a dotted-read arm); 2699280867 (`EXISTS`) DECLARED at item 3731.**
 
 ## Item 3723: FIXED (A ROLLED-BACK DELETE LOST THE NODE'S ID; Q11 step 2, first half) — a transaction that deleted node `x` and then inserted a new `x` left the restored `x` unresolvable after a rollback, so a later `INSERT {id: 'x'}` was accepted as new where TS refuses it as a duplicate. The restore now puts the id back. Also PRICED and NOT SHIPPED: pruning on delete. Dropping the external id costs +16-20% per batch-deleted node for nothing a test can see, so it moves to slot reuse (step 3). Dropping deleted edges' property cells costs 3-4x on `DETACH DELETE`, so it gets its own design (DONE item 3724: a bulk sweep after commit, eager only where a statement reads its deletes; +1-3%)
 
@@ -136096,7 +136143,7 @@ TEETH (`edge-scan-group-count.test.ts`, new, 11 tests: five admitted shapes agai
 | the `by(k)` form refused                                       | 2        |
 | any trailing step admitted (found surviving; a case was added) | 1        |
 
-RULING #6, RECORDED (no code). The evaluation-order raise seeds (items 2980 / 2987; 16+ seeds, the newest 464686743 and 3996155504445258) STAY FLAGGED: no fuzz registry entry, by owner decision ("there isn't a super good option"). The fuzzer's retry stays the mitigation, so an occasional CI red on this class (run 48706008514, re-run green) is expected and is not a regression. Item 3699 deliberately did NOT add the clause form of OPTIONAL `WHERE` to the generator, so the class's frequency is unchanged.
+RULING #6, RECORDED (no code; **REVISITED 2026-12-18 at item 3731: the class may now be accepted, one whitelisted case at a time, never as a general rule**). The evaluation-order raise seeds (items 2980 / 2987; 16+ seeds, the newest 464686743 and 3996155504445258) STAY FLAGGED: no fuzz registry entry, by owner decision ("there isn't a super good option"). The fuzzer's retry stays the mitigation, so an occasional CI red on this class (run 48706008514, re-run green) is expected and is not a regression. Item 3699 deliberately did NOT add the clause form of OPTIONAL `WHERE` to the generator, so the class's frequency is unchanged.
 
 GATES. `bun run fmt:check` / `lint` / `typecheck` 0; gremlin `bun test` 12238 / 0; native `bun test` 3087 / 0; `bun run fuzz` 57 / 0 (one logged divergence of the ruling-#6 class, passed on retry).
 

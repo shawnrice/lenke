@@ -177,8 +177,78 @@ describe('the registry cannot rot unnoticed', () => {
 });
 
 describe('the real registry', () => {
-  test('is empty: item 3713 closed its last entry (owner ruling Q10)', () => {
-    expect(REGISTRY).toHaveLength(0);
-    expect(acceptReal(c(err('E_INVALID_VALUE'), ok('[]'))).accepted).toBe(false);
+  // Item 3731: ONE entry, whitelisted by the owner as an individual case. Each refusal below is a
+  // way the entry could have been written too wide; the owner's condition was that it must not be.
+  const SEED =
+    "MATCH (n:T) WHERE ((EXISTS { MATCH (n)-[:E]->(n) }) AND ((2 >= 1e21) = left(9007199254740992, 'Infinity'))) RETURN n.n AS x ORDER BY x";
+  const at = (
+    query: string,
+    ts: DivergenceCase['ts'],
+    native: DivergenceCase['ts'],
+  ): DivergenceCase => ({
+    query,
+    ts,
+    native,
+  });
+
+  test('holds exactly one entry, the EXISTS conjunct (item 3731)', () => {
+    expect(REGISTRY.map((e) => e.id)).toEqual(['exists-conjunct-runs-first-in-native']);
+  });
+
+  test('accepts the fuzzer seed it was written for, and the EXISTS written second', () => {
+    expect(acceptReal(at(SEED, err('E_INVALID_VALUE'), ok('[]')))).toMatchObject({
+      accepted: true,
+      by: 'exists-conjunct-runs-first-in-native',
+    });
+    expect(
+      acceptReal(
+        at(
+          'MATCH (n:T) WHERE ((n.s / 2 = 1) AND (EXISTS { MATCH (n)-[:E]->(n) })) RETURN n.n AS x',
+          err('E_INVALID_VALUE'),
+          ok('[]'),
+        ),
+      ).accepted,
+    ).toBe(true);
+  });
+
+  test('refuses every widening of it', () => {
+    const refused = (x: DivergenceCase): boolean => !acceptReal(x).accepted;
+
+    // Native returned ROWS: that is not a skipped raise, it may be a wrong answer.
+    expect(refused(at(SEED, err('E_INVALID_VALUE'), ok('[{"x":1}]')))).toBe(true);
+    // The other direction: native raised where TS answered.
+    expect(refused(at(SEED, ok('[]'), err('E_INVALID_VALUE')))).toBe(true);
+    // Any other error code.
+    expect(refused(at(SEED, err('E_TYPE_MISMATCH'), ok('[]')))).toBe(true);
+    // No EXISTS: the mechanism this entry names is absent.
+    expect(
+      refused(
+        at(
+          'MATCH (n:T) WHERE ((n.n = 99) AND (n.s / 2 = 1)) RETURN n.n AS x',
+          err('E_INVALID_VALUE'),
+          ok('[]'),
+        ),
+      ),
+    ).toBe(true);
+    // The EXISTS is in a VALUE position, which keeps written order in both engines.
+    expect(
+      refused(
+        at(
+          'MATCH (n:T) RETURN ((EXISTS { MATCH (n)-[:E]->(n) }) AND (n.s / 2 = 1)) AS x',
+          err('E_INVALID_VALUE'),
+          ok('[]'),
+        ),
+      ),
+    ).toBe(true);
+    // An OR in the WHERE: the EXISTS is no longer a plain conjunct of the filter.
+    expect(
+      refused(
+        at(
+          'MATCH (n:T) WHERE ((EXISTS { MATCH (n)-[:E]->(n) }) AND (n.s / 2 = 1)) OR (n.n = 1) RETURN n.n AS x',
+          err('E_INVALID_VALUE'),
+          ok('[]'),
+        ),
+      ),
+    ).toBe(true);
   });
 });
