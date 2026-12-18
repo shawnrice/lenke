@@ -1,3 +1,4 @@
+import { heapStats } from 'bun:jsc';
 import { describe, expect, test } from 'bun:test';
 
 /**
@@ -95,5 +96,51 @@ describe('type(r) grouping from per-type bucket sizes (item 3431)', () => {
     ]) {
       expect(detect(text)).toBeNull();
     }
+  });
+});
+
+describe('the type tally allocates nothing per start (item 3746)', () => {
+  // Answer-equivalent, so it is pinned by COUNT: a `for (const [type, set] of byType)` per start built a `[key, value]`
+  // array and an entry iterator each (census S2: 133,711 objects a run -> 373). 20,000 starts, two types each.
+  test('20,000 starts, a few hundred objects at most', () => {
+    const g = new Graph();
+
+    for (let i = 0; i < 20_000; i += 1) {
+      g.addVertex({ id: `v${i}`, labels: ['Q'], properties: {} });
+    }
+
+    for (let i = 0; i < 20_000; i += 1) {
+      for (const [k, label] of [
+        [1, 'E'],
+        [2, 'F'],
+      ] as const) {
+        g.addEdge({
+          id: `e${i}-${k}`,
+          from: g.getVertexById(`v${i}`)!,
+          to: g.getVertexById(`v${(i + k) % 20_000}`)!,
+          labels: [label],
+          properties: {},
+        });
+      }
+    }
+
+    const text = 'MATCH (a:Q)-[r]->(b) RETURN type(r) AS t, count(*) AS c';
+    const run = detect(text)!;
+
+    expect(run).not.toBeNull();
+    run(g, {});
+    Bun.gc(true);
+
+    const before = heapStats().objectTypeCounts;
+    const rows = run(g, {});
+    const after = heapStats().objectTypeCounts;
+    let made = 0;
+
+    for (const [k, n] of Object.entries(after)) {
+      made += Math.max(0, n - (before[k] ?? 0));
+    }
+
+    expect(rows?.length).toBe(2);
+    expect(made).toBeLessThan(5_000);
   });
 });

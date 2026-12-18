@@ -134162,6 +134162,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3746: SHIPPED, MEMORY (TS GQL) — `type-group-count`'s per-start tally reads the type buckets through `forEach` and a module-level visitor instead of `for (const [type, set] of byType)`: census S2 `MATCH (a:Q)-[r]->(b) RETURN type(r) AS t, count(*) AS c` 133,711 -> 373 objects a run. And the first full GQL census since item 3714: objects 25.9M -> 17.3M over 616 rows, with S2 the one row that grew
+
+**The GQL census** (`gql-census-full-3746.log`, `OBJS=1`, `gql-census-3234.ts`; compared row by row with
+`gql-census-full-3658.log`, from before item 3714). It was run to look for item 3714-class regressions, like the one
+item 3743 fixed in core. Over the 616 shared rows, objects went 25,899,219 -> 17,258,828. The ONE row that grew by
+more than 20k was S2, 67,022 -> 133,695, all `Array` plus iterator objects.
+
+**S2's cause was not the scalar.** `type(r)` is `[...a.labelSet][0] ?? ''`, which spreads a set per call. Rewriting it
+changed nothing: S2 is answered by item 3431's `detectTypeGroupCount`, which never calls the scalar. That rewrite was
+REVERTED, and the scalar still spreads, but no measured row reaches it. The rung tallied each start vertex's type
+buckets with `for (const [type, set] of byType)`, building a `[key, value]` entry array and an entry iterator per
+start. It now calls `byType.forEach(tallyType)` with ONE module-level visitor writing into a module-level `tally`;
+`forEach` runs synchronously, so nothing outlives the call.
+
+Census 3658 read S2 at half its current count. The doubling since was not traced to a commit; both halves were this
+loop, and both are gone.
+
+**Measured** (S2 alone, `OBJS=1`): 133,711 -> 373 objects. The machine was at load ~12-13 (item 3742's note), so no
+time is claimed. It read 9.9 -> 9.3 ms.
+
+**Test** (`type-group-count.test.ts`, +1): 20,000 start vertices with two edge types each, the rung run directly, must
+create under 5,000 objects. Against the REVERTED loop it fails with 60,352. That test is the teeth: the change is
+answer-equivalent, and the existing five tests pass either way.
+
+**Next (a sweep):** the same destructuring of `Map` entries inside a per-vertex or per-edge loop is likely in other
+walks. Grep `for (const [` over `adjFrom` / `adjTo` / bucket maps in `packages/gql/src/executor` and
+`packages/gremlin/src/executor`, then price each against the census.
+
+GATES. `bun run fmt` / `lint` / `check` 0; gql `bun test` 11,925 / 0; native `bun test` 3,301 / 0; `bun run fuzz`
+58 / 0.
+
 ## Item 3745: PRICED (docs only) — after items 3742-3744 the Gremlin census's ALLOCATION frontier is OUTPUT-SIZED: every row above ~18k objects a run builds what it returns, or a structure its answer needs. Ranked from `census-full-3743.log` (`OBJS=1`, 607 rows)
 
 | row                                                    | objects           | what they are                                                                  | verdict                                                                                                                                                                   |

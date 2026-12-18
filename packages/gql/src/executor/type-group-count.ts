@@ -62,6 +62,20 @@ const twoItemsUnpaged = (rp: Extract<Clause, { kind: 'return' }>['projection']):
   rp.limit === undefined &&
   rp.groupBy === undefined;
 
+/*
+ * Item 3746: the per-vertex tally reads each type bucket through `forEach` and ONE module-level visitor writing into
+ * `tally`. A `for (const [type, set] of byType)` destructured every Map entry into a fresh `[key, value]` array: census
+ * S2 `MATCH (a:Q)-[r]->(b) RETURN type(r) AS t, count(*) AS c` built one per start vertex (66,675 a run). `forEach`
+ * runs synchronously, so nothing outlives the call.
+ */
+let tally = new Map<string, number>();
+
+const tallyType = (set: { readonly size: number }, type: string): void => {
+  if (set.size > 0) {
+    tally.set(type, (tally.get(type) ?? 0) + set.size);
+  }
+};
+
 export const detectTypeGroupCount = (
   clauses: readonly Clause[],
   compiled: readonly CClause[],
@@ -128,11 +142,8 @@ export const detectTypeGroupCount = (
         continue;
       }
 
-      for (const [type, set] of byType) {
-        if (set.size > 0) {
-          counts.set(type, (counts.get(type) ?? 0) + set.size);
-        }
-      }
+      tally = counts;
+      byType.forEach(tallyType);
     }
 
     const rows: Row[] = [];
