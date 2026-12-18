@@ -134162,18 +134162,58 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3739: SHIPPED (TS Gremlin) — item 3738's labelled has-values walk takes a trailing RESIDUAL through `fusedProjectedResidual`, as the unlabelled scans do (item 2021): `V().hasLabel(T).has(k, gt(50)).values(n).sum()` 8.04 -> 2.67 ms (3.0x) at 200,000 vertices, `mean` 3.2x, `max` 2.4x, `dedup().count()` 1.9x, `order().limit(5)` 1.6x
+
+**The change.** `labelHasValuesResidual` slices off the four-step prefix item 3738 admits (`V`, one plain label, one
+`has`, `values`), hands that walk to `fusedProjectedResidual` with the remaining steps, and returns `undefined` when
+nothing follows (the plain rung owns that plan). It is the LAST link of `scanResidualWalk`'s chain: no sibling above
+admits that prefix.
+
+**Measured** (a probe at 200,000 vertices, `T` on two thirds, `k > 50` keeping ~46%, median of 15, one process per
+arm):
+
+| tail after `V().hasLabel(T).has(k, gt(50))`               | PRE  | POST |
+| --------------------------------------------------------- | ---- | ---- |
+| `.values(n)` (item 3738, no residual)                     | 2.38 | 2.56 |
+| `.values(n).sum()`                                        | 8.04 | 2.67 |
+| `.values(n).mean()`                                       | 7.54 | 2.34 |
+| `.values(n).max()`                                        | 7.80 | 3.20 |
+| `.values(k).dedup().count()`                              | 8.93 | 4.63 |
+| `.values(n).order().limit(5)`                             | 7.74 | 4.87 |
+| control `V().has(k, gt(50)).values(n).sum()` (unlabelled) | 7.15 | 7.60 |
+
+The no-residual row and the control sit inside the noise. The control is itself OPEN: the unlabelled has-values
+walk with a `sum` tail reads ~7 ms, so item 2059's rung may lack the same residual hook.
+
+**Tests** (`label-has-values.test.ts`, +9). Seven tails (`sum`, `mean`, `min`, `max`, `dedup().count()`,
+`order().limit(3)`, `fold()`) are each checked against the `identity()` oracle IN ORDER. Since the walk emits the
+label seed's order, a float `sum` keeps its bits. Each also asserts:
+
+- the residual gate claims the fast plan and declines the oracle;
+- `run()` reaches the walk, through the claim counter.
+
+Plus an empty filter under `sum` emitting no row (Q1), and the no-residual decline.
+
+**Mutants (4, all killed):** the no-residual boundary off by one; the residual dropping a step; the prefix cut one
+step short; the call site turned off (7 failures). The call-site mutant's first spelling (`?? false ??`) broke the
+whole chain, so it said nothing about the route test; it was redone with only the new call replaced by
+`undefined`.
+
+GATES. `bun run fmt` / `lint` / `check` 0 (lint caught an unnecessary cast in the test); gremlin `bun test`
+12,466 / 0; `bun run fuzz` 58 / 0.
+
 ## Item 3738: SHIPPED (TS Gremlin) — `V().hasLabel(L).has(k, p).values(n)` (either filter order, one plain label, unindexed `k`) walks L's bucket with the filter and projection fused: 9.6 -> 2.06 ms at 200,000 vertices (4.7x), against a hand-written bucket loop at 1.82. Before, the labelled spelling was SLOWER than the unlabelled full scan (4.5 ms over every vertex)
 
 **The gap, found by item 3737's re-price.** At 200,000 vertices, `T` on two thirds, `k > 50` keeping ~46%, median of 15:
 
-| shape                                                                | before | after                                      |
-| -------------------------------------------------------------------- | ------ | ------------------------------------------ |
-| HAND bucket loop (floor)                                             | 2.22   | 1.82                                       |
-| `V().hasLabel(T).has(k, gt(50)).values(n)`                           | 9.60   | 2.06                                       |
-| `V().hasLabel(T).has(k, 50).values(n)`                               | 5.14   | 1.78                                       |
-| `V().has(k, gt(50)).values(n)` (item 2059's full-scan rung, control) | 4.50   | 4.10                                       |
-| `V().hasLabel(T).has(k, gt(50)).count()`                             | 3.00   | 2.28                                       |
-| `V().hasLabel(T).has(k, gt(50)).values(n).sum()`                     | 9.21   | 8.38 (the reducer tail is NOT taken; open) |
+| shape                                                                | before | after                                                                |
+| -------------------------------------------------------------------- | ------ | -------------------------------------------------------------------- |
+| HAND bucket loop (floor)                                             | 2.22   | 1.82                                                                 |
+| `V().hasLabel(T).has(k, gt(50)).values(n)`                           | 9.60   | 2.06                                                                 |
+| `V().hasLabel(T).has(k, 50).values(n)`                               | 5.14   | 1.78                                                                 |
+| `V().has(k, gt(50)).values(n)` (item 2059's full-scan rung, control) | 4.50   | 4.10                                                                 |
+| `V().hasLabel(T).has(k, gt(50)).count()`                             | 3.00   | 2.28                                                                 |
+| `V().hasLabel(T).has(k, gt(50)).values(n).sum()`                     | 9.21   | 8.38 (~~the reducer tail is NOT taken; open~~ TAKEN item 3739: 2.67) |
 
 Item 2059's `unindexedHasValuesShortcut` is a full scan, so it refuses a label (item 1870: a full scan loses to the
 label seed at any selectivity). Item 3533's `labelBucketValues` has no filter. So the labelled filter took the
