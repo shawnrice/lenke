@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 
+import { Graph } from '@lenke/core';
+
 import { createTestTinkerGraph } from '../fixtures/createTestTinkerGraph.js';
 import { between, eq, gt, inside, startsWith, within } from '../predicates.js';
-import { E, has, hasLabel, out, V, values } from '../steps.js';
+import { E, count, dedupe, group, has, hasLabel, out, sum, tail, V, values } from '../steps.js';
 import { traversal } from '../traversal.js';
 import { seedFromIndex } from './index-seed.js';
 import { run } from './index.js';
@@ -243,12 +245,53 @@ describe('a single-label hasLabel seeds its bucket (item 538)', () => {
     expect(seeded!.steps.map((s) => s.kind)).toEqual(['has']);
   });
 
-  test('a MULTI-label hasLabel does NOT seed', () => {
-    // `hasLabel(a, b)` keeps an element carrying EITHER and an element may carry both, so the
-    // union is neither a bucket nor a sum. `labelledCount` declines it for the same reason.
-    const g = createTestTinkerGraph();
+  // Item 3737 replaced 'a MULTI-label hasLabel does NOT seed' (item 537's rule: a widening REPLACES the test that
+  // pinned the limitation). `hasLabel(a, b)` now seeds the UNION, each element ONCE, where the rest of the plan cannot
+  // observe the order the union yields; it still declines where it can.
+  test('a MULTI-label hasLabel seeds the union, once each, under an order-blind tail', () => {
+    const g = new Graph();
+    const a = g.addVertex({ id: 'a', labels: ['P'], properties: { k: 1 } });
+    const b = g.addVertex({ id: 'b', labels: ['P', 'S'], properties: { k: 2 } });
+    const c = g.addVertex({ id: 'c', labels: ['S'], properties: { k: 3 } });
 
-    expect(seedFromIndex(traversal(V(), hasLabel('PERSON', 'SOFTWARE')), g, false)).toBeNull();
+    g.addVertex({ id: 'd', labels: ['Q'], properties: { k: 4 } });
+    g.addEdge({ id: 'e1', labels: ['E'], from: a, to: c, properties: {} });
+    g.addEdge({ id: 'e2', labels: ['E', 'F'], from: b, to: c, properties: {} });
+    g.addEdge({ id: 'e3', labels: ['F'], from: c, to: a, properties: {} });
+
+    const seeded = seedFromIndex(traversal(V(), hasLabel('P', 'S'), values('k')), g, false);
+
+    expect(seeded).not.toBeNull();
+    expect(seeded!.steps.map((s) => s.kind)).toEqual(['values']);
+    // `b` carries both labels and is yielded once.
+    expect(
+      arr(seeded!.stream)
+        .map((t) => (t as { value: { id: string } }).value.id)
+        .sort(),
+    ).toEqual(['a', 'b', 'c']);
+    expect(arr(run(traversal(V(), hasLabel('P', 'S'), values('k')), g)).sort()).toEqual([1, 2, 3]);
+    // A repeated label is one label: `b` once, `a` once.
+    expect(arr(run(traversal(V(), hasLabel('P', 'P'), values('k')), g)).sort()).toEqual([1, 2]);
+    // An absent label contributes nothing.
+    expect(arr(run(traversal(V(), hasLabel('NOPE', 'S'), values('k')), g)).sort()).toEqual([2, 3]);
+    // EDGES: `e2` carries both types and is yielded once.
+    const edges = seedFromIndex(traversal(E(), hasLabel('E', 'F'), values('k')), g, false);
+
+    expect(edges).not.toBeNull();
+    expect(arr(edges!.stream).length).toBe(3);
+    // An order-READING tail declines: the union does not keep `V()`'s relative order.
+    expect(seedFromIndex(traversal(V(), hasLabel('P', 'S'), tail(2)), g, false)).toBeNull();
+    expect(
+      seedFromIndex(traversal(V(), hasLabel('P', 'S'), values('k'), sum()), g, false),
+    ).toBeNull();
+    expect(seedFromIndex(traversal(V(), hasLabel('P', 'S'), group().by('k')), g, false)).toBeNull();
+    expect(
+      seedFromIndex(traversal(V(), hasLabel('P', 'S'), dedupe().by('k'), count()), g, false),
+    ).toBeNull();
+    // An order-blind one seeds.
+    expect(
+      seedFromIndex(traversal(V(), hasLabel('P', 'S'), out('E'), dedupe(), count()), g, false),
+    ).not.toBeNull();
   });
 
   test('a label nothing carries seeds the EMPTY set rather than declining', () => {
@@ -302,7 +345,10 @@ describe('a single-label hasLabel seeds its bucket (item 538)', () => {
     expect(none).not.toBeNull();
     expect(arr(none!.stream).length).toBe(0);
     expect(arr(run(traversal(E(), hasLabel('NOPE'), values('weight')), g)).length).toBe(0);
-    // MULTI-type still declines, for the same reason as the vertex side.
-    expect(seedFromIndex(traversal(E(), hasLabel('KNOWS', 'CREATED')), g, false)).toBeNull();
+    // MULTI-type seeds the union since item 3737, as the vertex side does: 2 KNOWS + 4 CREATED.
+    const both = seedFromIndex(traversal(E(), hasLabel('KNOWS', 'CREATED')), g, false);
+
+    expect(both).not.toBeNull();
+    expect(arr(both!.stream).length).toBe(6);
   });
 });

@@ -134162,6 +134162,81 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3737: SHIPPED (TS Gremlin) — a MULTI-label `hasLabel(a, b, …)` seeds the UNION of its buckets where the rest of the plan cannot see order: `V().hasLabel(R, S).values(k)` 7.01 -> 0.49 ms (14x) at 200,000 vertices, R on 1 in 100 and S on ~1 in 40. The re-price of item 3714's unblocked "label-bucket readers" found the single-label shape already at its floor (item 3533)
+
+**The re-price.** The ~2.2x ceiling in `node-values.ts` (item 2037's note) is taken. Measured at 200,000 vertices,
+`T` on two thirds, median of 15:
+
+- `V().hasLabel(T).values(k)` reads 2.91 ms against a hand-written bucket read at 2.55 (item 3533's
+  `labelBucketValues`);
+- `.sum()` reads 2.81;
+- `.id()` reads 3.78.
+
+The gaps left were elsewhere:
+
+- `V().hasLabel(T, U).values(k)` 15.1 ms;
+- `V().hasLabel(T).has(k, gt(50)).values(n)` 8.75;
+- `V().hasLabel(T).label()` 11.3.
+
+**Why a multi-label `hasLabel` scanned.** `labelSeed` declined it: the union is not one bucket, and an element
+may carry both labels. So `V().hasLabel(R, S)` tested `labels.some(…)` on every vertex.
+
+**The union, enumerated without a set.** `labelUnionSeed` yields every element of the first bucket, then each
+later bucket's elements that carry NONE of the earlier labels. `labels` is an interned set, so each check is
+O(1). Each element appears once, a repeated label is one label, and an absent bucket contributes nothing. Its
+`count` is the sum of the bucket sizes, an upper bound, which can only make a smaller seed win.
+
+**ORDER, and the allow-list it needed.** A one-label bucket keeps `V()`'s relative order; the union does not
+(the whole first bucket, then the rest of the second). The first cut seeded every multi-label `hasLabel`, and
+the suite caught it:
+
+- `hop-tail.test.ts`'s `hasLabel(Q, R).out(E).tail(4).id()` took four different ids on the general route than
+  on `hopTail`;
+- `scan-group-label.test.ts`'s `group()` rows changed key order and lost their route.
+
+So the union seeds only under an order-blind tail, `unionTailIsOrderBlind`. It is an ALLOW-list in
+`ORDER_FREE_STEPS`' style, where an unknown kind declines:
+
+- admitted: hops, filters, `values`, `id`, `label`, `dedup`, `count`, `min`, `max`, and `groupCount` (key order
+  freed by owner ruling #1);
+- declined: anything with a `by()` modulator, a `local` scope or a `dedup` over tags;
+- also not listed: `tail`, `limit`, `range`, `skip`, `order`, `path`, tags, a float `sum` / `mean`, `fold` and
+  `group`.
+
+The exact-seed type became `ExactCandidate<E>` (`build: () => Iterable<E>`), so the union can be a lazy walk.
+The property-index `Candidate<E>` keeps returning a `ReadonlySet`, which three other modules read as a set.
+
+**Measured** (a probe at 200,000 vertices with mixed labels, 200,000 `E` edges, median of 15, PRE vs POST):
+
+| shape                                                          | PRE  | POST |
+| -------------------------------------------------------------- | ---- | ---- |
+| `V().hasLabel(R, S).values(k)`                                 | 7.01 | 0.49 |
+| `V().hasLabel(R, S).out(E).values(k)`                          | 6.80 | 5.06 |
+| `V().hasLabel(R, S).count()` (`labelledCount`)                 | 0.10 | 0.06 |
+| `V().hasLabel(T, U).values(k)` (the labels cover every vertex) | 14.1 | 14.1 |
+| `V().hasLabel(R).values(k)` (one label, control)               | 0.04 | 0.07 |
+| `V().values(k)` (control)                                      | 3.10 | 3.22 |
+
+The covering `T, U` case is unchanged. Why the union does not help there was not dug into. Still open from the
+re-price: `hasLabel(T).has(k, gt(50)).values(n)` at 8.75 against a ~3 ms bucket read, and `label()` at 11.3.
+
+**Tests.** `index-seed.test.ts`'s 'a MULTI-label hasLabel does NOT seed' is REPLACED (item 537's rule) by a union
+test:
+
+- `b` carries both labels and is yielded once, `hasLabel(P, P)` is one label, and an absent label contributes
+  nothing;
+- edges: a two-type edge is yielded once;
+- `tail(2)`, a `sum`, a `group` and a `dedup().by(k)` decline, and an order-blind `out().dedup().count()`
+  seeds.
+
+The edge-source test's "MULTI-type still declines" line now asserts the union (2 + 4 edges).
+
+**Mutants (6, all killed):** the order-blind check ignored; no cross-bucket dedup; the element's own label
+checked; `values` removed from the allow-list; a `by()` modulator admitted; multi-label never seeding.
+
+GATES. `bun run fmt` / `lint` / `check` 0 (the first `check` caught `Candidate`'s type widened for every caller;
+split as above); gremlin `bun test` 12,446 / 0; `bun run fuzz` 58 / 0.
+
 ## Item 3736: REFUTED (docs only) — item 3735's two "about 2x" census rows are not regressions. Re-timed with the median of 15 warm reps instead of the census's median of 3: W12 `out().out().has(k, lt(2)).values(n).mean()` reads 10.9 / 11.5 / 17.9 ms (three processes) against 12.5 at census 3680, and X2 `repeat(out()).emit().times(3).count()` reads 6.1 / 6.0 / 5.9 against 5.7, which is inside the ~3% item 3703 recorded for non-branching `repeat` rows
 
 **The variants, for the record** (one process, census median of 3, so indicative only):
@@ -135797,7 +135872,7 @@ that shape is now pinned.
 **UNBLOCKED, NOT TAKEN.** Several levers were refused or capped only because the setter left
 `verticesByLabel` stale; each source comment now says BLOCKER GONE. Re-price before taking any:
 item 1608's eliding count (5.6x, since taken uniformly at item 1609), the Gremlin label-bucket readers in
-`node-values.ts` (a ~2.2x ceiling at item 2157's note), ~~the Gremlin far-side empty label (~10,000x)~~ (TAKEN item 3732)
+~~`node-values.ts` (a ~2.2x ceiling at item 2157's note)~~ (ALREADY TAKEN by item 3533, re-priced at item 3737, which seeded the multi-label union instead), ~~the Gremlin far-side empty label (~10,000x)~~ (TAKEN item 3732)
 and the var-length per-end label match (~11%, item 1917). The native `labelsetter-*-1917.mjs` probes
 now throw at the assignment, by design (PROBES.md).
 

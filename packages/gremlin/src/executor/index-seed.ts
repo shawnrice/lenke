@@ -61,6 +61,9 @@ const isScalar = (v: unknown): v is IndexableValue =>
  */
 type Candidate<E> = { count: number; build: () => ReadonlySet<E>; removable: boolean };
 
+// An EXACT seed (a label bucket, an id): `seedRest` only iterates it, so it may be a lazy walk (item 3737's union).
+type ExactCandidate<E> = { count: number; build: () => Iterable<E>; removable: boolean };
+
 /** Union the equality buckets for each value of a `within` list. */
 const unionBuckets = <E>(
   index: PropertyIndex<E>,
@@ -297,8 +300,14 @@ export type SeededPlan = {
  * Item 537 fixed the `count()` terminal with a tally; this is the general form, and it reaches
  * every terminal because it removes the step rather than replacing the walk.
  *
- * MULTI-LABEL declines: `hasLabel(a, b)` keeps an element carrying EITHER, and an element may
- * carry both, so the union is not a bucket and not a sum.
+ * ~~MULTI-LABEL declines~~ (item 3737: it seeds the UNION). `hasLabel(a, b)` keeps an element carrying EITHER,
+ * and an element may carry both, so the union is not one bucket and its size is not a sum. It is ENUMERABLE without a
+ * set, though: every element of the first bucket, then each later bucket's elements that carry NONE of the earlier
+ * labels (`labels` is an interned set, so the test is O(1) per label). Each element is yielded exactly once. Its
+ * `count` is the sum of the bucket sizes, an UPPER bound, which can only make a smaller seed win. Measured at
+ * 200,000 vertices, `T` on two thirds and `U` on two thirds (a third carry both), median of 15:
+ * `V().hasLabel(T, U).values(k)` 15.1 ms against `V().values(k)`'s 3.3 over the same vertices, the scan testing
+ * `labels.some(...)` on every one.
  *
  * This used to add that "`labelledCount` in the count shortcut declines it for exactly the same
  * reason", and since item 1382 it does not — `labelledCount` counts the UNION instead. The decline
@@ -315,9 +324,15 @@ export type SeededPlan = {
 const labelSeed = <E>(
   step: Step,
   bucketOf: ((label: string) => ReadonlySet<E> | undefined) | undefined,
-): Candidate<E> | null => {
-  if (bucketOf === undefined || step.kind !== 'hasLabel' || step.labels.length !== 1) {
+  // Item 3737: may a multi-label union seed here? Only when the rest of the plan cannot observe the order it yields.
+  unionOk: () => boolean,
+): ExactCandidate<E> | null => {
+  if (bucketOf === undefined || step.kind !== 'hasLabel') {
     return null;
+  }
+
+  if (step.labels.length > 1) {
+    return unionOk() ? labelUnionSeed(step.labels, bucketOf) : null;
   }
 
   const bucket = bucketOf(step.labels[0]);
@@ -329,6 +344,105 @@ const labelSeed = <E>(
   }
 
   return { count: bucket.size, build: () => bucket, removable: true };
+};
+
+/**
+ * Item 3737: the steps a multi-label UNION seed may run ahead of. A one-label bucket keeps the elements in `V()`'s
+ * relative order; the union does not (the whole first bucket, then the rest of the second), so it is taken only where
+ * nothing downstream can see the difference. Unordered rows are a multiset (`order-is-unspecified`), so a hop, a
+ * filter, a projection, `dedup`, `count`, `min` / `max` and `groupCount` (key order free, owner ruling #1) are
+ * order-blind. What READS the sequence (`tail`, `limit`, `range`, `skip`, `order` and its ties, `path`, a tag) or
+ * folds it into an order-sensitive value (a float `sum` / `mean`, `fold`'s list, `group`'s per-key folds) is not
+ * listed, and an unknown kind declines: an ALLOW-list, for `ORDER_FREE_STEPS`' reason.
+ *
+ * Found by the suite, not reasoned: the first cut seeded every multi-label `hasLabel`, and `hop-tail.test.ts`'s
+ * `hasLabel(Q, R).out(E).tail(4)` then took a different four ids on the general route than on `hopTail`.
+ */
+const UNION_ORDER_BLIND = new Set<Step['kind']>([
+  'out',
+  'in',
+  'both',
+  'outE',
+  'inE',
+  'bothE',
+  'outV',
+  'inV',
+  'otherV',
+  'has',
+  'hasLabel',
+  'hasId',
+  'hasKey',
+  'hasNot',
+  'values',
+  'id',
+  'label',
+  'dedupe',
+  'count',
+  'min',
+  'max',
+  'groupCount',
+]);
+
+const unionTailIsOrderBlind = (steps: readonly Step[], from: number): boolean => {
+  for (let k = from; k < steps.length; k += 1) {
+    const step = steps[k] as Step & { readonly scope?: string; readonly bys?: readonly unknown[] };
+
+    if (!UNION_ORDER_BLIND.has(step.kind) || step.scope === 'local') {
+      return false;
+    }
+
+    // A modulated `dedup().by(…)` keeps the FIRST element of each class; a modulated `groupCount().by(…)` is still
+    // order-blind, but there is no measurement behind admitting `by` here, so it declines.
+    if (step.bys !== undefined && step.bys.length !== 0) {
+      return false;
+    }
+
+    if (step.kind === 'dedupe' && (step as { labels?: readonly string[] }).labels !== undefined) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/** Item 3737: `hasLabel(a, b, …)`'s union, each element once, as a lazy walk. See `labelSeed`. */
+const labelUnionSeed = <E>(
+  labels: readonly string[],
+  bucketOf: (label: string) => ReadonlySet<E> | undefined,
+): ExactCandidate<E> => {
+  const buckets = labels.map(bucketOf);
+  let count = 0;
+
+  for (const b of buckets) {
+    count += b?.size ?? 0;
+  }
+
+  return {
+    count,
+    build: function* () {
+      for (let i = 0; i < buckets.length; i += 1) {
+        const bucket = buckets[i];
+
+        if (bucket === undefined) {
+          continue;
+        }
+
+        for (const element of bucket) {
+          const own = (element as unknown as { readonly labels: ReadonlySet<string> }).labels;
+          let seen = false;
+
+          for (let j = 0; j < i && !seen; j += 1) {
+            seen = own.has(labels[j]);
+          }
+
+          if (!seen) {
+            yield element;
+          }
+        }
+      }
+    },
+    removable: true,
+  };
 };
 
 /**
@@ -663,12 +777,12 @@ const seedRest = <E>(
   // so they still narrow the seed before any downstream step runs — only the
   // winner is materialized.
   let bestAt = -1;
-  let best: Candidate<E> | null = null;
+  let best: ExactCandidate<E> | null = null;
   // Tracked SEPARATELY from `best` because the gate applies to an index SEEK and not to a label
   // bucket or an id lookup: those are EXACT and cost one map read, so they are worth taking at any
   // selectivity — and one of them is also the fallback an unworthy seek is judged against.
   let exactAt = -1;
-  let exact: Candidate<E> | null = null;
+  let exact: ExactCandidate<E> | null = null;
   let seekAt = -1;
   let seek: Candidate<E> | null = null;
 
@@ -696,7 +810,8 @@ const seedRest = <E>(
     // tail order-sensitive — but they are not in `ORDER_FREE_TAILS`, so such a plan simply
     // declines rather than relying on that reasoning.
     const candidate =
-      labelSeed(step, bucketOf) ?? idSeed(step, byId, tailIsOrderFreeFrom(rest, i + 1));
+      labelSeed(step, bucketOf, () => unionTailIsOrderBlind(rest, i + 1)) ??
+      idSeed(step, byId, tailIsOrderFreeFrom(rest, i + 1));
 
     if (candidate && candidate.count < (exact?.count ?? Infinity)) {
       exact = candidate;
