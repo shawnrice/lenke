@@ -134162,6 +134162,64 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3734: SHIPPED (native) — a filter runs a conjunct holding a SUBQUERY after the other conjuncts that can raise, as TS's `gatePredicate` does (item 919). `WHERE COUNT { (n)-[:E]->() } >= 2 AND n.age + 0 > 98` 4.9 -> 2.05 ms (2.4x) at 200,000 nodes, and the seed item 3733 left open (1887398452: `(VALUE {…}) AND (duration(…) IS UNKNOWN)`, native raised, TS `[]`) now agrees with no registry entry
+
+**Why it is native's own improvement, not copying TS.** A subquery per row is the most expensive thing a filter
+holds. Native put the conjuncts that cannot raise first (items 258-259), but kept the ones that CAN raise in
+written order. It also took the reordered path only when at least one conjunct was safe. With two unsafe
+conjuncts, one a subquery, the subquery ran on every row whenever it was written first. Now the reordered path
+also triggers when the filter has both a plain unsafe conjunct and a subquery one. The order is: safe, then
+plain unsafe, then subquery, each group in written order. An `EXISTS` whose body cannot raise is still SAFE and
+still goes first, keeping item 70's elimination prize.
+
+**Which conjuncts count.** `holds_subquery` is in its own module (`exec/subquery_kind.rs`) and is exhaustive over
+`Expr`, so a new variant must decide. It covers all eight subquery kinds (`EXISTS`, `COUNT`, `VALUE`/scalar,
+`COLLECT`, the aggregate form, the three uncorrelated forms) at any depth. `contains_subquery` was not reused:
+it answers a narrower speed question for `fold_operand` and sees only `EXISTS`/`COUNT` through a few containers.
+It moved to its own file because, inline in `exec.rs`, the whole-group `query_bench` read `EXISTS` +5.5%. In
+isolation the row is level (see below).
+
+**Price** (a temporary timing test, 200,000 `N` nodes with `age = i % 100`, two `E` out-edges each, min of 7,
+two alternated rounds, pristine vs post):
+
+| filter                                                               | before    | after     |
+| -------------------------------------------------------------------- | --------- | --------- |
+| `COUNT { (n)-[:E]->() } >= 2 AND n.age + 0 > 98` (target)            | 4.85-4.95 | 2.05-2.09 |
+| `n.age + 0 > 98 AND COUNT {…} >= 2` (reversed)                       | 2.71-2.78 | 2.37-2.38 |
+| `n.age > 98 AND COUNT {…} >= 2` (safe + subquery, already reordered) | 0.52-0.53 | 0.52      |
+| `n.age + 0 > 98 AND n.age + 1 > 50` (no subquery, control)           | 0.35      | 0.34      |
+
+The reversed spelling gains too: it now takes the ordered filter, which narrows the subquery's input batch,
+instead of the Kleene mask fold.
+
+**Layout check against HEAD** (`query_bench`, built in a worktree, three alternated rounds):
+
+- `project bool AND`: 910 -> 868 µs.
+- `pred AND exists` and `two preds`: level.
+- `EXISTS` (a lone `EXISTS`, which returns before the new code runs): read 735-757 -> 791-798 in the
+  whole-group run. A per-row instrument (the shape alone, 200,000 nodes, min of 15, three alternated
+  rounds) reads HEAD 0.347-0.355 ms against 0.349-0.357 after one warm-up outlier, so the whole-group
+  figure is in-sweep interference.
+
+**Tests.** `a_filter_runs_a_subquery_conjunct_after_the_cheap_ones` (Rust) uses `chain_store`: a `VALUE`
+subquery yielding a string (a truth-coercion fault) beside `n.zz + 0 = 1`, which is UNKNOWN on every row. Both
+written orders admit no row. The control, with a cheap conjunct TRUE on every row, faults. A VALUE-position
+twin keeps written order and faults. `and-short-circuit-conformance.test.ts` has the cross-engine row and its
+control.
+
+**Mutants (all killed):**
+
+- `ScalarSubquery` classed as no subquery: the first attempt, deleting the arm, was refused by the compiler,
+  which is the exhaustive match doing its job.
+- The plain-plus-subquery trigger dropped.
+- Subquery conjuncts placed before the plain risky ones.
+- The scan's subquery split removed.
+
+Seed 1887398452 passes with no declaration used.
+
+GATES. `cargo fmt --check` 0; clippy 0, with and without capi; engine 1628 + 4 + 13 + 727; `bun run fmt` /
+`lint` / `check` 0; native `bun test` 3,301 / 0; `bun run fuzz` 58 / 0 with no divergence logged.
+
 ## Item 3733: FIXED + DECLARED — the three GQL evaluation-order seeds seen while gating item 3732. (1) Native now treats a `true`/`false`/`null` literal as safe UNDER `NOT` and the connectives in a filter, as TS always has (seed 1899704611). (2) The registry entry from item 3731 is redefined by its MECHANISM rather than one spelling: TS defers every subquery conjunct, and the entry now covers an unparenthesized `EXISTS` (seed 1071452113) and a `VALUE` subquery (seed 561320834)
 
 **(1) Native fix.** `WHERE (atan2(-0.0, n.s) AND (NOT null))` raised in native and answered in TS. TS's key
@@ -134219,7 +134277,7 @@ subquery only in `RETURN` (whose body holds a `WHERE` and an `AND`), a subquery 
 **Seeds.** 1899704611 passes; 561320834 and 1071452113 pass reporting `DECLARED
 subquery-conjunct-deferred-in-ts=1`.
 
-**Seen while gating, OPEN, next item.** The full sweep drew seed 1887398452 once; it passed on retry:
+**Seen while gating, ~~OPEN, next item~~ FIXED at item 3734 (native runs subquery conjuncts last).** The full sweep drew seed 1887398452 once; it passed on retry:
 `WHERE ((VALUE { … RETURN b.n }) AND (duration('P3DT4H') IS UNKNOWN))` gives TS `[]` and native
 `E_INVALID_VALUE`. This is the same TS mechanism the other way round. TS defers the `VALUE`, the cheap
 `IS UNKNOWN` is FALSE everywhere, and the subquery never runs. Native evaluates the `VALUE` in written order,

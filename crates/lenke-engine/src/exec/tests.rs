@@ -16289,6 +16289,41 @@ fn a_literal_settles_a_filter_under_not_and_the_connectives() {
     assert!(err.contains("E_INVALID_VALUE"), "{ctl} -> {err}");
 }
 
+/// Item 3734: a FILTER runs a conjunct holding a SUBQUERY after the other conjuncts that can raise, as
+/// TS's `gatePredicate` does (item 919), so a cheap conjunct that settles every row spares both the
+/// subquery and its raise. `n.zz` is absent, so `n.zz + 0 = 1` is UNKNOWN everywhere; the `VALUE`
+/// subquery yields a STRING, which faults as a truth value. Before this the written order stood
+/// (no conjunct here is safe) and the subquery ran first (fuzz seed 1887398452).
+#[test]
+fn a_filter_runs_a_subquery_conjunct_after_the_cheap_ones() {
+    let store = chain_store(8);
+
+    for q in [
+        "MATCH (n:N) WHERE (VALUE { MATCH (n)-[:R]->(m) RETURN m.name }) AND (n.zz + 0 = 1) RETURN n.name AS x",
+        "MATCH (n:N) WHERE (n.zz + 0 = 1) AND (VALUE { MATCH (n)-[:R]->(m) RETURN m.name }) RETURN n.name AS x",
+    ] {
+        assert_eq!(
+            try_gql(q, &store).unwrap_or_else(|e| panic!("{q} must not fault: {e}")),
+            0,
+            "{q} must admit no row"
+        );
+    }
+
+    // CONTROL: the cheap conjunct is TRUE on every row, so the subquery is essential and faults.
+    let ctl = "MATCH (n:N) WHERE (VALUE { MATCH (n)-[:R]->(m) RETURN m.name }) AND (size(n.name) >= 0) RETURN n.name AS x";
+    let err = try_gql(ctl, &store).expect_err("an ESSENTIAL subquery conjunct must fault");
+
+    assert!(err.contains("E_INVALID_VALUE"), "{ctl} -> {err}");
+
+    // And a VALUE position keeps written order: the subquery runs first there and faults.
+    let val = "MATCH (n:N) RETURN ((VALUE { MATCH (n)-[:R]->(m) RETURN m.name }) AND (n.zz + 0 = 1)) AS x";
+
+    assert!(
+        try_gql(val, &store).is_err(),
+        "{val} must keep written order"
+    );
+}
+
 /// The BOUND on all of the above: a VALUE position keeps written order and settles only on FALSE,
 /// because there the conjunction's value IS the answer and UNKNOWN is one of its three values. The
 /// same two conjuncts as the filter cases therefore fault here.

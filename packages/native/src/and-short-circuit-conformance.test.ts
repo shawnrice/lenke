@@ -439,6 +439,22 @@ suite('AND short-circuit: the TS and native engines agree', () => {
     expect(agree('MATCH (n:P) RETURN (n.s AND n.n = 99) AS x')).toBe('ERR E_INVALID_VALUE');
   });
 
+  // Item 3734 (fuzz seed 1887398452): both engines run a SUBQUERY conjunct after the cheap ones in a
+  // filter, so a cheap conjunct that settles every row spares the subquery and its raise.
+  test('a subquery conjunct runs after the cheap ones in both (item 3734)', () => {
+    expect(
+      agree(
+        'MATCH (n:P) WHERE (VALUE { MATCH (n)-[:E]->(m) RETURN m.s }) AND (n.zz + 0 = 1) RETURN n.n AS x',
+      ),
+    ).toBe('ok []');
+    // CONTROL: the cheap conjunct is TRUE, so the subquery is reached; m.s is a string, a fault in both.
+    expect(
+      agree(
+        'MATCH (n:P) WHERE (VALUE { MATCH (n)-[:E]->(m) RETURN m.s }) AND (size(n.s) >= 0) RETURN n.n AS x',
+      ),
+    ).toBe('ERR E_INVALID_VALUE');
+  });
+
   // Item 3733 (fuzz seed 1899704611): a boolean/NULL literal settles a filter under NOT and the
   // connectives in both engines. Native admitted it only as a whole conjunct and faulted here.
   test('a literal settles a filter under NOT and the connectives in both (item 3733)', () => {

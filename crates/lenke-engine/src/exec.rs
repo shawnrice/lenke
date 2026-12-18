@@ -58,7 +58,11 @@ mod varlen;
 use self::varlen::*;
 
 mod nested;
+
+// Item 3734: `holds_subquery`, its own file so the filter reorder's addition does not grow `exec.rs`.
+mod subquery_kind;
 use self::nested::*;
+use subquery_kind::holds_subquery;
 
 mod distinct;
 use self::distinct::*;
@@ -2713,17 +2717,20 @@ fn filter_conjuncts_reordered(pred: &Expr) -> Option<Vec<&Expr>> {
     // Decide WITHOUT ALLOCATING, because this runs once per filter call per batch and declines
     // for nearly every predicate in the corpus — a `Vec` built and dropped on the decline path
     // is a per-block allocation on the hot filter.
-    fn scan(e: &Expr, safe: &mut bool, risky: &mut bool) {
+    // `risky` is split by whether the conjunct holds a subquery (item 3734): those go LAST.
+    fn scan(e: &Expr, safe: &mut bool, plain: &mut bool, sub: &mut bool) {
         match e {
             Expr::And(a, b) => {
-                scan(a, safe, risky);
-                scan(b, safe, risky);
+                scan(a, safe, plain, sub);
+                scan(b, safe, plain, sub);
             }
             _ => {
                 if filter_conjunct_cannot_raise(e) {
                     *safe = true;
+                } else if holds_subquery(e) {
+                    *sub = true;
                 } else {
-                    *risky = true;
+                    *plain = true;
                 }
             }
         }
@@ -2733,10 +2740,15 @@ fn filter_conjuncts_reordered(pred: &Expr) -> Option<Vec<&Expr>> {
         return None;
     }
 
-    let (mut safe_seen, mut risky_seen) = (false, false);
-    scan(pred, &mut safe_seen, &mut risky_seen);
+    let (mut safe_seen, mut plain_seen, mut sub_seen) = (false, false, false);
+    scan(pred, &mut safe_seen, &mut plain_seen, &mut sub_seen);
 
-    if !(safe_seen && risky_seen) {
+    // Reorder when it can change what is evaluated: a safe conjunct to put first, or a subquery
+    // conjunct to put behind a plain risky one. Item 3734 added the second: with no safe conjunct
+    // the written order used to stand, so `(VALUE {…}) AND (<cheap, FALSE everywhere>)` ran the
+    // subquery on every row and raised on its truth coercion, where TS (`gatePredicate`, item 919)
+    // defers the subquery and the cheap FALSE settles the row (fuzz seed 1887398452).
+    if !((safe_seen && (plain_seen || sub_seen)) || (plain_seen && sub_seen)) {
         return None;
     }
 
@@ -2745,16 +2757,20 @@ fn filter_conjuncts_reordered(pred: &Expr) -> Option<Vec<&Expr>> {
 
     let mut safe = Vec::with_capacity(parts.len());
     let mut risky = Vec::new();
+    let mut costly = Vec::new();
 
     for p in parts {
         if filter_conjunct_cannot_raise(p) {
             safe.push(p);
+        } else if holds_subquery(p) {
+            costly.push(p);
         } else {
             risky.push(p);
         }
     }
 
     safe.extend(risky);
+    safe.extend(costly);
     Some(safe)
 }
 
