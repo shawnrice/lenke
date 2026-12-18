@@ -134162,6 +134162,37 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3748: PRICED (docs only) — the NATIVE allocation census (`bun run alloc:rust`, the counting `GlobalAlloc` probe): query EXECUTION allocates nothing per element. The only per-element allocations are the NDJSON decode's staged-record churn, which item 329 priced and which only a time measurement can judge. With the machine loaded, the allocation thread is paused here, in all three engines
+
+**Execution** (item 2417's section, 20,000 nodes, degree 1). Counts that do not track the walk mean no per-element
+allocation:
+
+| shape                                 | allocations |
+| ------------------------------------- | ----------- |
+| 1 hop, `RETURN b.age` (rows out)      | 67          |
+| 1 hop, `sum(b.age)` / `max(b.age)`    | 30 / 30     |
+| 1 hop, `count(*)` (control)           | 36          |
+| 2 hops, `RETURN c.age` / `sum(c.age)` | 120 / 72    |
+| 3 hops, `RETURN d.age` / `sum(d.age)` | 178 / 99    |
+
+The byte totals are the column buffers (the `>1k` bucket), proportional to the output or the frontier, not to
+per-element churn.
+
+**Decode** (`from_ndjson`, 50,000 lines). About ONE `<=16 B` allocation per node line, whatever the property count
+(50,002 at 0, 1, 2 and 4 properties), and two more per edge line. These are NOT the stored external ids: `GStr`
+keeps a string of 12 bytes or fewer inline, so `v12345` needs no heap block. They are the staged records' transient
+`String`s, item 329's borrow target. Item 330 measured such allocate-and-free pairs at 5-7 ns each, so the ~150k here
+are worth ~1 ms of a decode that does far more. A borrow is a TIME claim, and it waits for an unloaded machine.
+
+**State of the allocation thread, all three engines:**
+
+- Gremlin TS: worked through (item 3745).
+- GQL TS: top allocators priced or design-sized (item 3747).
+- Native: execution clean; decode churn small and time-judged (this item).
+
+What remains needs wall-clock timing. That has been unreliable since ~23:10 on 2026-12-17, because of another
+project's orphaned CPU burners (item 3742's note, load 12-17).
+
 ## Item 3747: PRICED (docs only) — item 3746's sweep for `Map`-entry destructuring in per-element loops finds no other HOT instance; and the GQL census's top allocators after item 3746 are each priced already, or design-sized
 
 **The sweep** (`for (const [k, v] of <map>)` and `Object.entries(<element>.properties)` over
