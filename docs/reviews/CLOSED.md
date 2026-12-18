@@ -134162,6 +134162,54 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3738: SHIPPED (TS Gremlin) — `V().hasLabel(L).has(k, p).values(n)` (either filter order, one plain label, unindexed `k`) walks L's bucket with the filter and projection fused: 9.6 -> 2.06 ms at 200,000 vertices (4.7x), against a hand-written bucket loop at 1.82. Before, the labelled spelling was SLOWER than the unlabelled full scan (4.5 ms over every vertex)
+
+**The gap, found by item 3737's re-price.** At 200,000 vertices, `T` on two thirds, `k > 50` keeping ~46%, median of 15:
+
+| shape                                                                | before | after                                      |
+| -------------------------------------------------------------------- | ------ | ------------------------------------------ |
+| HAND bucket loop (floor)                                             | 2.22   | 1.82                                       |
+| `V().hasLabel(T).has(k, gt(50)).values(n)`                           | 9.60   | 2.06                                       |
+| `V().hasLabel(T).has(k, 50).values(n)`                               | 5.14   | 1.78                                       |
+| `V().has(k, gt(50)).values(n)` (item 2059's full-scan rung, control) | 4.50   | 4.10                                       |
+| `V().hasLabel(T).has(k, gt(50)).count()`                             | 3.00   | 2.28                                       |
+| `V().hasLabel(T).has(k, gt(50)).values(n).sum()`                     | 9.21   | 8.38 (the reducer tail is NOT taken; open) |
+
+Item 2059's `unindexedHasValuesShortcut` is a full scan, so it refuses a label (item 1870: a full scan loses to the
+label seed at any selectivity). Item 3533's `labelBucketValues` has no filter. So the labelled filter took the
+pipeline: a label seed, then a traverser per vertex through `has` and `values`.
+
+**The rung.** `executor/label-has-values.ts` is a new module (`executor-edits-perturb`). Its one call site is in
+`valuesFromIndexOrScan`, LAST behind the seeded and unindexed rungs, both of which decline a label-led shape.
+
+- It admits `[V(), hasLabel(L), has(k, p), values(n)]` in either filter order.
+- It declines: an id source, two labels, a second filter, a multi-key projection, and an INDEXED `k`. Item
+  2059's reason for the last: the pipeline may seed from the property index, a different candidate set and order.
+- It emits the bucket's order, which is what the pipeline's `labelSeed` emits, so the sequence is the same.
+  The tests compare IN ORDER.
+- Its walk shapes follow item 2059: two drain walks (specialized predicate, general), and a LAZY iterator for a
+  caller that stops early.
+
+**Tests** (`label-has-values.test.ts`, 11). Seven shapes are checked against an `identity()` oracle, in order:
+both filter orders, an equality, `eq(null)`, a projected `k`, a vertex that passes but lacks the projected `n`,
+and an absent label. For each shape:
+
+- the lazy iterator yields exactly what `drain` does;
+- the gate is asserted on the RAW plan, because item 3732's pass cuts `hasLabel(NOPE)` before any rung sees it.
+
+Also:
+
+- a not-vacuous check;
+- `run()` takes the rung, through a claim counter, because the rung is answer-equivalent;
+- five declines.
+
+**Mutants (8, all killed):** the projected key not required; the filter ignored in the fast drain, the general
+drain, and the lazy iterator (that one SURVIVED until the iterator was pinned against `drain`); an indexed key
+admitted; two labels admitted; an id source admitted; the claim counter dropped.
+
+GATES. `bun run fmt` / `lint` / `check` 0 (lint caught two nested ternaries); gremlin `bun test` 12,457 / 0;
+`bun run fuzz` 58 / 0.
+
 ## Item 3737: SHIPPED (TS Gremlin) — a MULTI-label `hasLabel(a, b, …)` seeds the UNION of its buckets where the rest of the plan cannot see order: `V().hasLabel(R, S).values(k)` 7.01 -> 0.49 ms (14x) at 200,000 vertices, R on 1 in 100 and S on ~1 in 40. The re-price of item 3714's unblocked "label-bucket readers" found the single-label shape already at its floor (item 3533)
 
 **The re-price.** The ~2.2x ceiling in `node-values.ts` (item 2037's note) is taken. Measured at 200,000 vertices,
@@ -134218,7 +134266,7 @@ The property-index `Candidate<E>` keeps returning a `ReadonlySet`, which three o
 | `V().values(k)` (control)                                      | 3.10 | 3.22 |
 
 The covering `T, U` case is unchanged. Why the union does not help there was not dug into. Still open from the
-re-price: `hasLabel(T).has(k, gt(50)).values(n)` at 8.75 against a ~3 ms bucket read, and `label()` at 11.3.
+re-price: ~~`hasLabel(T).has(k, gt(50)).values(n)` at 8.75 against a ~3 ms bucket read~~ (TAKEN item 3738, 2.06 ms), and `label()` at 11.3.
 
 **Tests.** `index-seed.test.ts`'s 'a MULTI-label hasLabel does NOT seed' is REPLACED (item 537's rule) by a union
 test:

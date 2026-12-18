@@ -91,6 +91,7 @@ import type { HopValues, HopWalk } from './hop-values.js';
 import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
 import { hasAnyLabel } from './label-any.js';
+import { labelHasValuesShortcut } from './label-has-values.js';
 import { localFirstReduce } from './local-first-reduce.js';
 import { normalizeLocalLimitOneBeforeCount } from './local-limit-one.js';
 import { localRangeCount } from './local-range-count.js';
@@ -5279,7 +5280,10 @@ const valuesFromIndexOrScan = (
 ): NodeValues | undefined =>
   ctx.tracksPath
     ? undefined
-    : (seededNodeValuesShortcut(effective, graph) ?? unindexedHasValuesShortcut(effective, graph));
+    : (seededNodeValuesShortcut(effective, graph) ??
+      unindexedHasValuesShortcut(effective, graph) ??
+      // Item 3738: the labelled twin, walking one label's bucket. LAST: both above decline a label-led shape.
+      labelHasValuesShortcut(effective, graph));
 
 const scanResidualWalk = (
   effective: Plan,
