@@ -134162,6 +134162,51 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3742: SHIPPED, MEMORY (TS Gremlin) — item 3702's two-hop `simplePath()` / `cyclicPath()` count reads each TYPED hop's bucket directly instead of through the `edgesOf` generator: census AP7 1.65M -> 134k objects a run (12x), V5 and Z2 3.4M -> 400k (8.5x). Time is NOT claimed: the machine was at load ~13 throughout (another project's orphaned CPU burners)
+
+**Found by a fresh census ranked by OBJECTS** (`census-full-3742.log`, `OBJS=1`). The machine was loaded, so the
+ranking is by allocation count, which load does not move. The top four rows were all item 3702's rung:
+
+| row                                                      | objects   | top type                         |
+| -------------------------------------------------------- | --------- | -------------------------------- |
+| Z2 `out().out().cyclicPath().count()`                    | 3,400,493 | `JSLexicalEnvironment` 1,200,039 |
+| V5 `out().out().simplePath().count()`                    | 3,400,493 | `JSLexicalEnvironment` 1,200,039 |
+| AX9 / AP7 `hasLabel(Q).out().out().simplePath().count()` | 1,650,717 | `JSLexicalEnvironment` 606,792   |
+
+All four rows use typed `out('E')` hops, which is the shape item 3702 serves. The allocations were its `edgesOf`, a
+GENERATOR with `yield*`, called twice per start and once per new middle: a generator object and its scope each.
+Item 3702 had said the remaining cost was "the per-edge Map reads and the generator over each vertex's buckets".
+
+**The change.** With BOTH hops typed (one label each), each hop is ONE bucket `Set`. A new `typedTwoHop` does item
+3702's arithmetic (back-edges per start, self-loops memoized per middle, `a = b` skipped) reading those sets
+directly. An untyped hop keeps the generic generator path, and its multi-type guard is unchanged.
+
+**Measured** (census rows run alone, `OBJS=1`, one warm run, PRE vs POST):
+
+| row | PRE objects | POST objects | PRE ms | POST ms (load ~13, not claimed) |
+| --- | ----------- | ------------ | ------ | ------------------------------- |
+| AP7 | 1,650,722   | 133,845      | 429.1  | 355.5                           |
+| V5  | 3,400,502   | 400,496      | 928.7  | 785.4                           |
+| Z2  | 3,400,505   | 400,499      | 907.5  | 790.2                           |
+
+What remains is `Cell Butterfly`, the growth of the per-middle self-loop memo `Map`. Removing it would need a dense
+per-vertex slot, which is refused ([[no-dense-vertex-ordinal]]).
+
+**Tests.** Item 3702's 64 shape tests now also assert the ROUTE: the typed path's run counter advances exactly
+when both hops name a type. The typed path is answer-equivalent to the generic one, so only a count shows which
+ran.
+
+**Mutants (7, all killed):** the back-edge exclusion dropped; the self-loop exclusion dropped; `a = b` not skipped;
+the reverse hop's far end swapped; the first hop's far end swapped; the typed path off; `back` not cleared per
+start.
+
+**Not mine, and not touched:** eight orphaned `zsh -c … while :; do :; done` CPU burners from another project's
+load test (`stomme`, started ~23:10), each at ~100% CPU, kept the load at 13-14. Every timing from this session
+since then is suspect until they are stopped; allocation counts are not affected.
+
+GATES. `bun run fmt` / `lint` / `check` 0 (lint caught a missing blank line); gremlin `bun test` 12,490 / 0;
+`bun run fuzz` 58 / 0.
+
 ## Item 3741: SHIPPED (TS Gremlin) — `V().hasLabel(L).id()` / `.label()` read L's bucket directly, without a traverser per vertex: `label()` 7.28 -> 2.57 ms and `id()` 3.35 -> 1.13 at 200,000 vertices (`label()` 6.68 -> 2.31 and `id()` 4.77 -> 0.56 with every vertex single-labelled), at a hand bucket loop's floor. A RESIDUAL form was built, measured, and REMOVED: no gain
 
 **The gap, from item 3737's re-price.** Item 2089 fused `id()` / `label()` onto the label-SEEDED stream, but that
@@ -136635,7 +136680,7 @@ MEASURED. 200,000 vertices / fanout 8, one in three a `Q`, with self-loops and b
 | `….cyclicPath().count()`                           | 849.0 / 846.7    | 171.9 / 171.9 |
 | control `hasLabel(Q).out().out().count()`          | 5.9 / 5.2        | 5.3 / 5.2     |
 
-Identical answers (4,232,956 and 33,732; their sum is the control's 4,266,688). The remaining ~170 ms is the per-edge Map reads and the generator over each vertex's buckets. A typed-CSR version would go further, and is not built here.
+Identical answers (4,232,956 and 33,732; their sum is the control's 4,266,688). The remaining ~170 ms is the per-edge Map reads and the generator over each vertex's buckets. (The generator: REMOVED for typed hops at item 3742, 12x fewer objects.) A typed-CSR version would go further, and is not built here.
 
 TEETH (`two-hop-path-count.test.ts`, new, 66 tests). Four hop kinds squared, from `V()` and `V().hasLabel(Q)`, for both tests, against the `identity()` oracle. The fixture has self-loops, a parallel self-loop, 2-cycles, parallel edges and two types; non-vacuity checks that simple plus cyclic equals walks; declines cover three hops, a step after, no `count`, and a multi-typed edge under an untyped hop.
 

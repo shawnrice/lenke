@@ -22,7 +22,7 @@ import {
   traversal,
 } from '../index.js';
 import { toArray } from './index.js';
-import { twoHopPathCount } from './two-hop-path-count.js';
+import { twoHopPathCount, typedTwoHopRunsForTest } from './two-hop-path-count.js';
 
 const build = (): Graph => {
   const g = new Graph();
@@ -85,7 +85,13 @@ describe('a two-hop simplePath / cyclicPath count in closed form (item 3702)', (
               count(),
             );
 
+            const before = typedTwoHopRunsForTest();
+
             expect(twoHopPathCount(plan, g)).toBeDefined();
+            // Item 3742: two TYPED hops take the generator-free path; an untyped one keeps the generic walk.
+            expect(typedTwoHopRunsForTest() - before).toBe(
+              n1 !== 'out()' && n1 !== 'in()' && n2 !== 'out()' && n2 !== 'in()' ? 1 : 0,
+            );
             expect(n(plan, g)).toBe(n(oracle, g));
           });
         }

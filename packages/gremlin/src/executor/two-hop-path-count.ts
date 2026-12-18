@@ -112,6 +112,17 @@ export const twoHopPathCount = (plan: Plan, graph: Graph): unknown[] | undefined
   const starts: Iterable<Vertex> = labelled
     ? (graph.verticesByLabel.get((head as { labels: readonly string[] }).labels[0]) ?? [])
     : graph.verticesById.values();
+
+  // Item 3742: both hops TYPED, the common case, reads each hop's one bucket directly. The generic path below calls
+  // the `edgesOf` GENERATOR twice per start and once per new middle, a generator and its scope each: census AP7
+  // `hasLabel(Q).out(E).out(E).simplePath().count()` built 1.65M objects a run (600k `JSLexicalEnvironment`) and V5
+  // 3.4M. Same arithmetic, same counts; only how the buckets are reached differs.
+  if (h1.label !== undefined && h2.label !== undefined) {
+    const answer = typedTwoHop(starts, h1, h2 as Hop & { label: string }, h1.label);
+
+    return [test.kind === 'simplePath' ? answer.simple : answer.total - answer.simple];
+  }
+
   // b's second-hop self-loops, memoized per vertex: a vertex is reached as a middle many times.
   const loops = new Map<Vertex, number>();
   const loopsOf = (b: Vertex): number => {
@@ -160,4 +171,79 @@ export const twoHopPathCount = (plan: Plan, graph: Graph): unknown[] | undefined
   }
 
   return [test.kind === 'simplePath' ? simple : total - simple];
+};
+
+let typedRuns = 0;
+
+/** How many plans took the typed path (answer-equivalent to the generic one, so only a count shows the route). */
+export const typedTwoHopRunsForTest = (): number => typedRuns;
+
+/** The bucket a TYPED hop reads from `v`. */
+const bucketOf = (v: Vertex, out: boolean, label: string): ReadonlySet<Edge> | undefined =>
+  (out ? v.adjFrom : v.adjTo)?.get(label);
+
+/** Item 3742: `twoHopPathCount`'s arithmetic over typed hops, reading the buckets with no generator. */
+const typedTwoHop = (
+  starts: Iterable<Vertex>,
+  h1: Hop,
+  h2: Hop & { label: string },
+  label1: string,
+): { total: number; simple: number } => {
+  typedRuns += 1;
+
+  const loops = new Map<Vertex, number>();
+  const back = new Map<Vertex, number>();
+  let total = 0;
+  let simple = 0;
+
+  for (const a of starts) {
+    back.clear();
+
+    // `b -> a` over the second hop is `a`'s REVERSE second-hop bucket: its far ends are the middles that lead back.
+    const rev = bucketOf(a, !h2.out, h2.label);
+
+    if (rev !== undefined) {
+      for (const e of rev) {
+        const b = h2.out ? e.from : e.to;
+
+        back.set(b, (back.get(b) ?? 0) + 1);
+      }
+    }
+
+    const first = bucketOf(a, h1.out, label1);
+
+    if (first === undefined) {
+      continue;
+    }
+
+    for (const e of first) {
+      const b = h1.out ? e.to : e.from;
+      const second = bucketOf(b, h2.out, h2.label);
+      const d = second?.size ?? 0;
+
+      total += d;
+
+      if (b === a || second === undefined) {
+        continue;
+      }
+
+      let n = loops.get(b);
+
+      if (n === undefined) {
+        n = 0;
+
+        for (const f of second) {
+          if (f.from === f.to) {
+            n += 1;
+          }
+        }
+
+        loops.set(b, n);
+      }
+
+      simple += d - (back.get(b) ?? 0) - n;
+    }
+  }
+
+  return { total, simple };
 };
