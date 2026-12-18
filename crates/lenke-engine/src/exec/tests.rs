@@ -16262,6 +16262,33 @@ fn a_literal_false_conjunct_settles_a_filter_from_either_side() {
     }
 }
 
+/// Item 3733: a boolean or NULL literal settles a filter UNDER `NOT` and the connectives too, as the
+/// TS key `truthCannotRaise` has always allowed. Native admitted it only as a whole conjunct, so
+/// `WHERE <raising> AND (NOT null)` faulted here and answered in TS (fuzz seed 1899704611).
+#[test]
+fn a_literal_settles_a_filter_under_not_and_the_connectives() {
+    let store = chain_store(8);
+
+    for q in [
+        "MATCH (n:N) WHERE n.name AND (NOT null) RETURN n.name AS x",
+        "MATCH (n:N) WHERE n.name AND (NOT true) RETURN n.name AS x",
+        "MATCH (n:N) WHERE n.name AND (false OR null) RETURN n.name AS x",
+    ] {
+        assert_eq!(
+            try_gql(q, &store).unwrap_or_else(|e| panic!("{q} must not fault: {e}")),
+            0,
+            "{q} must admit no row"
+        );
+    }
+
+    // CONTROL: `NOT false` is TRUE on every row, so it settles nothing and the raising conjunct is
+    // essential. Without this, a key that called every literal-bearing conjunct settling would pass.
+    let ctl = "MATCH (n:N) WHERE n.name AND (NOT false) RETURN n.name AS x";
+    let err = try_gql(ctl, &store).expect_err("an ESSENTIAL raising conjunct must fault");
+
+    assert!(err.contains("E_INVALID_VALUE"), "{ctl} -> {err}");
+}
+
 /// The BOUND on all of the above: a VALUE position keeps written order and settles only on FALSE,
 /// because there the conjunction's value IS the answer and UNKNOWN is one of its three values. The
 /// same two conjuncts as the filter cases therefore fault here.

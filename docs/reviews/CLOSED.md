@@ -134162,6 +134162,75 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3733: FIXED + DECLARED — the three GQL evaluation-order seeds seen while gating item 3732. (1) Native now treats a `true`/`false`/`null` literal as safe UNDER `NOT` and the connectives in a filter, as TS always has (seed 1899704611). (2) The registry entry from item 3731 is redefined by its MECHANISM rather than one spelling: TS defers every subquery conjunct, and the entry now covers an unparenthesized `EXISTS` (seed 1071452113) and a `VALUE` subquery (seed 561320834)
+
+**(1) Native fix.** `WHERE (atan2(-0.0, n.s) AND (NOT null))` raised in native and answered in TS. TS's key
+(`truthCannotRaise`) admits a boolean or null literal at any depth. Native's `filter_conjunct_cannot_raise`
+admitted one only as a WHOLE conjunct, so `NOT null` was "unsafe" and kept its written place. The arm
+`Expr::Lit(Value::Bool(_) | Value::Null) if FILTER => true` now sits in `transparent_with`. The const generic
+is renamed `FIELDS` -> `FILTER`, since it now means "the filter reorder is asking". Under the stance of
+2026-12-18 this counts on native's own terms: it skips a raise that was never essential.
+
+**Price, and two layout tolls found on the way.** `query_bench`, min-of-N, three alternated rounds against
+HEAD built in a worktree. `project bool AND` is a value-position `AND` that never reaches the new arm:
+
+| version                                                                     | `project bool AND`  | `pred AND exists`   | `two preds` |
+| --------------------------------------------------------------------------- | ------------------- | ------------------- | ----------- |
+| HEAD                                                                        | 898-928             | 530-547             | 192-207     |
+| arm placed BEFORE `Not`, `filter_conjunct_cannot_raise` reduced to one call | 1020-1063 (+13%)    | 532-626             | 193-195     |
+| arm moved LAST in the match                                                 | 1021-1042 (+12%)    | 529-665             | 193-196     |
+| **shipped: arm last, `filter_conjunct_cannot_raise` kept as HEAD wrote it** | **924-927 (+1.5%)** | **541-545 (+1.5%)** | 196-198     |
+
+The +12% came from collapsing `filter_conjunct_cannot_raise`'s `match` into a single call, which changed
+inlining around the value-position path; restoring it gave the time back. Its top-level `Lit` check is now
+redundant with the new arm and is kept for that reason, not for behaviour.
+
+**(2) The registry entry, by mechanism.** `gatePredicate` (TS, item 919) defers every conjunct holding a
+subquery (`EXISTS`, `VALUE`, `COUNT`) behind the cheap ones, because a subquery per candidate is the
+expensive part. Native evaluates the subquery earlier: an `EXISTS` with a safe body first, other
+subqueries in written order. When the subquery settles every row, native never reaches a raising cheap
+sibling, while TS raises. Item 3731's seed, `FILTER ((n.n >= 4 AND EXISTS {…}) AND (0 = size(0)))` and
+`FILTER ((n.n > 4 AND VALUE {…}) AND (<raising>))` are this one mechanism in three spellings.
+
+So the entry is renamed `subquery-conjunct-deferred-in-ts`. Its matcher reads the first TOP-LEVEL `WHERE` or
+`FILTER`: a brace-depth scan, because the first version cut at the first `WHERE` anywhere, and these queries
+place one inside the subquery body. It requires all of:
+
+- TS raised `E_INVALID_VALUE`;
+- native answered no rows;
+- the filter holds a subquery (`EXISTS {`, `VALUE {` or `COUNT {`) and an `AND`;
+- there is no `OR` or `XOR` in it.
+
+**Tests.** `a_literal_settles_a_filter_under_not_and_the_connectives` (Rust) covers `NOT null`, `NOT true` and
+`false OR null`, with `NOT false` as the control. The conformance test has the same rows and the
+OPTIONAL-element form, agreeing across engines. The registry tests accept the three seeds, and refuse a
+subquery only in `RETURN` (whose body holds a `WHERE` and an `AND`), a subquery alone with no sibling, and an
+`OR` at the top.
+
+**Mutants.**
+
+- Native arm removed: killed by the Rust test.
+- Arm without the `FILTER` guard: SURVIVES, EQUIVALENT in answers. On the speed path it only lets a
+  boolean literal operand narrow; the guard is there for that path's code size.
+- Matcher: dropping the code check, the empty check, the subquery check, the `AND` check (it survived
+  until the no-sibling refusal was added), or the `OR` guard; ignoring brace depth; dropping the `FILTER`
+  keyword; reading the whole query. All killed.
+
+**Seeds.** 1899704611 passes; 561320834 and 1071452113 pass reporting `DECLARED
+subquery-conjunct-deferred-in-ts=1`.
+
+**Seen while gating, OPEN, next item.** The full sweep drew seed 1887398452 once; it passed on retry:
+`WHERE ((VALUE { … RETURN b.n }) AND (duration('P3DT4H') IS UNKNOWN))` gives TS `[]` and native
+`E_INVALID_VALUE`. This is the same TS mechanism the other way round. TS defers the `VALUE`, the cheap
+`IS UNKNOWN` is FALSE everywhere, and the subquery never runs. Native evaluates the `VALUE` in written order,
+and coercing its number to a truth value raises. On native's own terms the better order is the same as TS's:
+a subquery is the most expensive conjunct a filter can hold. So native deferring subquery conjuncts behind the
+other unsafe ones would skip both the raise and the subquery work. To be priced.
+
+GATES. `cargo fmt --check` 0; clippy 0, with and without capi; engine 1627 + 4 + 13 + 727; `bun run fmt` /
+`lint` / `check` 0; native `bun test` 3,300 / 0; `bun run fuzz` 58 / 0 (one logged divergence, above, passed on
+retry).
+
 ## Item 3732: SHIPPED (Gremlin, TS) — a far-side `hasLabel` that no element carries now costs what a leading one does: `V().out(E).hasLabel(R).count()` 5.4 ms -> 0.04, `.values(n)` 70 -> 0.014, `.dedup().count()` 46 -> 0.09, `both(E)` 11.3 -> 0.09 (200,000 vertices, 400,000 edges). A new pass, `emptyLabelCut`, drops the PURE prefix before an empty label so the plan starts at it. This takes the lever item 1553 priced at ~10,000x and left blocked by the label setter (removed at item 3714)
 
 **The re-price.** Item 1553 measured `V().out(E).hasLabel(R).count()` at 49 ms against 0.005 for the leading
@@ -134227,7 +134296,7 @@ this item touches only the Gremlin package. All three attempts drew the evaluati
 - `FILTER ((n.n >= 4 AND EXISTS { … }) AND (0 = size(0)))`: TS raises and native answers. This is item
   3731's mechanism in a spelling its entry does not match (the `EXISTS` is not parenthesized).
 
-Each needs its own diagnosis and decision; the next item takes them.
+Each needs its own diagnosis and decision; the next item takes them. **Item 3733: the first FIXED in native, the other two DECLARED under one mechanism-defined entry.**
 
 GATES. `bun run fmt` / `lint` / `check` 0; gremlin `bun test` 12,444 / 0; `bun run fuzz` 57 / 1 (the GQL
 divergences above; every Gremlin fuzzer passed).

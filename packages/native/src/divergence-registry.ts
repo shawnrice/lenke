@@ -360,55 +360,71 @@ export const accept = (c: DivergenceCase, registry: readonly Entry[] = REGISTRY)
  * queries. Owner ruling Q10 settled it: the static boolean-context check covers every WHERE, clause
  * and inline, in both engines (`parseWherePredicate` in TS, `parse_captured_pred` in native).
  *
- * ONE ENTRY as of 2026-12-18 (item 3731). The owner accepted that one engine may skip an
+ * ONE ENTRY as of 2026-12-18 (item 3731; redefined by its MECHANISM at item 3733, which covers its three spellings). The owner accepted that one engine may skip an
  * inessential raise the other hits — each engine is free to do it better — but ONLY as individual,
  * whitelisted cases: "a too general difference will hide things". So each entry below names one
  * mechanism, and a new seed of the evaluation-order class is a new decision, not an existing excuse.
  */
 /**
- * The `WHERE` clause of a query: the text after its first `WHERE` and before the next `RETURN`.
- * Empty when there is none. A text cut, and deliberately so — an entry that can only match the
- * shape it was written for is the point, and the differential fuzzer's queries are this regular.
+ * The query's FIRST top-level filter: the text after its first `WHERE ` or `FILTER ` at brace depth
+ * 0, up to the next top-level ` RETURN `. Empty when there is none. A subquery body's own `WHERE`
+ * sits inside braces, so it is never mistaken for the clause (item 3733: the first version cut at the
+ * first `WHERE` anywhere, which a `FILTER (... EXISTS { ... WHERE ... })` query places inside the
+ * subquery). A text scan, deliberately: the differential fuzzer's queries are this regular, and an
+ * entry that can only match the shape it was written for is the point.
  */
-const whereClause = (query: string): string => {
-  const at = query.indexOf('WHERE ');
+const topLevelFilter = (query: string): string => {
+  let depth = 0;
+  let start = -1;
 
-  if (at < 0) {
-    return '';
+  for (let i = 0; i < query.length; i += 1) {
+    const ch = query[i];
+
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+    } else if (depth === 0) {
+      if (start < 0 && (query.startsWith('WHERE ', i) || query.startsWith('FILTER ', i))) {
+        start = i;
+      } else if (start >= 0 && query.startsWith(' RETURN ', i)) {
+        return query.slice(start, i);
+      }
+    }
   }
 
-  const end = query.indexOf(' RETURN ', at);
-
-  return end < 0 ? query.slice(at) : query.slice(at, end);
+  return start < 0 ? '' : query.slice(start);
 };
 
-/** A parenthesized `EXISTS { … }` (no nested braces) joined to a sibling by `AND`, either side. */
-const EXISTS_CONJUNCT = /\(EXISTS \{[^{}]*\}\)\s+AND\s|\sAND\s+\(EXISTS \{[^{}]*\}\)/;
+/** A subquery conjunct: `EXISTS {`, `VALUE {` or `COUNT {`. */
+const SUBQUERY = /\b(EXISTS|VALUE|COUNT) \{/;
 
 export const REGISTRY: readonly Entry[] = [
   {
-    id: 'exists-conjunct-runs-first-in-native',
+    id: 'subquery-conjunct-deferred-in-ts',
     axis: 'evaluation-order',
     direction: 'native-permits',
     recorded:
-      'docs/reviews/CLOSED.md item 3731 (owner, 2026-12-18: whitelist individual cases, never a general one)',
+      'docs/reviews/CLOSED.md items 3731 + 3733 (owner, 2026-12-18: whitelist individual cases, never a general one)',
     reason:
-      'A filter keeps only a clean TRUE, so a conjunct that settles a row makes a raising sibling an ' +
-      'inessential part (ISO UA004). Native calls an EXISTS whose body cannot raise safe and runs it ' +
-      'FIRST, where it is false on every row, so it never reaches the raising sibling. TS calls every ' +
-      'EXISTS unsafe and runs it LAST, because it is expensive there, and raises. Each is the better ' +
-      'choice for its own engine (owner stance 2026-12-18), so neither is changed to match. Narrow: TS ' +
-      'raised E_INVALID_VALUE, native answered NO rows, and the WHERE holds an EXISTS joined by AND ' +
-      'with no OR/XOR anywhere in it. Rows on the native side, the other direction, any other code, ' +
-      'or the EXISTS in a RETURN all stay failures.',
+      'ONE mechanism. A filter keeps only a clean TRUE, so a conjunct that settles a row makes a raising ' +
+      'sibling an inessential part (ISO UA004). TS defers every conjunct holding a subquery (EXISTS, VALUE, ' +
+      'COUNT) behind the cheap ones (`gatePredicate`, item 919: a subquery per candidate is the expensive ' +
+      'part), so it reaches a raising cheap sibling first. Native evaluates the subquery earlier (an EXISTS ' +
+      'with a safe body first, others in written order), finds it settles every row, and never reaches the ' +
+      'raise. Each order is the better one for its own engine (owner stance 2026-12-18). Narrow: TS raised ' +
+      'E_INVALID_VALUE, native answered NO rows, and the first top-level WHERE/FILTER holds a subquery and an ' +
+      'AND with no OR/XOR anywhere in it. Rows on the native side, the other direction, any other code, a ' +
+      'subquery only in RETURN, or an OR in the filter all stay failures.',
     matches: (x) => {
-      const where = whereClause(x.query);
+      const filter = topLevelFilter(x.query);
 
       return (
         erroredWith(x.ts, 'E_INVALID_VALUE') &&
         isEmptyResult(x.native) &&
-        EXISTS_CONJUNCT.test(where) &&
-        !/\b(OR|XOR)\b/.test(where)
+        SUBQUERY.test(filter) &&
+        /\sAND\s/.test(filter) &&
+        !/\b(OR|XOR)\b/.test(filter)
       );
     },
   },

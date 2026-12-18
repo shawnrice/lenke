@@ -191,14 +191,14 @@ describe('the real registry', () => {
     native,
   });
 
-  test('holds exactly one entry, the EXISTS conjunct (item 3731)', () => {
-    expect(REGISTRY.map((e) => e.id)).toEqual(['exists-conjunct-runs-first-in-native']);
+  test('holds exactly one entry, the TS-deferred subquery conjunct (items 3731, 3733)', () => {
+    expect(REGISTRY.map((e) => e.id)).toEqual(['subquery-conjunct-deferred-in-ts']);
   });
 
   test('accepts the fuzzer seed it was written for, and the EXISTS written second', () => {
     expect(acceptReal(at(SEED, err('E_INVALID_VALUE'), ok('[]')))).toMatchObject({
       accepted: true,
-      by: 'exists-conjunct-runs-first-in-native',
+      by: 'subquery-conjunct-deferred-in-ts',
     });
     expect(
       acceptReal(
@@ -209,6 +209,62 @@ describe('the real registry', () => {
         ),
       ).accepted,
     ).toBe(true);
+  });
+
+  test('accepts the two other spellings of the one mechanism (item 3733)', () => {
+    // Fuzz seed 1071452113: an UNparenthesized EXISTS, a FILTER keyword, and a WHERE inside the body.
+    expect(
+      acceptReal(
+        at(
+          'MATCH (n:T) FILTER ((n.n >= 4 AND EXISTS { MATCH (n)-[:E|F]->(x) WHERE x.n < 0 }) AND (0 = size(0))) RETURN n.n AS x ORDER BY x',
+          err('E_INVALID_VALUE'),
+          ok('[]'),
+        ),
+      ).accepted,
+    ).toBe(true);
+    // Fuzz seed 561320834: a VALUE subquery conjunct.
+    expect(
+      acceptReal(
+        at(
+          "MATCH (n:T) FILTER ((n.n > 4 AND VALUE { MATCH (n)-[:E|F]->(x:T) WHERE x.n <= 2 RETURN x.n }) AND (substring('a', 'Z', 9) >= 1)) RETURN n.n AS x ORDER BY x",
+          err('E_INVALID_VALUE'),
+          ok('[]'),
+        ),
+      ).accepted,
+    ).toBe(true);
+  });
+
+  test('reads the TOP-LEVEL filter, not a subquery body', () => {
+    // The subquery is only in RETURN; the WHERE inside its body must not stand in for a filter.
+    expect(
+      acceptReal(
+        at(
+          'MATCH (n:T) RETURN (EXISTS { MATCH (n)-[:E]->(x) WHERE x.n < 0 AND x.n > 1 }) AS x',
+          err('E_INVALID_VALUE'),
+          ok('[]'),
+        ),
+      ).accepted,
+    ).toBe(false);
+    // A subquery ALONE in the filter: no sibling conjunct, so nothing to defer it behind.
+    expect(
+      acceptReal(
+        at(
+          'MATCH (n:T) WHERE EXISTS { MATCH (n)-[:E]->(x) WHERE x.s / 2 = 1 } RETURN n.n AS x',
+          err('E_INVALID_VALUE'),
+          ok('[]'),
+        ),
+      ).accepted,
+    ).toBe(false);
+    // A subquery and an AND, but the filter has an OR at the top.
+    expect(
+      acceptReal(
+        at(
+          'MATCH (n:T) FILTER (n.n > 4 AND VALUE { MATCH (n)-[:E]->(x) RETURN x.n }) OR (n.s / 2 = 1) RETURN n.n AS x',
+          err('E_INVALID_VALUE'),
+          ok('[]'),
+        ),
+      ).accepted,
+    ).toBe(false);
   });
 
   test('refuses every widening of it', () => {

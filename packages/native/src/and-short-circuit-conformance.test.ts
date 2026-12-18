@@ -439,6 +439,22 @@ suite('AND short-circuit: the TS and native engines agree', () => {
     expect(agree('MATCH (n:P) RETURN (n.s AND n.n = 99) AS x')).toBe('ERR E_INVALID_VALUE');
   });
 
+  // Item 3733 (fuzz seed 1899704611): a boolean/NULL literal settles a filter under NOT and the
+  // connectives in both engines. Native admitted it only as a whole conjunct and faulted here.
+  test('a literal settles a filter under NOT and the connectives in both (item 3733)', () => {
+    expect(agree('MATCH (n:P) WHERE n.s AND (NOT null) RETURN n.n AS x')).toBe('ok []');
+    expect(agree('MATCH (n:P) WHERE n.s AND (false OR null) RETURN n.n AS x')).toBe('ok []');
+    expect(
+      agree(
+        'MATCH (t:P) OPTIONAL MATCH (t)-[:E]->(n WHERE (n.s AND (NOT null))) RETURN t.n AS a, n.n AS b ORDER BY a, b',
+      ),
+    ).toBe('ok [{"a":1,"b":null}|{"a":2,"b":null}|{"a":3,"b":null}]');
+    // CONTROL: NOT false is TRUE, so the raising conjunct is essential in both.
+    expect(agree('MATCH (n:P) WHERE n.s AND (NOT false) RETURN n.n AS x')).toBe(
+      'ERR E_INVALID_VALUE',
+    );
+  });
+
   // WERE OPEN DIVERGENCES (items 1226, 3699), CLOSED BY ITEM 3730. The UNKNOWN conjunct
   // `x.m.absent > 'Infinity'` settles the row in a filter, so the raising sibling is an inessential
   // part and is not evaluated. TS always moved it first; native did not, because its "cannot

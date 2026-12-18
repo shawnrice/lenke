@@ -9784,24 +9784,24 @@ fn narrowing_is_transparent(e: &Expr) -> bool {
     transparent_with::<false>(e)
 }
 
-/// `narrowing_is_transparent`'s body, with `operand_cannot_raise`'s `FIELDS` passed through.
+/// `narrowing_is_transparent`'s body, with `operand_cannot_raise`'s `FILTER` passed through.
 ///
 /// `#[inline(never)]` is load-bearing: without it the non-recursive wrapper above lets the whole
 /// body inline into `fold_operand`, which grows that function — the toll its comment measured at
 /// 1.17x. Measured here at +5-9% on `query_bench`'s `project bool AND` (869 -> ~950us), whose
 /// logic this change does not touch; HEAD's recursive function was a call, and so is this.
 #[inline(never)]
-fn transparent_with<const FIELDS: bool>(e: &Expr) -> bool {
+fn transparent_with<const FILTER: bool>(e: &Expr) -> bool {
     match e {
         // Definitely boolean, and cannot fault.
         Expr::IsLabeled { .. } | Expr::PropertyExists { .. } => true,
-        Expr::IsNull { expr, .. } => operand_cannot_raise::<FIELDS>(expr),
+        Expr::IsNull { expr, .. } => operand_cannot_raise::<FILTER>(expr),
         Expr::Compare { left, right, .. } => {
-            operand_cannot_raise::<FIELDS>(left) && operand_cannot_raise::<FIELDS>(right)
+            operand_cannot_raise::<FILTER>(left) && operand_cannot_raise::<FILTER>(right)
         }
-        Expr::Not(a) => transparent_with::<FIELDS>(a),
+        Expr::Not(a) => transparent_with::<FILTER>(a),
         Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
-            transparent_with::<FIELDS>(a) && transparent_with::<FIELDS>(b)
+            transparent_with::<FILTER>(a) && transparent_with::<FILTER>(b)
         }
         // An `EXISTS` yields a boolean by construction and raises only if its BODY does. It is
         // also where the prize is: a correlated subquery is the most expensive thing a predicate
@@ -9809,6 +9809,12 @@ fn transparent_with<const FIELDS: bool>(e: &Expr) -> bool {
         // and it is the shape that actually REACHES this code — an `AND` of two plain compares is
         // absorbed by the filter fast paths.
         Expr::Exists { body, .. } => plan_is_transparent(body),
+        // A `true`/`false`/`null` literal cannot raise as a truth value, at any depth. Filter-only, as
+        // `operand_cannot_raise`'s dotted-read arm is: the speed path refuses a bare `Lit` on purpose
+        // (see above), and the TS key `truthCannotRaise` admits the literal under `NOT`/`AND`/`OR` too.
+        // Item 3733: native admitted it only as a WHOLE conjunct, so `WHERE <raising> AND (NOT null)`
+        // raised here and answered in TS (fuzz seed 1899704611).
+        Expr::Lit(Value::Bool(_) | Value::Null) if FILTER => true,
         _ => false,
     }
 }
@@ -9820,7 +9826,7 @@ fn transparent_with<const FIELDS: bool>(e: &Expr) -> bool {
 /// unrecognized is excluded because it has not been checked.
 ///
 ///
-/// `FIELDS` adds one arm: a dotted read (`n.m.k`) cannot raise when its BASE cannot — a field of a
+/// `FILTER` (the filter reorder is asking) adds one arm: a dotted read (`n.m.k`) cannot raise when its BASE cannot — a field of a
 /// record, a number, a string or an absent key is null, never a fault, which is `opt.rs`'s
 /// `can_raise` arm too. Only the FILTER reorder asks with it on (`filter_conjunct_cannot_raise`),
 /// because that is where the answer depends on it: the TS engine's `valueCannotRaise` has the same
@@ -9832,7 +9838,7 @@ fn transparent_with<const FIELDS: bool>(e: &Expr) -> bool {
 /// recursive arm on that path cost a measured **1.17x** on `query_bench`'s `project bool AND`
 /// (867 -> ~1,020us) and `pred AND exists` (532 -> ~620us) — neither holds a dotted read. Moved
 /// out of line it was still +3.5%. A const generic gives the hot path its old body back.
-fn operand_cannot_raise<const FIELDS: bool>(e: &Expr) -> bool {
+fn operand_cannot_raise<const FILTER: bool>(e: &Expr) -> bool {
     match e {
         Expr::Lit(_)
         | Expr::Param(_)
@@ -9840,7 +9846,7 @@ fn operand_cannot_raise<const FIELDS: bool>(e: &Expr) -> bool {
         | Expr::Prop { .. }
         | Expr::PropertyExists { .. }
         | Expr::IsLabeled { .. } => true,
-        Expr::Field { base, .. } if FIELDS => operand_cannot_raise::<true>(base),
+        Expr::Field { base, .. } if FILTER => operand_cannot_raise::<true>(base),
         _ => false,
     }
 }
