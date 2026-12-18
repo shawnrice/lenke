@@ -134162,6 +134162,53 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3743: FIXED, A MEMORY REGRESSION FROM ITEM 3714 (core) — `soleLabelSet` built a throwaway one-element array on EVERY call (`internLabelSet([label])`), so every `labelSet` read of a single-label vertex or edge allocated one. It now answers from its own cache: the Gremlin census drops from 19.6M to 3.7M objects a run across 607 rows (-81%; 90 rows shed over 50k each). W16 `out().outE().has(w, gt(3)).count()` 1.6M -> 994 and BDx5 1.6M -> 777, back to item 3642's figures
+
+**Found from the census ranked by objects.** W16 and BDx5 each built 1.6M `Array`s a run, isolated, one per edge.
+That contradicted item 3642, which had taken W16 from 1.6M to ~1k isolated. `edgeFilterWalkCount` itself
+allocates nothing per edge. Its `hasAnyLabel(e.labelSet, labels)` read `Edge.labelSet`, which for a lazy
+single-label edge returns `soleLabelSet(box.sole)`. Item 3714 (owner rulings Q8/Q17, interned `ReadOnlySet`s) had
+written that as `internLabelSet([label])`: an array per call, built only to look the interned set up. The
+`labels` getter caches its result in the label box (`labelSetOf`); `labelSet` deliberately does not (item 2856),
+so it paid on every read.
+
+**The fix** (`core/label-sole.ts`): `soleLabelSet` answers from its own `Map` keyed by the exact label, filled
+from `internLabelSet` on first use. It does NOT shortcut through the intern table's key: a label CONTAINING the
+separator would collide there with a multi-label key (`'a\u0000b'` is also `['a', 'b']`'s key). The two paths
+that read `soleLabelSet`, `Vertex.labelSet` and `Edge.labelSet`, are unchanged; every caller of either benefits.
+
+**Measured** (census, `OBJS=1`, one warm run, isolated before -> after):
+
+| row                                                                  | objects before | objects after |
+| -------------------------------------------------------------------- | -------------- | ------------- |
+| W16 `out().outE().has(w, gt(3)).count()`                             | 1,601,029      | 1,029         |
+| BDx5 `out().outE().has(w, 3).inV().count()`                          | 1,600,798      | 797           |
+| AX3 `hasLabel(Q).union(out(), out().out()).values(n).sum()`          | 267,912        | 1,244         |
+| AQ15 `hasLabel(Q).optional(out().hasLabel(Q)).values(n).sum()`       | 267,386        | 719           |
+| AW12 `hasLabel(Q).out().out().hasLabel(Q).values(n).sum()`           | 254,268        | 739           |
+| the whole census, 607 rows (full runs `census-full-3742` -> `-3743`) | 19,628,890     | 3,745,748     |
+
+Every row that reads a label after a hop paid one array per element it tested. Times read 92 -> 67 ms (W16) and
+92 -> 73 (BDx5), but the machine was at load ~13 (item 3742's note), so no time is claimed. One row read worse:
+BG5a, 482,475 -> 495,235 objects (+3%), a row that reads no label, so that is run-to-run variation.
+
+**Tests** (`core/label-sole.test.ts`, new, 3):
+
+- identity: the same set every time, equal to `internLabelSet([label])`;
+- a separator-bearing label is NOT the two-label set;
+- an ALLOCATION test: 100,000 warm calls must create under 5,000 `Array`s (`heapStats`).
+
+The change is answer-equivalent, so the allocation test is what has teeth. Against the REVERTED code it fails
+with 100,003 arrays, and the separator test fails too (the revert hands back a fresh set per call for such a
+label).
+
+**THE ITEM 3714 LESSON.** Item 3714 priced its heap and its ingest, and did not run an allocation census over the
+READ paths it touched. Item 3735's lesson applies again: a change to a hot shared accessor needs a census the same
+tick.
+
+GATES. `bun run fmt` / `lint` / `check` 0; core 579 / 0; gql 11,924 / 0; gremlin 12,490 / 0; native 3,301 / 0;
+`bun run fuzz` 58 / 0.
+
 ## Item 3742: SHIPPED, MEMORY (TS Gremlin) — item 3702's two-hop `simplePath()` / `cyclicPath()` count reads each TYPED hop's bucket directly instead of through the `edgesOf` generator: census AP7 1.65M -> 134k objects a run (12x), V5 and Z2 3.4M -> 400k (8.5x). Time is NOT claimed: the machine was at load ~13 throughout (another project's orphaned CPU burners)
 
 **Found by a fresh census ranked by OBJECTS** (`census-full-3742.log`, `OBJS=1`). The machine was loaded, so the
@@ -136041,7 +136088,7 @@ added for it.
 GATES. gremlin 12333/0; native 3225/0; `bun run fmt`/`lint`/`typecheck`/`fmt:check` 0; `bun run fuzz` 57/0,
 plus `fuzz gremlin` x3 (45/0 each).
 
-## Item 3714: SHIPPED (owner rulings 2026-12-12 Q8 + 2026-12-13 Q17; TS core, BREAKING API) — the vertex and edge `labels` SETTERS are removed; `labels` returns an interned `ReadOnlySet`; `Graph.setVertexLabels` / `setEdgeLabels` replace labels wholesale. Closes item 1553/1917's wrong answer and transaction violation, and retained heap with labels read drops 41%
+## Item 3714: SHIPPED (owner rulings 2026-12-12 Q8 + 2026-12-13 Q17; TS core, BREAKING API) — the vertex and edge `labels` SETTERS are removed; `labels` returns an interned `ReadOnlySet`; `Graph.setVertexLabels` / `setEdgeLabels` replace labels wholesale. Closes item 1553/1917's wrong answer and transaction violation, and retained heap with labels read drops 41% **ITS `soleLabelSet` ALLOCATED AN ARRAY PER `labelSet` READ (census 19.6M objects a run); FIXED item 3743.**
 
 **BEFORE.** `v.labels = [...]` (and the edge twin) wrote the label box and nothing else: no
 `verticesByLabel` update, no event, no constraint check, no undo entry (item 1917). Every label

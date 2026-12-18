@@ -164,7 +164,26 @@ export const internWithoutLabel = (from: ReadOnlySet<string>, label: string): Re
   step(from, label, () => [...from].filter((l) => l !== label));
 
 /** The shared one-label set: interned per label name (items 2854/2859), now a {@link ReadOnlySet}. */
-export const soleLabelSet = (label: string): ReadOnlySet<string> => internLabelSet([label]);
+/**
+ * ONE label's interned set, cached by the exact label (item 3743). It was `internLabelSet([label])`, which built a
+ * throwaway one-element ARRAY on every call to look the set up: every `labelSet` read of a single-label vertex or edge
+ * paid it, and census W16 `out().outE().has(w, gt(3)).count()` built 1.6M arrays a run, one per edge. Its own map,
+ * not a direct `INTERNED.get(label)`: a label CONTAINING the separator would collide with a multi-label key there
+ * (`'a\u0000b'` is also `['a', 'b']`'s key). Such a label's set is not interned by `internLabelSet`; caching it here
+ * only makes repeat reads share one read-only set.
+ */
+const SOLE = new Map<string, ReadOnlySet<string>>();
+
+export const soleLabelSet = (label: string): ReadOnlySet<string> => {
+  let set = SOLE.get(label);
+
+  if (set === undefined) {
+    set = internLabelSet([label]);
+    SOLE.set(label, set);
+  }
+
+  return set;
+};
 
 export const NO_LABELS: ReadOnlySet<string> = internLabelSet([]);
 
