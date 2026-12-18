@@ -33,6 +33,7 @@ import {
   labelHasValuesResidual,
   labelHasValuesRunsForTest,
   labelHasValuesShortcut,
+  unindexedHasValuesResidual,
 } from './label-has-values.js';
 
 const labelsOf = (i: number): string[] => {
@@ -239,5 +240,83 @@ describe('the labelled has-values walk with a residual (item 3739)', () => {
     expect(
       labelHasValuesResidual(traversal(V(), hasLabel('T'), has('k', gt(1)), values('n')), g),
     ).toBeUndefined();
+  });
+});
+
+/**
+ * Item 3740: the UNLABELLED `V().has(k, p).values(n)` + a residual, on its own cursor-bearing walk. The `identity()`
+ * oracle walks `graph.vertices` too, so it is compared IN ORDER.
+ */
+describe('the unlabelled has-values walk with a residual (item 3740)', () => {
+  const g = build();
+  const tails: [string, () => Parameters<typeof traversal>][] = [
+    ['values(n).sum()', () => [values('n'), sum()]],
+    ['values(n).mean()', () => [values('n'), mean()]],
+    ['values(n).max()', () => [values('n'), max()]],
+    ['values(k).dedup().count()', () => [values('k'), dedupe(), count()]],
+    ['values(n).order().limit(3)', () => [values('n'), order(), limit(3)]],
+    ['values(n).fold()', () => [values('n'), fold()]],
+  ];
+
+  for (const [name, tail] of tails) {
+    test(`has(k, gt(1)).${name}`, () => {
+      const fast = traversal(V(), has('k', gt(1)), ...tail());
+      const slow = traversal(V(), identity(), has('k', gt(1)), ...tail());
+
+      expect(unindexedHasValuesResidual(fast, g)).toBeDefined();
+      expect(unindexedHasValuesResidual(slow, g)).toBeUndefined();
+
+      const before = labelHasValuesRunsForTest();
+      const got = JSON.stringify(toArray(fast, g));
+
+      expect(labelHasValuesRunsForTest()).toBeGreaterThan(before);
+      expect(got).toBe(JSON.stringify(toArray(slow, g)));
+    });
+  }
+
+  test('declines: no residual, an id source, an INDEXED key, a two-key projection', () => {
+    expect(
+      unindexedHasValuesResidual(traversal(V(), has('k', gt(1)), values('n')), g),
+    ).toBeUndefined();
+    expect(
+      unindexedHasValuesResidual(traversal(V('v1'), has('k', gt(1)), values('n'), sum()), g),
+    ).toBeUndefined();
+    expect(
+      unindexedHasValuesResidual(traversal(V(), has('k', gt(1)), values('n', 'k'), sum()), g),
+    ).toBeUndefined();
+
+    const indexed = build();
+
+    indexed.createIndex({ on: 'vertex', kind: 'hash', keys: ['k'] });
+    expect(
+      unindexedHasValuesResidual(traversal(V(), has('k', gt(1)), values('n'), sum()), indexed),
+    ).toBeUndefined();
+  });
+
+  // The CURSOR is what the residual folds read first (item 2900); `drain` and the lazy iterator are the other two
+  // consumers. All three must yield the same sequence, for both walks.
+  test('cursor, drain and iterator agree, labelled and unlabelled', () => {
+    const read = (c: (buf: unknown[]) => number): unknown[] => {
+      const out: unknown[] = [];
+      const buf: unknown[] = Array.from({ length: 3 }, () => undefined);
+
+      for (let m = c(buf); m > 0; m = c(buf)) {
+        out.push(...buf.slice(0, m));
+      }
+
+      return out;
+    };
+    const walks = [
+      labelHasValuesShortcut(traversal(V(), hasLabel('T'), has('k', lt(3)), values('n')), g)!,
+      unindexedHasValuesResidual(traversal(V(), has('k', lt(3)), values('n'), sum()), g)!.values,
+    ];
+
+    for (const w of walks) {
+      const drained = JSON.stringify(w.drain!());
+
+      expect(drained.length).toBeGreaterThan(2);
+      expect(JSON.stringify(read(w.cursor!()))).toBe(drained);
+      expect(JSON.stringify([...w])).toBe(drained);
+    }
   });
 });

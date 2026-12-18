@@ -21,6 +21,8 @@ import type { NodeValues } from './node-values.js';
  *
  * Its own module and walks (`executor-edits-perturb`): the unlabelled walks in `node-values.ts` are untouched.
  */
+const EMPTY: ReadonlySet<Vertex> = new Set();
+
 let runs = 0;
 
 /** How many plans this rung has claimed (a test reads it: the rung is answer-equivalent, so only a count shows `run` reaches it). */
@@ -61,6 +63,7 @@ export const labelHasValuesShortcut = (plan: Plan, graph: Graph): NodeValues | u
   const [labelName] = label.labels;
   const [projKey] = proj.keys;
   const fast = specializePredicate(pred);
+  const test = testOf(fast, pred);
   const walk = (out: unknown[]): unknown[] =>
     fast === undefined
       ? walkGeneral(graph.verticesByLabel.get(labelName), key, projKey, pred, out)
@@ -81,6 +84,91 @@ export const labelHasValuesShortcut = (plan: Plan, graph: Graph): NodeValues | u
       }
     },
     drain: () => walk([]),
+    // Item 3740: a CURSOR, which `fusedProjectedResidual`'s folds read FIRST (item 2900). Through `drain` alone, two
+    // has-values walks at one fold site made the labelled `sum` 2.1 -> 3.6-3.8 ms in a process that had run the
+    // unlabelled one; the cursor's fold loop is the consumer's own, which is item 2900's fix for item 2899.
+    cursor: () =>
+      bucketCursor((graph.verticesByLabel.get(labelName) ?? EMPTY).values(), key, projKey, test),
+  };
+};
+
+/** The filter as one function, built ONCE per query: the specialized predicate, or the general `matches`. */
+const testOf = (
+  fast: ((value: unknown) => boolean) | undefined,
+  pred: Predicate,
+): ((value: unknown) => boolean) => fast ?? ((value: unknown): boolean => matches(pred, value));
+
+/**
+ * Item 3740: a cursor STEPPING a label bucket's own iterator, filling the caller's buffer. Not a snapshot
+ * (`[...bucket]`, as `labelBucketValues`' cursor takes): copying the 133,000-vertex bucket cost the labelled `sum`
+ * ~0.4 ms of its ~2.5, measured.
+ *
+ * TWO COPIES, ONE PER COLLECTION, ON PURPOSE: one shared cursor stepping both a label bucket's `Set` iterator and
+ * the id map's `Map` iterator made its `next()` site polymorphic, and the labelled `sum` read 2.3 -> 5.8-6.5 ms in a
+ * process that had run the unlabelled walk. Each copy sees one iterator type.
+ */
+const bucketCursor = (
+  vs: SetIterator<Vertex>,
+  key: string,
+  projKey: string,
+  test: (value: unknown) => boolean,
+): ((buf: unknown[]) => number) => {
+  let done = false;
+
+  return (buf: unknown[]): number => {
+    let m = 0;
+
+    while (!done && m < buf.length) {
+      const r = vs.next();
+
+      if (r.done === true) {
+        done = true;
+        break;
+      }
+
+      const props = r.value.properties;
+
+      if (test(props[key]) && projKey in props) {
+        buf[m] = props[projKey];
+        m += 1;
+      }
+    }
+
+    return m;
+  };
+};
+
+/**
+ * Item 3740: `bucketCursor`'s twin over the id map's `values()` iterator (see there for why there are two).
+ */
+const idMapCursor = (
+  vs: MapIterator<Vertex>,
+  key: string,
+  projKey: string,
+  test: (value: unknown) => boolean,
+): ((buf: unknown[]) => number) => {
+  let done = false;
+
+  return (buf: unknown[]): number => {
+    let m = 0;
+
+    while (!done && m < buf.length) {
+      const r = vs.next();
+
+      if (r.done === true) {
+        done = true;
+        break;
+      }
+
+      const props = r.value.properties;
+
+      if (test(props[key]) && projKey in props) {
+        buf[m] = props[projKey];
+        m += 1;
+      }
+    }
+
+    return m;
   };
 };
 
@@ -150,4 +238,75 @@ export const labelHasValuesResidual = (
   const values = labelHasValuesShortcut(withSteps(plan, steps.slice(0, 4)), graph);
 
   return values === undefined ? undefined : { values, rest: steps.slice(4) };
+};
+
+/**
+ * Item 3740: the UNLABELLED twin, `V().has(k, p).values(n)` + a residual, item 2059's full-scan walk. That rung had no
+ * residual hook, so `V().has(k, gt(50)).values(n).sum()` took the traverser pipeline (~7 ms at 200,000
+ * vertices) while the bare walk reads ~4. Kept beside the labelled residual (item 3739) so the two has-values
+ * residuals live together, out of the hot `node-values.ts` (`executor-edits-perturb`).
+ *
+ * SAME ORDER as the pipeline: an unindexed key seeds nothing, so both walk `graph.vertices`, and a float `sum` keeps
+ * its bits. An INDEXED key declines (item 2059's defining gate).
+ */
+export const unindexedHasValuesResidual = (
+  plan: Plan,
+  graph: Graph,
+): { values: NodeValues; rest: readonly Step[] } | undefined => {
+  const { steps } = plan;
+
+  if (steps.length <= 3) {
+    return undefined;
+  }
+
+  const [source, filter, proj] = steps;
+
+  // Item 2059's gates, re-stated: a bare `V()`, one `has`, a one-key `values`, an UNINDEXED key.
+  if (source.kind !== 'V' || (source.ids?.length ?? 0) > 0 || filter.kind !== 'has') {
+    return undefined;
+  }
+
+  if (proj.kind !== 'values' || proj.keys.length !== 1) {
+    return undefined;
+  }
+
+  const { key, pred } = filter;
+
+  if (graph.vertexPropertyIndex.isIndexed(key)) {
+    return undefined;
+  }
+
+  runs += 1;
+
+  const [projKey] = proj.keys;
+  const test = testOf(specializePredicate(pred), pred);
+  // Its OWN walk rather than item 2059's `unindexedHasValuesShortcut`, which has no cursor: see the cursor note on the
+  // labelled walk. `verticesById.values()` is `graph.vertices`' order (item 3673), so the rows are the pipeline's.
+  const values: NodeValues = {
+    [Symbol.iterator]: function* (): Generator<unknown> {
+      for (const v of graph.verticesById.values()) {
+        const props = v.properties;
+
+        if (test(props[key]) && projKey in props) {
+          yield props[projKey];
+        }
+      }
+    },
+    drain: () => {
+      const out: unknown[] = [];
+      const next = idMapCursor(graph.verticesById.values(), key, projKey, test);
+      const buf: unknown[] = Array.from({ length: 4096 }, () => undefined);
+
+      for (let m = next(buf); m > 0; m = next(buf)) {
+        for (let i = 0; i < m; i += 1) {
+          out.push(buf[i]);
+        }
+      }
+
+      return out;
+    },
+    cursor: () => idMapCursor(graph.verticesById.values(), key, projKey, test),
+  };
+
+  return { values, rest: steps.slice(3) };
 };

@@ -91,7 +91,11 @@ import type { HopValues, HopWalk } from './hop-values.js';
 import { hopValuesShortcut } from './hop-values.js';
 import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
 import { hasAnyLabel } from './label-any.js';
-import { labelHasValuesResidual, labelHasValuesShortcut } from './label-has-values.js';
+import {
+  labelHasValuesResidual,
+  labelHasValuesShortcut,
+  unindexedHasValuesResidual,
+} from './label-has-values.js';
 import { localFirstReduce } from './local-first-reduce.js';
 import { normalizeLocalLimitOneBeforeCount } from './local-limit-one.js';
 import { localRangeCount } from './local-range-count.js';
@@ -5313,7 +5317,9 @@ const scanResidualWalk = (
     gatedValuesResidual(effective, graph) ??
     // Item 3739: the labelled has-values walk (item 3738) with a residual. LAST: its four-step prefix (`V`, one label,
     // one `has`, `values`) is one no sibling above admits.
-    labelHasValuesResidual(effective, graph);
+    labelHasValuesResidual(effective, graph) ??
+    // Item 3740: its unlabelled twin, item 2059's full-scan rung with a residual. Disjoint: three-step prefix, no label.
+    unindexedHasValuesResidual(effective, graph);
 
   return scanned === undefined ? undefined : fusedProjectedResidual(scanned, effective, ctx, graph);
 };

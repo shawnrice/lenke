@@ -134162,6 +134162,56 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3740: SHIPPED (TS Gremlin) — the UNLABELLED `V().has(k, p).values(n)` takes a trailing residual too: `.sum()` 8.1-8.4 -> 2.9 ms (2.8x) at 200,000 vertices, `.max()` 8.0-8.9 -> 2.75 (3x). Its walk and item 3739's labelled one now carry a CURSOR. Without it, two has-values walks at one fold site made the labelled `sum` 70% slower in a mixed process. And the cursor is TWO copies, one per iterator type: one shared cursor made it 2.5x slower
+
+**The hook.** Item 3739 left this open: item 2059's `unindexedHasValuesShortcut` had no residual prefix in
+`scanResidualWalk`, so `V().has(k, gt(50)).values(n).sum()` took the traverser pipeline (~7-8 ms against a ~4 ms
+bare walk). `unindexedHasValuesResidual` is the last link of that chain. It restates item 2059's gates (bare `V()`,
+one `has`, a one-key `values`, an UNINDEXED key) and runs its own walk in `label-has-values.ts`, not in the hot
+`node-values.ts`. The walk goes over `verticesById.values()`, `graph.vertices`' own order (item 3673), so the rows
+and a float `sum`'s bits are the pipeline's.
+
+**What a mixed process showed, in three steps.** A probe ran four shapes in ONE process (labelled `sum`, unlabelled
+`sum`, unlabelled `max`, labelled `sum` again), median of 15, two rounds per arm:
+
+| version                                                | labelled `sum` FIRST | unlabelled `sum` | unlabelled `max` | labelled `sum` AFTER |
+| ------------------------------------------------------ | -------------------- | ---------------- | ---------------- | -------------------- |
+| HEAD                                                   | 2.34-2.70            | 7.48-8.53        | 7.78-9.01        | 2.27-2.32            |
+| hook only, both walks through `drain`                  | 2.35-2.41            | 4.93-5.65        | 4.67-5.02        | **3.59-3.79**        |
+| + cursor over a SNAPSHOT (`[...bucket]`)               | 2.90-2.96            | 5.10-5.49        | 4.95-5.15        | 2.59-2.63            |
+| + ONE shared cursor stepping the collection's iterator | 2.75-2.99            | 3.61-3.88        | 3.30-3.57        | **5.82-6.47**        |
+| **shipped: a cursor copy per iterator type**           | 2.65-2.66            | 2.94-2.98        | 2.74-2.82        | 2.30-2.33            |
+
+1. **Through `drain` alone**, the labelled walk lost 70% once the unlabelled one had used the fold site. The
+   folds read a `cursor` FIRST: item 2900's fix for item 2899's mixed-process regression, which keeps the loop
+   in the consumer.
+2. **A snapshot cursor** fixed that, but copying the 133,000-vertex bucket cost the labelled walk ~0.4 ms when
+   it ran first.
+3. **Stepping the collection's own iterator** removed the copy and made the unlabelled walk fastest. But one
+   shared cursor stepped both a `Set` iterator (a label bucket) and a `Map` iterator (the id map), its `next()`
+   went polymorphic, and the labelled walk read 2.5x slower. So the cursor is TWO copies, `bucketCursor` and
+   `idMapCursor`, each seeing one iterator type.
+
+The labelled `sum` alone, one shape per process, three rounds: HEAD p25 2.29-2.66 against 2.30-2.40.
+
+**Tests** (`label-has-values.test.ts`, +8):
+
+- six unlabelled tails against the `identity()` oracle, IN ORDER, each asserting the residual gate and that
+  `run()` reaches the walk through the claim counter;
+- four declines (no residual, an id source, an indexed key, a two-key projection);
+- cursor, `drain` and lazy iterator yield the same sequence, for both walks, with a 3-slot buffer so the cursor
+  crosses many calls.
+
+**Mutants.**
+
+- Killed: the filter dropped from both cursor copies; dropped from `bucketCursor` only; dropped from
+  `idMapCursor` only; an indexed key admitted; the no-residual boundary off by one; the residual dropping a
+  step; an id source admitted.
+- One EQUIVALENT: the cursor filling one slot short of the buffer. The caller loops until a call returns 0,
+  so the rows are the same.
+
+GATES. `bun run fmt` / `lint` / `check` 0; gremlin `bun test` 12,474 / 0; `bun run fuzz` 58 / 0.
+
 ## Item 3739: SHIPPED (TS Gremlin) — item 3738's labelled has-values walk takes a trailing RESIDUAL through `fusedProjectedResidual`, as the unlabelled scans do (item 2021): `V().hasLabel(T).has(k, gt(50)).values(n).sum()` 8.04 -> 2.67 ms (3.0x) at 200,000 vertices, `mean` 3.2x, `max` 2.4x, `dedup().count()` 1.9x, `order().limit(5)` 1.6x
 
 **The change.** `labelHasValuesResidual` slices off the four-step prefix item 3738 admits (`V`, one plain label, one
@@ -134183,7 +134233,7 @@ arm):
 | control `V().has(k, gt(50)).values(n).sum()` (unlabelled) | 7.15 | 7.60 |
 
 The no-residual row and the control sit inside the noise. The control is itself OPEN: the unlabelled has-values
-walk with a `sum` tail reads ~7 ms, so item 2059's rung may lack the same residual hook.
+walk with a `sum` tail reads ~7 ms, so item 2059's rung may lack the same residual hook. **TAKEN item 3740 (2.9 ms).**
 
 **Tests** (`label-has-values.test.ts`, +9). Seven tails (`sum`, `mean`, `min`, `max`, `dedup().count()`,
 `order().limit(3)`, `fold()`) are each checked against the `identity()` oracle IN ORDER. Since the walk emits the
