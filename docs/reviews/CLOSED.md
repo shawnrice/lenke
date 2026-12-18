@@ -134162,6 +134162,18 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3736: REFUTED (docs only) — item 3735's two "about 2x" census rows are not regressions. Re-timed with the median of 15 warm reps instead of the census's median of 3: W12 `out().out().has(k, lt(2)).values(n).mean()` reads 10.9 / 11.5 / 17.9 ms (three processes) against 12.5 at census 3680, and X2 `repeat(out()).emit().times(3).count()` reads 6.1 / 6.0 / 5.9 against 5.7, which is inside the ~3% item 3703 recorded for non-branching `repeat` rows
+
+**The variants, for the record** (one process, census median of 3, so indicative only):
+`out().out().has(k, lt(2)).values(n)` then `mean` 16.7, `sum` 11.5, `max` 19.4, `count` 15.1. Nothing
+singles out `mean`, so there is no second item 3727 fallback on this route.
+
+**The lesson.** The census's median of 3, with one warm-up, is fine for RANKING ~600 rows. It is too coarse
+to call a 2x on a 5-25 ms row: W12 read 24.6 in one isolated census run and 10.9 under 15 reps. A "regressed"
+row gets a 15-rep median before it becomes a target. Item 3735's other isolated re-times (W3, AZ9, BG5a,
+AN2, U22, U9, Z9) already came back at their old figures, so 3735's AW4 fix stands as the only regression the
+census found.
+
 ## Item 3735: FIXED, A SPEED REGRESSION FROM ITEM 3727 (TS Gremlin) — census AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())` read 1,411 ms against 298 at census 3680. Item 3478's memoized fold had been falling back to the generic `group` on EVERY call since item 3727, because it never counted `emitted`. It now counts it and drops an empty group itself: 1,411 -> 305 ms
 
 **What happened.** Item 3727 (owner ruling Q1) made a group whose reducer saw NO value drop its key, and one
@@ -134212,7 +134224,7 @@ Every row that read over 1.5x slower in-sweep was re-timed alone. Most are back 
 | U9   | 1.8   | 3.3          |
 | Z9   | 2.1   | 2.7          |
 
-Two are about 2x and OPEN:
+Two read about 2x and were left OPEN (~~OPEN~~ **REFUTED at item 3736: both are noise under a 15-rep median**):
 
 - W12 `out().out().has(k, lt(2)).values(n).mean()`: 12.5 -> 24.6. It ends in `mean`, so it may be
   another item 3727 fallback.
