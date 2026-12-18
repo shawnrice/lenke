@@ -134162,6 +134162,23 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3745: PRICED (docs only) — after items 3742-3744 the Gremlin census's ALLOCATION frontier is OUTPUT-SIZED: every row above ~18k objects a run builds what it returns, or a structure its answer needs. Ranked from `census-full-3743.log` (`OBJS=1`, 607 rows)
+
+| row                                                    | objects           | what they are                                                                  | verdict                                                                                                                                                                   |
+| ------------------------------------------------------ | ----------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| BEo18 oracle `identity`                                | 1,201,217         | the oracle row's own generic traversers                                        | not a target (an oracle)                                                                                                                                                  |
+| AM10 `out().valueMap(n).dedup().count()`               | 600,751           | one `valueMapRow` per reached vertex (item 3504), keyed by `valueDedupeFilter` | NEEDED: map equality is not value equality (`{k: NaN}` and `{k: null}` dedupe together, item 3504), so dropping the map means re-deriving that keying; not worth its risk |
+| BG5a / BG5b                                            | 495,235 / 229,687 | (this log predates item 3744)                                                  | TAKEN item 3744 (597 / 616)                                                                                                                                               |
+| V5 / Z2 / AP7 / AX9 path counts                        | 400k / 134k       | `Cell Butterfly`: the per-middle self-loop memo `Map`                          | needs a dense per-vertex slot, refused ([[no-dense-vertex-ordinal]])                                                                                                      |
+| BC4 `hasLabel(Q).project(n,d).by(n).by(out().count())` | 267,641           | one projected `Map` row per start, the OUTPUT                                  | output-sized                                                                                                                                                              |
+| BDz1 `V().values(n).groupCount()`                      | 200,539           | the result map's 200k distinct keys                                            | output-sized                                                                                                                                                              |
+| BDz3 `E().values(w)`                                   | 130,949           | the 1.6M-element result array's backing store                                  | output-sized                                                                                                                                                              |
+
+Below that, the next row is BA7 at 18,298 objects, and the long tail is in the thousands. **So the Gremlin TS
+allocation thread is worked through.** The census total went 19.6M -> ~3.0M objects a run over items 3742-3744. The
+next allocation pass should start from the GQL census, which has not been re-run since item 3714's label interning
+(the change whose `soleLabelSet` item 3743 fixed), or wait for a TIME census once the machine is unloaded.
+
 ## Item 3744: SHIPPED, MEMORY (TS Gremlin) — the has-values walks (items 3738-3740) take a PRESENCE filter (`has(k)`, i.e. `hasKey(k)`) and an ABSENCE one (`hasNot(k)`), one key each: census BG5a `V().has(k).values(n).sum()` 500,407 -> 597 objects a run and BG5b `V().hasNot(k).values(n).sum()` 391,997 -> 616. This is the route item 3618 left waiting on item 2916, which owner ruling #2 (item 3696) settled
 
 **Why now.** Item 3618 cut the generic `hasKey` / `hasNot` step's closure per element. It left BG5a / BG5b's
