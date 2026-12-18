@@ -604,6 +604,14 @@ describe('a memoized integer fold after a hop prefix (item 3478)', () => {
             );
 
             expect(memoOf(fast)).toBe(exact);
+
+            // Item 3735: the memo is not only built but USED — `groupEdgeValues` answers from it rather than handing
+            // the plan to the generic `group`. Untracked `emitted` made every memoized plan fall back after item 3727,
+            // and the direct `memoOf` call above could not see it.
+            if (exact) {
+              expect(groupEdgeValues(fast, g, newContext())).toBeDefined();
+            }
+
             expect(entries(toArray(fast, g))).toBe(entries(toArray(slow, g)));
           });
         }
@@ -643,6 +651,71 @@ describe('a memoized integer fold after a hop prefix (item 3478)', () => {
  * per-value check sees them), a string beside an integer, and a bucket reaching 2^53 from two reaches of a member worth
  * 2^52 (only the bucket check sees that).
  */
+/**
+ * Item 3735: owner ruling Q1 (item 3727) on the memoized route. A group whose members reach NO value is dropped, one
+ * whose members reach only stored nulls maps to `null`, and the memo answers both itself. Members (reached by `out(E)`
+ * from `x`): `ma` (A) reaches h = 4; `mb` (B) reaches a stored null; `mc` (C) reaches a vertex without `h`; `md` (D)
+ * has no out-edge at all.
+ */
+describe('the memoized fold tells an empty group from an all-null one (item 3735)', () => {
+  const g = new Graph();
+  const v = (id: string, props: Record<string, unknown>) =>
+    g.addVertex({ id, labels: ['P'], properties: props });
+  const x = v('x', {});
+  const ma = v('ma', { k: 'A' });
+  const mb = v('mb', { k: 'B' });
+  const mc = v('mc', { k: 'C' });
+  const md = v('md', { k: 'D' });
+  const pa = v('pa', { h: 4 });
+  const pb = v('pb', { h: null });
+  const pc = v('pc', {});
+  let n = 0;
+  const e = (from: typeof x, to: typeof x): void => {
+    g.addEdge({ id: `e${(n += 1)}`, labels: ['E'], from, to, properties: {} });
+  };
+
+  for (const m of [ma, mb, mc, md]) {
+    e(x, m);
+  }
+
+  e(ma, pa);
+  e(mb, pb);
+  e(mc, pc);
+
+  const sorted = (rows: unknown[]): string =>
+    JSON.stringify(rows.map((m) => [...(m as Map<unknown, unknown>).entries()].sort()));
+
+  for (const reducer of [sum, mean]) {
+    test(`out(E).group().by(k).by(out(E).values(h).${reducer.name}()): A answers, B is null, C and D dropped`, () => {
+      const fast = traversal(
+        V(),
+        out('E'),
+        group()
+          .by('k')
+          .by(traversal(out('E'), values('h'), reducer())),
+      );
+      const slow = traversal(
+        V(),
+        out('E'),
+        group()
+          .by('k')
+          .by(traversal(out('E'), identity(), values('h'), reducer())),
+      );
+
+      expect(groupEdgeValues(fast, g, newContext())).toBeDefined();
+      expect(sorted(toArray(fast, g))).toBe(sorted(toArray(slow, g)));
+      expect(sorted(toArray(fast, g))).toBe(
+        JSON.stringify([
+          [
+            ['A', 4],
+            ['B', null],
+          ],
+        ]),
+      );
+    });
+  }
+});
+
 describe('the memoized fold declines each inexact case on its own (item 3478)', () => {
   const tiny = (values: unknown[], starts = 1): Graph => {
     const g = new Graph();

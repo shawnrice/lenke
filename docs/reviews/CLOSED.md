@@ -134162,6 +134162,68 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3735: FIXED, A SPEED REGRESSION FROM ITEM 3727 (TS Gremlin) — census AW4 `hasLabel(Q).out().group().by(k).by(out().values(n).mean())` read 1,411 ms against 298 at census 3680. Item 3478's memoized fold had been falling back to the generic `group` on EVERY call since item 3727, because it never counted `emitted`. It now counts it and drops an empty group itself: 1,411 -> 305 ms
+
+**What happened.** Item 3727 (owner ruling Q1) made a group whose reducer saw NO value drop its key, and one
+that saw only nulls answer `null`. `groupEdgeValues`' finish loop could not tell the two apart on its fast
+routes, so on `emitted === 0` it handed the whole plan to the generic `group`. But `memoizedSums` never
+tracked `emitted` at all: its comment said only `count` reads it. So EVERY group it built read 0, and every
+memoized plan fell back. The answers stayed right, so no answer test noticed. The 3478 tests call
+`memoizedSums` directly, which could not see it either.
+
+**The fix.**
+
+- The memoized fold counts `emitted` per member, as `values(k)` emits: a stored null counts, an absent key
+  does not. It is merged into each group like `sum` and `folded`.
+- The finish loop drops an empty group itself wherever `emitted` is exact, which is the memoized fold and
+  the sequential fold (`stepGroupReducer` counts a null).
+- The DENSE neighbour read skips a stored null without counting it, so on that route alone an empty group
+  still sends the plan to the generic `group`.
+
+**Measured** (census fixture, `ONLY=` isolated):
+
+| row                                                                 | census 3680 | before (HEAD)     | after |
+| ------------------------------------------------------------------- | ----------- | ----------------- | ----- |
+| AW4                                                                 | 298.0       | 1,411.5 / 1,425.0 | 305.3 |
+| AW3 `hasLabel(Q).group().by(k).by(out().values(n).sum())` (control) | 29.9        | 35.6              | 38.7  |
+
+**Tests.**
+
+- The 3478 block now asserts `groupEdgeValues(...)` is DEFINED for every exact memo row, so the memo is
+  USED and not only built.
+- A new block runs over four members: A reaches `h = 4`, B a stored null, C a vertex without `h`, and D has
+  no out-edge. For `sum` and `mean` it asserts the route, the `identity()` oracle, and the answer
+  `{A: 4, B: null}` (C and D dropped).
+
+**Mutants (7, all killed):** `emitted` not merged into the group; a null not counted; an absent key
+counted; `exactEmitted` always true; `exactEmitted` never true; an empty group kept as `null`; `emitted` not
+reset between members.
+
+**A FULL CENSUS for other fallbacks of this kind** (`census-full-3735.log`, compared row by row with 3680).
+Every row that read over 1.5x slower in-sweep was re-timed alone. Most are back at their old figures:
+
+| row  | 3680  | isolated now |
+| ---- | ----- | ------------ |
+| W3   | 6.9   | 7.7          |
+| AZ9  | 106.6 | 108.1        |
+| BG5a | 10.9  | 10.3         |
+| AN2  | 8.8   | 9.7          |
+| U22  | 19.8  | 18.4         |
+| U9   | 1.8   | 3.3          |
+| Z9   | 2.1   | 2.7          |
+
+Two are about 2x and OPEN:
+
+- W12 `out().out().has(k, lt(2)).values(n).mean()`: 12.5 -> 24.6. It ends in `mean`, so it may be
+  another item 3727 fallback.
+- X2 `repeat(out()).emit().times(3).count()`: 5.7 -> 11.6. It is a `repeat`, which item 3703's
+  depth-first walk changed.
+
+The census also shows the ruling-era wins landing: V5 4,412 -> 898, Z2 4,132 -> 888, AP7/AX9 ~1,380 -> ~440,
+BEz2 213 -> 56, W7 17.6 -> 3.4.
+
+GATES. `bun run fmt` / `lint` / `check` 0; gremlin `bun test` 12,446 / 0; `bun run fuzz` 58 / 0.
+
 ## Item 3734: SHIPPED (native) — a filter runs a conjunct holding a SUBQUERY after the other conjuncts that can raise, as TS's `gatePredicate` does (item 919). `WHERE COUNT { (n)-[:E]->() } >= 2 AND n.age + 0 > 98` 4.9 -> 2.05 ms (2.4x) at 200,000 nodes, and the seed item 3733 left open (1887398452: `(VALUE {…}) AND (duration(…) IS UNKNOWN)`, native raised, TS `[]`) now agrees with no registry entry
 
 **Why it is native's own improvement, not copying TS.** A subquery per row is the most expensive thing a filter
@@ -134700,7 +134762,7 @@ GATES.
 - `bun run fuzz` 58 x 3. In run 2, differential seed 207982525 diverged once and passed on retry: the accepted
   GQL `AND` raise asymmetry, unrelated.
 
-## Item 3727: BUILT (owner ruling Q1) — Gremlin `sum` / `mean` / `min` / `max` over an EMPTY stream emit NO ROW, as TinkerPop does, in both engines; over a stream of only nulls they still answer `null`, and `count` stays `[0]`. Around them, every step behaves as TinkerPop's: a `group` drops the key, `project` omits it, `local` and `sum(local)` emit nothing, `coalesce` falls through, and `union` drops the arm. GQL keeps SQL's one row. Cost: TS level, native nothing on a non-null answer
+## Item 3727: BUILT (owner ruling Q1) — Gremlin `sum` / `mean` / `min` / `max` over an EMPTY stream emit NO ROW, as TinkerPop does, in both engines; over a stream of only nulls they still answer `null`, and `count` stays `[0]`. Around them, every step behaves as TinkerPop's: a `group` drops the key, `project` omits it, `local` and `sum(local)` emit nothing, `coalesce` falls through, and `union` drops the arm. GQL keeps SQL's one row. Cost: TS level, native nothing on a non-null answer **ITS GROUP-FOLD FALLBACK COST CENSUS AW4 298 -> 1,411 ms (the memoized fold never counted `emitted`); FIXED item 3735.**
 
 **TinkerPop ground truth** (`podman run -i docker.io/tinkerpop/gremlin-console:3.7.3` and `:latest`, the Modern graph;
 the two agree on every line):

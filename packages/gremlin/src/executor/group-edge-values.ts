@@ -382,16 +382,26 @@ export const memoizedSums = (
   const sums: number[] = [];
   const foldeds: number[] = [];
   const abses: number[] = [];
+  const emitteds: number[] = [];
   // ONE value-taking closure per query, writing into the member being folded: `false` is a non-safe-integer.
-  // `emitted` is not tracked: only `count` reads it, and this fold admits `sum` / `mean` alone (a tracked count survived
-  // its mutant, item 1016).
+  // `emitted` IS tracked since item 3735: owner ruling Q1 (item 3727) drops a group that saw NO value and answers
+  // `null` for one that saw only nulls, so the finish needs the count of values EMITTED (a stored null counts, an
+  // absent key does not, exactly as `values(k)` emits). Untracked, every group read 0 and the whole plan fell to the
+  // generic `group` on every call: census AW4 298 -> 1,411 ms.
   let accSum = 0;
   let accFolded = 0;
   let accAbs = 0;
+  let accEmitted = 0;
   const take = (w: Vertex): boolean => {
     const x = w.properties[valueKey];
 
-    if (x === undefined || x === null) {
+    if (x === undefined) {
+      return true;
+    }
+
+    accEmitted += 1;
+
+    if (x === null) {
       return true;
     }
 
@@ -409,6 +419,7 @@ export const memoizedSums = (
     sums.push(accSum);
     foldeds.push(accFolded);
     abses.push(accAbs);
+    emitteds.push(accEmitted);
 
     return sums.length - 1;
   };
@@ -416,6 +427,7 @@ export const memoizedSums = (
     accSum = 0;
     accFolded = 0;
     accAbs = 0;
+    accEmitted = 0;
 
     // Item 3489: one label reads the buckets directly, as `eachMember` does (no `adjacentEdges` generator chain).
     if (labels.length === 1) {
@@ -485,6 +497,7 @@ export const memoizedSums = (
 
     bucket.acc.folded += foldeds[part];
     bucket.acc.sum += sums[part];
+    bucket.acc.emitted += emitteds[part];
 
     const abs = (absOf.get(gk) ?? 0) + abses[part];
 
@@ -586,13 +599,20 @@ export const groupEdgeValues = (
   }
 
   const result = new Map<unknown, unknown>();
+  // Whether `emitted` counts every value exactly. The memoized fold and the sequential fold do (item 3735); the DENSE
+  // read skips a stored null without counting it, so on that route "emitted nothing" is not proof of "no value".
+  const exactEmitted = memoized !== undefined || dense === undefined;
 
   for (const { key, acc } of buckets.values()) {
     // A group whose reducer saw NO value is dropped (owner ruling Q1, item 3727), and one that saw only nulls maps to
-    // `null`. The dense and memoized folds above may skip a stored null without counting it, so "emitted nothing" is
-    // not proof of "no value": such a group sends the whole plan to the generic `group`, which tells the two apart.
+    // `null`. Where `emitted` is exact the group is dropped here; on the dense route such a group sends the whole plan
+    // to the generic `group`, which tells the two apart.
     if (reducer !== 'count' && acc.emitted === 0) {
-      return undefined;
+      if (!exactEmitted) {
+        return undefined;
+      }
+
+      continue;
     }
 
     result.set(key, finishGroupReducer(reducer, acc));
