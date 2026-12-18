@@ -64013,7 +64013,7 @@ depth. At 200,000 vertices with `R` on nobody:
 | `V().hasLabel(R).out(E).out(E).out(E).count()` | 0.005      | —                                    |
 | `V().out(E).hasLabel(R).count()`               | **49.125** | the one gap — a FAR-side empty label |
 
-So one Gremlin gap exists (a far-side empty label, ~10,000x) and it was **not** taken, because of
+So one Gremlin gap exists (a far-side empty label, ~10,000x) and it was **not** taken (**TAKEN at item 3732: `emptyLabelCut`**), because of
 what follows.
 
 #### THE FINDING: EVERY LABEL ELISION TRUSTS A BUCKET THE PUBLIC SETTER DOES NOT MAINTAIN
@@ -134162,6 +134162,76 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3732: SHIPPED (Gremlin, TS) — a far-side `hasLabel` that no element carries now costs what a leading one does: `V().out(E).hasLabel(R).count()` 5.4 ms -> 0.04, `.values(n)` 70 -> 0.014, `.dedup().count()` 46 -> 0.09, `both(E)` 11.3 -> 0.09 (200,000 vertices, 400,000 edges). A new pass, `emptyLabelCut`, drops the PURE prefix before an empty label so the plan starts at it. This takes the lever item 1553 priced at ~10,000x and left blocked by the label setter (removed at item 3714)
+
+**The re-price.** Item 1553 measured `V().out(E).hasLabel(R).count()` at 49 ms against 0.005 for the leading
+spelling. On today's code (`zz-farempty-probe`, 200,000 vertices `P`/`Q`, two `E` edges each with distinct
+targets, `R` on nobody, min of 7):
+
+| shape                                                 | before | after | floor `V().hasLabel(R).count()` |
+| ----------------------------------------------------- | ------ | ----- | ------------------------------- |
+| `V().out(E).hasLabel(R).count()`                      | 5.43   | 0.042 | 0.010                           |
+| `V().in(E).hasLabel(R).count()`                       | 5.99   | 0.032 |                                 |
+| `V().both(E).hasLabel(R).count()`                     | 11.33  | 0.094 |                                 |
+| `V().out(E).hasLabel(R).values(n)`                    | 70.16  | 0.014 |                                 |
+| `V().out(E).hasLabel(R).dedup().count()`              | 45.98  | 0.083 |                                 |
+| `V().out(E).out(E).hasLabel(R).count()`               | 0.017  | 0.030 | already served                  |
+| `V().out(E).hasLabel(Q).count()` (control, non-empty) | 5.33   | 4.79  |                                 |
+
+The count rungs had closed the gap at two hops but not at one, and every non-count tail walked.
+
+**The mechanism.** `executor/empty-label-cut.ts` is a new module, and the only edit to `index.ts` is one call
+in `effectivePlan` beside `dropVacuousLabels`, its complement. It walks from a `V`/`E` source over a pure
+prefix, tracking the frontier type:
+
+- Accepted steps: vertex hops on a vertex frontier; edge hops into an edge frontier; `inV`/`outV`/`bothV`/`otherV`
+  back out; `has`, `hasId`, `hasKey` and `hasNot`.
+- At a `hasLabel` (or `hasLabelAnd`) whose every label has an empty bucket (`verticesByLabel` or
+  `edgesByLabel` by frontier), it returns `[V() or E(), that label, ...rest]`.
+- Any other step stops the scan, and the plan is kept whole: a side effect, a write, `as`, `dedup`, or a
+  hop on the wrong frontier.
+
+`identity()` is excluded on purpose, though it is pure: this suite's oracle idiom forces the general route
+with it (item 930). The pass is graph-dependent, so it runs per call and is never memoized, for the
+same reason as `dropVacuousLabels` (`effective-plan-cache`'s microtask-counter note).
+
+**Price on the common path.** The pass runs on every call of a plan holding a `hasLabel`. Tiny reused plans
+(16 vertices, 50,000 calls, p25 of 9 reps, pass OFF vs ON alternated over three processes each): `farQ`
+2,927-3,037 vs 2,976-3,032 ns; `startQ` 2,951-3,078 vs 2,872-3,102; `farQvals` 9,610-10,128 vs 9,677-9,814;
+`nolabel` (gated out) 2,136-2,266 vs 2,146-2,438. Inside the noise on every row.
+
+**Tests.** `empty-label-cut.test.ts` (10) covers:
+
+- the decision on vertex and edge frontiers, including a label that is vertex-only or edge-only;
+- declines for a non-empty label, a leading label, a label set with one member present, a wrong-frontier
+  hop, and each impure step;
+- the effective plan's shape, because a call site that stopped calling the pass leaves every answer the
+  same;
+- answers against the `identity()` oracle for `count`, `values`, `fold`, `sum` (no row, per Q1) and an edge
+  tail;
+- a `sideEffect` and a `property` write before the label still running on every element;
+- the same plan object answering 1 after a write makes the label non-empty.
+
+**Mutants (10, all killed):** `every`->`some`; a vertex hop admitted on an edge frontier; `outE` not
+switching the frontier; `inV` not switching back; the buckets swapped; the leading-label decline
+dropped; the default admitting any step; the `has` arm removed; the label dropped from the cut; the call
+site turned off.
+
+**Seen while gating, NOT this change.** `bun run fuzz` failed once, in the GQL `differential-fuzz`, and
+this item touches only the Gremlin package. All three attempts drew the evaluation-order class:
+
+- `OPTIONAL MATCH … (n WHERE (atan2(-0.0, n.s) AND (NOT null)))`: native raises and TS answers. TS's key
+  calls `NOT null` safe; native's `filter_conjunct_cannot_raise` admits a null literal only at the TOP,
+  not under `NOT`.
+- `FILTER ((n.n > 4 AND VALUE { … }) AND (<raising>))`: TS raises and native answers.
+- `FILTER ((n.n >= 4 AND EXISTS { … }) AND (0 = size(0)))`: TS raises and native answers. This is item
+  3731's mechanism in a spelling its entry does not match (the `EXISTS` is not parenthesized).
+
+Each needs its own diagnosis and decision; the next item takes them.
+
+GATES. `bun run fmt` / `lint` / `check` 0; gremlin `bun test` 12,444 / 0; `bun run fuzz` 57 / 1 (the GQL
+divergences above; every Gremlin fuzzer passed).
+
 ## Item 3731: DECLARED (owner, 2026-12-18; revisits ruling #6) — the differential fuzzer accepts ONE whitelisted evaluation-order case: `WHERE (EXISTS {…}) AND <raising>`, where TS raises `E_INVALID_VALUE` and native answers no rows. Each engine keeps its own order: native runs a safe `EXISTS` first, TS runs `EXISTS` last because it is expensive there. The owner's condition: "I don't want it to be a general difference because a too general difference will hide things. We can whitelist individual cases"
 
 **The owner's stance, which this applies.** The engines were built to be identical so that each could be
@@ -135526,7 +135596,7 @@ that shape is now pinned.
 **UNBLOCKED, NOT TAKEN.** Several levers were refused or capped only because the setter left
 `verticesByLabel` stale; each source comment now says BLOCKER GONE. Re-price before taking any:
 item 1608's eliding count (5.6x, since taken uniformly at item 1609), the Gremlin label-bucket readers in
-`node-values.ts` (a ~2.2x ceiling at item 2157's note), the Gremlin far-side empty label (~10,000x)
+`node-values.ts` (a ~2.2x ceiling at item 2157's note), ~~the Gremlin far-side empty label (~10,000x)~~ (TAKEN item 3732)
 and the var-length per-end label match (~11%, item 1917). The native `labelsetter-*-1917.mjs` probes
 now throw at the assignment, by design (PROBES.md).
 

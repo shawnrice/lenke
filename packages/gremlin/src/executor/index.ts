@@ -78,6 +78,7 @@ import {
   hopsOf,
   walkWeights,
 } from './element-group-count.js';
+import { emptyLabelCut } from './empty-label-cut.js';
 import { normalizeFlatMapInline } from './flat-map-inline.js';
 import { gatedNodeValues, gatedValuesResidual } from './gated-node-values.js';
 import { gatedWalkCount } from './gated-walk-count.js';
@@ -3839,19 +3840,33 @@ export const effectivePlan = (plan: Plan, graph: Graph, tracksPath: boolean): Pl
     ? plan
     : fuseOrderTake(
         dropUnreadAs(
-          dropVacuousLabels(
-            fuseUnionSameDir(
-              /*
-               * OUTSIDE `dropCountedSelect`, so a plan that loses its `select` can then lose an
-               * `id`/`label` too — `as(x) … select(x).id().count()` needs both passes to reach a counter.
-               */
-              dropCountedProjection(dropCountedSelect(flattenLinearMatch(graphFreePrefix(plan)))),
+          cutAtEmptyLabel(
+            dropVacuousLabels(
+              fuseUnionSameDir(
+                /*
+                 * OUTSIDE `dropCountedSelect`, so a plan that loses its `select` can then lose an
+                 * `id`/`label` too — `as(x) … select(x).id().count()` needs both passes to reach a counter.
+                 */
+                dropCountedProjection(dropCountedSelect(flattenLinearMatch(graphFreePrefix(plan)))),
+                graph,
+              ),
               graph,
             ),
             graph,
           ),
         ),
       );
+
+/** `emptyLabelCut` (item 3732), gated on the plan holding a `hasLabel` at all, as `dropVacuousLabels` is. */
+const cutAtEmptyLabel = (plan: Plan, graph: Graph): Plan => {
+  if ((plan.kinds & (KIND_BITS.hasLabel | KIND_BITS.hasLabelAnd)) === 0) {
+    return plan;
+  }
+
+  const steps = emptyLabelCut(plan.steps, graph);
+
+  return steps === undefined ? plan : rewritten(plan, steps);
+};
 
 /**
  * `outE(T).inV()` becomes `out(T)`, and `inE(T).outV()` becomes `in(T)` (item 1307).
