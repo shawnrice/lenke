@@ -372,6 +372,19 @@ const SHAPES = {
   g14orderlimit: "g.V().out('E').out('E').values('n').order().by(desc).limit(10)",
   g14inout: "g.V().out('E').in('E').count()",
   g14wherenot: "g.V().where(__.not(out('E').out('E').has('k', 3))).count()",
+  // Round 15 census (2026-12-01): idempotent WRITE shapes (repeated reps see the same graph).
+  q15setall: 'MATCH (a:P) SET a.x = a.k + 1',
+  q15sethop: 'MATCH (a:P)-[:E]->(z:P) SET z.y = a.k',
+  q15setcount: 'MATCH (a:P) SET a.x = 1 RETURN count(*) AS c',
+  q15removeall: 'MATCH (a:P) REMOVE a.zz',
+  q15setlabel: 'MATCH (a:P) SET a:R',
+  q15setwhere: 'MATCH (a:P) WHERE a.k > 50 SET a.w = a.n',
+  q15edgeset: 'MATCH (a:P)-[e:E]->(z:P) SET e.w = a.k',
+  q15edgeremove: 'MATCH (a:P)-[e:E]->(z:P) REMOVE e.zz',
+  g15edgeprop: "g.E().property('w', 1).count()",
+  g15propall: "g.V().property('x', 1).count()",
+  g15prophop: "g.V().out('E').property('y', 2).count()",
+  g15propwhere: "g.V().has('k', gt(50)).property('w', 3).count()",
   q13strstart:
     "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE toString(z.k) STARTS WITH '1' RETURN count(*) AS c",
   q13case:
@@ -508,6 +521,52 @@ console.log(
     `  ${String(NODES)} nodes, F=${String(FANOUT)}`,
   );
   loaded.free();
+}
+
+// SPLIT=1 (item 2749): what of the load high-water is the RESIDENT store, and what is the text copy plus the decode's
+// transients? In ONE fresh instance: load A; load an identical B WITHOUT freeing A (B's transients can reuse what A's
+// decode freed, so B's growth approaches one resident store); free both and load C (growth ~0 if freed memory is
+// reused). Then exit.
+// MERGE=1 (item 2751): the same document MERGED into a fresh empty graph — `mergeNdjson`, which has its own loop
+// rather than `from_ndjson`'s. Memory growth and wall time (min of 3 fresh instances), then exit.
+if (process.env.MERGE === '1') {
+  const bytes = new TextEncoder().encode(text);
+  let best = Infinity;
+  let grew = 0;
+
+  for (let r = 0; r < 3; r += 1) {
+    const parts = await fresh();
+    const g = graphFromNdjson(parts.backend, new Uint8Array(0));
+    const m0 = parts.linearMemoryBytes();
+    const t0 = performance.now();
+    g.mergeNdjson(bytes);
+    best = Math.min(best, performance.now() - t0);
+    grew = parts.linearMemoryBytes() - m0;
+    g.free();
+  }
+
+  console.log(`# MERGE  grew ${(grew / MIB).toFixed(2)} MiB  best ${best.toFixed(1)} ms`);
+  process.exit(0);
+}
+
+if (process.env.SPLIT === '1') {
+  const parts = await fresh();
+  const m0 = parts.linearMemoryBytes();
+  const a = graphFromNdjson(parts.backend, text);
+  const m1 = parts.linearMemoryBytes();
+  const b = graphFromNdjson(parts.backend, text);
+  const m2 = parts.linearMemoryBytes();
+  a.free();
+  b.free();
+  const c = graphFromNdjson(parts.backend, text);
+  const m3 = parts.linearMemoryBytes();
+  c.free();
+  const mib = (x) => (x / MIB).toFixed(2).padStart(8);
+  console.log(`# SPLIT  text ${mib(text.length)} MiB (JS string length, ~bytes for ASCII)`);
+  console.log(
+    `# SPLIT  load A grew ${mib(m1 - m0)}  load B (A alive) grew ${mib(m2 - m1)}  reload C (both freed) grew ${mib(m3 - m2)}`,
+  );
+  process.exit(0);
 }
 
 for (const name of names) {

@@ -128,8 +128,8 @@ Edge analogues exist too (`createEdgeUniqueConstraint`, `createEdgeRequiredConst
 `defineNode(label, schema)` binds a node label to any [Standard Schema](https://standardschema.dev) — a Zod (≥3.24), Valibot, or ArkType object schema, or anything exposing `~standard` — with **zero added dependency** and full type inference (lenke owns no schema DSL; you bring your validator):
 
 ```ts
-import { z } from 'zod';
 import { defineNode } from '@lenke/core';
+import { z } from 'zod';
 
 const User = defineNode('User', z.object({ name: z.string().trim(), age: z.number().optional() }));
 

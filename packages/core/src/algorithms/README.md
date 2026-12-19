@@ -90,6 +90,7 @@ export async function runAlgorithm(
 ```ts
 // worker.ts
 import { parentPort } from 'node:worker_threads';
+
 import { runAlgorithm } from './algo-worker-core.js';
 parentPort!.on('message', async ({ ndjson, name, config }) => {
   parentPort!.postMessage(await runAlgorithm(ndjson, name, config));

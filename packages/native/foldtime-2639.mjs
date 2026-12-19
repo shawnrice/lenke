@@ -319,6 +319,89 @@ const SHAPES = {
   g14orderlimit: "g.V().out('E').out('E').values('n').order().by(desc).limit(10)",
   g14inout: "g.V().out('E').in('E').count()",
   g14wherenot: "g.V().where(__.not(out('E').out('E').has('k', 3))).count()",
+  // Round 15 census (2026-12-01): idempotent WRITE shapes (repeated reps see the same graph).
+  q15setall: 'MATCH (a:P) SET a.x = a.k + 1',
+  q15sethop: 'MATCH (a:P)-[:E]->(z:P) SET z.y = a.k',
+  q15setcount: 'MATCH (a:P) SET a.x = 1 RETURN count(*) AS c',
+  q15removeall: 'MATCH (a:P) REMOVE a.zz',
+  q15setlabel: 'MATCH (a:P) SET a:R',
+  q15setwhere: 'MATCH (a:P) WHERE a.k > 50 SET a.w = a.n',
+  q15edgeset: 'MATCH (a:P)-[e:E]->(z:P) SET e.w = a.k',
+  q15edgeremove: 'MATCH (a:P)-[e:E]->(z:P) REMOVE e.zz',
+  g15edgeprop: "g.E().property('w', 1).count()",
+  q15insertnode: 'MATCH (a:P) INSERT (:T {k: a.k})',
+  q15insertedge: 'MATCH (a:P) INSERT (a)-[:F]->(a)',
+  q15deletenode: 'MATCH (t:T) DELETE t',
+  q15deleteedge: 'MATCH ()-[f:F]->() DELETE f',
+  q15deletewide: 'MATCH (t:T) DELETE t',
+  // Round 16 (2026-12-01): Gremlin write steps and GQL's compound writes.
+  g16addv: "g.V().hasLabel('P').addV('T').count()",
+  g16adde: "g.V().hasLabel('P').as('a').addE('F').to('a').count()",
+  g16dropv: "g.V().hasLabel('T').drop()",
+  g16drope: "g.E().hasLabel('F').drop()",
+  g16ecount: "g.E().hasLabel('E').count()",
+  // Round 22 (item 2767): writes under declared constraints, each beside its unconstrained twin.
+  q22setu: 'MATCH (a:P) SET a.u = a.n',
+  q22setuniq: 'MATCH (a:P) SET a.u = a.n',
+  q22oneu: 'MATCH (a:P) WHERE a.n = 7 SET a.u = a.n',
+  q22oneuniq: 'MATCH (a:P) WHERE a.n = 7 SET a.u = a.n',
+  q22oneix: 'MATCH (a:P) WHERE a.n = 7 SET a.u = a.n',
+  q22onereq: 'MATCH (a:P) WHERE a.n = 7 SET a.k = a.k',
+  q22onetype: 'MATCH (a:P) WHERE a.n = 7 SET a.k = a.k',
+  q22onebare: 'MATCH (a:P) WHERE a.n = 7 SET a.k = a.k',
+  q22eonebare: 'MATCH (a:P)-[e:E]->() WHERE a.n = 7 SET e.w = 2',
+  q22eonereq: 'MATCH (a:P)-[e:E]->() WHERE a.n = 7 SET e.w = 2',
+  q22eonetype: 'MATCH (a:P)-[e:E]->() WHERE a.n = 7 SET e.w = 2',
+  q22eoneuniq: 'MATCH (a:P)-[e:E]->() WHERE a.n = 7 SET e.w = 2',
+  q22eoneuniqv: 'MATCH (a:P)-[e:E]->() WHERE a.n = 7 SET e.u = e.u',
+  q22eonebarev: 'MATCH (a:P)-[e:E]->() WHERE a.n = 7 SET e.u = e.u',
+  q22ecardbare: 'MATCH (a:P {n: 7}), (b:P {n: 8}) INSERT (a)-[:F]->(b)',
+  q22ecard: 'MATCH (a:P {n: 7}), (b:P {n: 8}) INSERT (a)-[:F]->(b)',
+  q23commaw: 'MATCH (a:P), (b:P) WHERE a.n = 7 AND b.n = 8 RETURN count(*) AS c',
+  q23commai: 'MATCH (a:P {n: 7}), (b:P {n: 8}) RETURN count(*) AS c',
+  q24where: 'MATCH (a:P) WHERE a.n = 7 RETURN a.k AS k',
+  q24with: 'MATCH (a:P) WITH a, a.k AS k WHERE a.n = 7 RETURN k',
+  q24withv: 'MATCH (a:P) WITH a.n AS v, a.k AS k WHERE v = 7 RETURN k',
+  q24let: 'MATCH (a:P) LET v = a.n FILTER v = 7 RETURN a.k AS k',
+  q24hop: 'MATCH (a:P)-[:E]->(b) WITH a, b WHERE a.n = 7 RETURN b.k AS k',
+  q25dist: 'MATCH (a:P) WITH DISTINCT a WHERE a.n = 7 RETURN a.k AS k',
+  q25distv: 'MATCH (a:P) WITH DISTINCT a.n AS v, a.k AS k WHERE v = 7 RETURN k',
+  q26opt:
+    'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(b) WITH a, b WHERE a.n = 7 RETURN a.k AS k, b.k AS bk',
+  q26optw: 'MATCH (a:P) WHERE a.n = 7 OPTIONAL MATCH (a)-[:E]->(b) RETURN a.k AS k, b.k AS bk',
+  q27agg: 'MATCH (a:P)-[:E]->(b) WITH a, count(b) AS c WHERE a.n = 7 RETURN c',
+  q27aggv: 'MATCH (a:P)-[:E]->(b) WITH a.n AS v, count(*) AS c WHERE v = 7 RETURN c',
+  q27aggw: 'MATCH (a:P)-[:E]->(b) WHERE a.n = 7 WITH a, count(b) AS c RETURN c',
+  q28arith: 'MATCH (a:P) WHERE a.n = 3 + 4 RETURN a.k AS k',
+  q29opt1: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN count(z) AS c',
+  q29opt2: 'MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN count(z) AS c',
+  q29hop2c: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN count(z) AS c',
+  q30optg: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k AS g, count(z) AS c',
+  q31optmax: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k AS g, max(z.n) AS c',
+  q31optcntk: 'MATCH (a:P) OPTIONAL MATCH (a)-[:E]->(z:P) RETURN a.k AS g, count(z.k) AS c',
+  q31plainmax: 'MATCH (a:P)-[:E]->(z:P) RETURN a.k AS g, max(z.n) AS c',
+  q30plaing: 'MATCH (a:P)-[:E]->(z:P) RETURN a.k AS g, count(z) AS c',
+  q30optg2: 'MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN x.k AS g, count(z) AS c',
+  q30plaing2: 'MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) RETURN x.k AS g, count(z) AS c',
+  q23commaws: 'MATCH (a:P), (b:P) WHERE a.n = 7 AND b.n = 8 RETURN a.k AS x, b.k AS y',
+  q22setix: 'MATCH (a:P) SET a.u = a.n',
+  q22insu: 'MATCH (a:P) INSERT (:T {id2: a.n})',
+  q22insuniq: 'MATCH (a:P) INSERT (:T {id2: a.n})',
+  q16ecount: 'MATCH ()-[e:E]->() RETURN count(*) AS c',
+  g16dropnone: "g.E().hasLabel('F').drop()",
+  q17labels: 'MATCH (a:P) RETURN labels(a) AS l',
+  q17hoplabel: 'MATCH (a:P)-[:E]->(z:P) RETURN count(z) AS c',
+  g17label: "g.V().hasLabel('P').out('E').hasLabel('P').label().count()",
+  g16fvalues: "g.E().hasLabel('F').values('k').count()",
+  g16fid: "g.E().hasLabel('F').id().count()",
+  q16dropnone: 'MATCH ()-[f:F]->() DELETE f',
+  g16evalues: "g.E().hasLabel('E').values('k').count()",
+  q16evalues: 'MATCH ()-[e:E]->() RETURN count(e.k) AS c',
+  q16insertpath: 'MATCH (a:P) INSERT (a)-[:F]->(:T {k: a.k})',
+  q16detach: 'MATCH (t:T) DETACH DELETE t',
+  g15propall: "g.V().property('x', 1).count()",
+  g15prophop: "g.V().out('E').property('y', 2).count()",
+  g15propwhere: "g.V().has('k', gt(50)).property('w', 3).count()",
   q13strstart:
     "MATCH (a:P)-[:E]->(x:P)-[:E]->(z:P) WHERE toString(z.k) STARTS WITH '1' RETURN count(*) AS c",
   q13case:
@@ -383,16 +466,134 @@ for (let e = 0; e < NODES * FANOUT; e += 1) {
   );
 }
 
+// Non-idempotent write rows (item 2742): an UNTIMED setup before each rep and an untimed undo after it, so every rep
+// sees the same graph. (Deletes leave tombstones, so ids still grow across reps — the live graph does not.)
+const SETUP = {
+  g16fvalues: 'MATCH (a:P) INSERT (a)-[:F {k: a.k}]->(a)',
+  g16fid: 'MATCH (a:P) INSERT (a)-[:F]->(a)',
+  g16dropv: 'MATCH (a:P) INSERT (:T {k: a.k})',
+  g16drope: 'MATCH (a:P) INSERT (a)-[:F]->(a)',
+  q16detach: 'MATCH (a:P) INSERT (a)-[:F]->(:T {k: a.k})',
+  q15deletewide: 'MATCH (a:P) INSERT (:T {k: a.k})',
+  q15deletenode: 'MATCH (a:P) INSERT (:T {k: a.k})',
+  q15deleteedge: 'MATCH (a:P) INSERT (a)-[:F]->(a)',
+};
+// Once, before any rep (item 2744): give ONE node 50 more properties, so the store carries ~52 columns while each
+// deleted node carries one.
+const PRE = {
+  q22eoneuniqv: 'MATCH ()-[e:E]->() SET e.u = element_id(e)',
+  q22eonebarev: 'MATCH ()-[e:E]->() SET e.u = element_id(e)',
+  q22eonebare: 'MATCH ()-[e:E]->() SET e.w = 1',
+  q22eonereq: 'MATCH ()-[e:E]->() SET e.w = 1',
+  q22eonetype: 'MATCH ()-[e:E]->() SET e.w = 1',
+  q15deletewide: `MATCH (a:P) WHERE a.n = 0 SET ${Array.from({ length: 50 }, (_, i) => `a.p${String(i)} = 1`).join(', ')}`,
+};
+const UNDO = {
+  q22ecardbare: 'MATCH ()-[f:F]->() DELETE f',
+  q22ecard: 'MATCH ()-[f:F]->() DELETE f',
+  q22insu: 'MATCH (t:T) DELETE t',
+  q22insuniq: 'MATCH (t:T) DELETE t',
+  g16fvalues: 'MATCH ()-[f:F]->() DELETE f',
+  g16fid: 'MATCH ()-[f:F]->() DELETE f',
+  g16addv: 'MATCH (t:T) DELETE t',
+  g16adde: 'MATCH ()-[f:F]->() DELETE f',
+  q16insertpath: 'MATCH (t:T) DETACH DELETE t',
+  q15insertnode: 'MATCH (t:T) DELETE t',
+  q15insertedge: 'MATCH ()-[f:F]->() DELETE f',
+};
+
 const parts = await createWasmEngineParts(readFileSync(WASM));
 const g = graphFromNdjson(parts.backend, `${lines.join('\n')}\n`);
 const times = [];
 let answer = '';
 
+if (PRE[SHAPE]) {
+  g.query(PRE[SHAPE]);
+}
+
+// Declared constraints for a row (item 2767), created once before any rep.
+const CONSTRAINTS = {
+  q22setuniq: [['unique', 'P', 'u']],
+  q22oneuniq: [['unique', 'P', 'u']],
+  q22oneix: [
+    ['unique', 'P', 'u'],
+    ['index', 'P', 'u'],
+  ],
+  q22setix: [
+    ['unique', 'P', 'u'],
+    ['index', 'P', 'u'],
+  ],
+  q22insuniq: [['unique', 'T', 'id2']],
+  q22onereq: [['required', 'P', 'k']],
+  q22onetype: [['type', 'P', 'k']],
+  q22eonereq: [['ereq', 'E', 'w']],
+  q22eonetype: [['etype', 'E', 'w']],
+  q22eoneuniq: [['euniq', 'E', 'u']],
+  q22eoneuniqv: [['euniq', 'E', 'u']],
+  q22ecard: [['card', 'P', 'F']],
+  q24where: [['index', 'P', 'n']],
+  q24with: [['index', 'P', 'n']],
+  q24withv: [['index', 'P', 'n']],
+  q24let: [['index', 'P', 'n']],
+  q24hop: [['index', 'P', 'n']],
+  q25dist: [['index', 'P', 'n']],
+  q25distv: [['index', 'P', 'n']],
+  q26opt: [['index', 'P', 'n']],
+  q26optw: [['index', 'P', 'n']],
+  q27agg: [['index', 'P', 'n']],
+  q27aggv: [['index', 'P', 'n']],
+  q27aggw: [['index', 'P', 'n']],
+  q28arith: [['index', 'P', 'n']],
+};
+
+for (const [kind, label, key] of CONSTRAINTS[SHAPE] ?? []) {
+  if (kind === 'unique') {
+    g.createUniqueConstraint(label, key);
+  }
+
+  if (kind === 'required') {
+    g.createRequiredConstraint(label, key);
+  }
+
+  if (kind === 'type') {
+    g.createTypeConstraint(label, key, 'number');
+  }
+
+  if (kind === 'ereq') {
+    g.createEdgeRequiredConstraint(label, key);
+  }
+
+  if (kind === 'etype') {
+    g.createEdgeTypeConstraint(label, key, 'number');
+  }
+
+  if (kind === 'euniq') {
+    g.createEdgeUniqueConstraint(label, key);
+  }
+
+  if (kind === 'card') {
+    g.createCardinalityConstraint(label, key, 'out', 0, 5);
+  }
+
+  if (kind === 'index') {
+    g.createIndex({ on: 'vertex', kind: 'hash', keys: [key] });
+  }
+}
+
 for (let r = 0; r < REPS; r += 1) {
+  if (SETUP[SHAPE]) {
+    g.query(SETUP[SHAPE]);
+  }
+
   const t0 = performance.now();
   const out = q.startsWith('g.') ? g.gremlin(q) : g.query(q);
 
   times.push(performance.now() - t0);
+
+  if (UNDO[SHAPE]) {
+    g.query(UNDO[SHAPE]);
+  }
+
   // A large answer is HASHED over its SORTED rows: two routes may return rows in different orders
   // (row order is unspecified), and a count alone cannot tell two answers apart.
   answer =
