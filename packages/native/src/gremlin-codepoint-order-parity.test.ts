@@ -3,7 +3,7 @@
 // Item 1712 fixed a confirmed byte-identity break: TS Gremlin ordered strings by UTF-16 code UNIT
 // where the Rust engine (and TS GQL) order by code POINT, so `g.V().values('s').order()` disagreed
 // with the engine on any column mixing an astral character with a BMP character in U+E000..U+FFFF.
-// It is guarded TS-side by `packages/gremlin/src/executor/string-order.test.ts`, whose teeth are
+// It is guarded TS-side by `packages/gremlin/src/test/language/string-order.test.ts`, whose teeth are
 // verified (reverting the one-line fix fails 4 of its 6 tests) — but nothing in CI compared TS
 // against NATIVE on such a column, which is precisely the comparison that found the bug.
 //

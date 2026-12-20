@@ -3586,7 +3586,7 @@ The registry says "the CODE is the contract, not the message", so every row prin
 KEY A row reading `NO CODE` would break the registry contract outright — none do.
 
 KEY The survey behind it: all 17 canonical codes are live, and `E_DATA_EXCEPTION` was the only
-thrown-but-untested one (now 7 tests in `gremlin/src/executor/path-element-step-code.test.ts`).
+thrown-but-untested one (now 7 tests in `gremlin/src/test/routes/path-element-step-code.test.ts`).
 
 WARN **Count BOTH spellings when surveying codes.** The first pass searched the literal `'E_*'` string
 and reported seven dead codes; throw sites use the `ErrorCode.Name` symbol. Item 2501's rule, hit

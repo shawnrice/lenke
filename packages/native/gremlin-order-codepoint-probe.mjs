@@ -102,7 +102,7 @@ console.log('');
 // FIXED AT ITEM 1712, so this is now a REGRESSION CHECK: both lines must read true. Before the fix
 // the first read false -- TS Gremlin put the astral char before U+E000 where the engine and GQL
 // both put it after. The guard that CI actually runs is
-// `packages/gremlin/src/string-order.test.ts`; this probe is the three-way view including native,
+// `packages/gremlin/src/test/language/string-order.test.ts`; this probe is the three-way view including native,
 // which a unit test cannot reach.
 console.log('EXPECTED (fixed at item 1712): BOTH lines true. A false on the first is the');
 console.log('code-unit/code-point divergence returning.');

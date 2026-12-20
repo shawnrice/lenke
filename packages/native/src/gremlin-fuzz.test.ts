@@ -206,7 +206,7 @@ const MODERN = [
   // it to 3 at best; the `order(local)` null coverage is thin by nature (8-17 generated of 400) and
   // cannot absorb a 29% change in vertex count.
   //
-  // So the TS-side guard is `packages/gremlin/src/string-order.test.ts` (6 tests; 4 of them fail if
+  // So the TS-side guard is `packages/gremlin/src/test/language/string-order.test.ts` (6 tests; 4 of them fail if
   // the fix is reverted, verified) and the three-way view including native is
   // `packages/native/gremlin-order-codepoint-probe.mjs`. STILL OPEN: nothing in CI compares TS
   // against NATIVE on an astral column. The fix for that is a dedicated case with its OWN small

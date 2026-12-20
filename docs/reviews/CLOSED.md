@@ -69996,7 +69996,7 @@ Ported from the throwaway script to `lazy-emission-screen.mjs`, the GQL half rea
 
 #### What was added
 
-- `packages/gremlin/src/executor/lazy-walk-coverage.test.ts` — 8 tests. Three-or-more-types walk under a residual (including a short `limit`, so the generator is abandoned part way), the `both(T)` walk with **two different limits** because one cannot reach both of its yield sites, and `optional`'s scalar passthrough against the general path.
+- `packages/gremlin/src/test/routes/lazy-walk-coverage.test.ts` — 8 tests. Three-or-more-types walk under a residual (including a short `limit`, so the generator is abandoned part way), the `both(T)` walk with **two different limits** because one cannot reach both of its yield sites, and `optional`'s scalar passthrough against the general path.
 - `packages/gql/src/test/paths/bare-any-walk.test.ts` — 7 tests, `src`-level. Includes the control that makes the assertion mean something: the all-trails spelling of the same walk answers **six** where `ANY` answers three, so a fixture where every endpoint has one path could not pass it. That is item 614's recorded fixture defect for this very selector, where both counts were 6 and could not be told apart.
 - `packages/native/src/bare-any-walk-parity.test.ts` — 10 tests, TS vs native byte-identity, including the reducible twin as a control.
 - `packages/native/lazy-emission-screen.mjs` — the screen. Run it after adding a `HopWalk`, a selector driver, or any generator in those twelve files.
@@ -77239,7 +77239,7 @@ not just the comparison.** Reverted, with the measurement recorded in place so t
 not retry it. The counter behaved correctly throughout — this is what items 1709/1710's coverage
 counters were added for.
 
-**WHAT GUARDS IT NOW, and what does not.** `packages/gremlin/src/string-order.test.ts`, 6 tests,
+**WHAT GUARDS IT NOW, and what does not.** `packages/gremlin/src/test/language/string-order.test.ts`, 6 tests,
 whose teeth are verified: reverting the one-line fix fails **4 of 6**, and the 2 that still pass are
 exactly the controls (an ASCII column and a lone LOW surrogate) that agree under either order. The
 three-way view including native is `gremlin-order-codepoint-probe.mjs`, now a regression check rather
@@ -95879,7 +95879,7 @@ excluded. A profile of this shape needs the bench's 200k/1M fixture and the wind
 ### WHAT SHIPS
 
 Only a test, and it ships because the hole it fills is structural:
-`packages/gremlin/src/executor/two-hop-dense-count.test.ts` checks the two-hop count against a hand
+`packages/gremlin/src/test/routes/two-hop-dense-count.test.ts` checks the two-hop count against a hand
 walk over the adjacency, in three hop directions and across a topology write, on a **2,000-vertex**
 fixture. `denseChainCount` admits only when `seeds.length > max(vertexCount >> 4, 1024)`, so
 **every other fixture in the package is below the threshold BY ARITHMETIC** and no existing test can
@@ -127956,8 +127956,8 @@ implementation-dependent).
 ### SO WHY THIS IS A DECISION AND NOT A COMMIT
 
 `repeat(` appears at **150 call sites across 25 test files**, concentrated in
-`gremlin/src/steps/repeat.test.ts` (42), `native/src/gremlin-hop-chain-count.test.ts` (19) and
-`gremlin/src/integration-tests/repeat.test.ts` (14) — and it reaches
+`gremlin/src/test/steps/repeat.test.ts` (42), `native/src/gremlin-hop-chain-count.test.ts` (19) and
+`gremlin/src/test/conformance/repeat.test.ts` (14) — and it reaches
 `native/src/gremlin-conformance.test.ts`, which is TinkerPop ground truth, and the cross-engine
 count tests. The Rust engine implements `repeat` too, so a TS-only DFS makes the two engines disagree
 on emit ORDER: permitted by the contract, but it turns those comparisons into multiset comparisons
@@ -135239,7 +135239,7 @@ Every row is level within its own spread.
 
 - `packages/native/src/math-non-number.test.ts`, NEW, 19 cross-engine rows. The expectations are TinkerPop's, and
   both engines must give the value or raise `E_INVALID_VALUE` with the message.
-- `packages/gremlin/src/executor/math-non-number.test.ts`, NEW, 17 tests. They include an absent row BEFORE a present
+- `packages/gremlin/src/test/language/math-non-number.test.ts`, NEW, 17 tests. They include an absent row BEFORE a present
   one, the division-by-zero ordering, and the values-math shortcut raising when called directly.
 - `walk-count-math.test.ts` changed. Its fixture had stored nulls and strings whose answers were the old coercion.
   The answers are now compared on an all-number fixture. Over nulls and over strings, both spellings must raise the
@@ -135356,7 +135356,7 @@ TinkerPop does.**
 
 **Tests.**
 
-- `packages/gremlin/src/executor/empty-reducer-q1.test.ts`, 74 tests. The oracle is the RULE, since TS has no
+- `packages/gremlin/src/test/language/empty-reducer-q1.test.ts`, 74 tests. The oracle is the RULE, since TS has no
   shortcut-off switch. Over three 300-vertex graphs differing only in the reduced key (absent / stored null /
   numbers), 12 scalar shapes, 4 grouped shapes, `local` and `project` are each checked under all four reducers. 300
   vertices puts the dense-table routes in play.
@@ -137047,7 +137047,7 @@ Identical answers in both arms; the arm asserted by `grep -cF` (0 / 1).
 
 TESTS MOVED, each re-pinned to the ruling rather than deleted: `eager-one-id` (a key written `undefined` now has arity 0), `values-dedupe-count` (two distinct values, not three), `has-not-vertex-filter` (`hasNot(k)` now KEEPS the vertex written `k: undefined`), `hop-chain-optional` and `hop-chain-multi-values` (no `undefined` row is emitted).
 
-TEETH. `packages/core/src/undefined-is-absent.test.ts` (new, 7 tests) and `packages/gremlin/src/executor/has-key-far-filter.test.ts` (new, 5 tests: the gate, 1-3 hops against the generic path with `sum` and `count`, a labelled variant; non-vacuous: a stored null keeps its vertex, a written `undefined` drops it).
+TEETH. `packages/core/src/undefined-is-absent.test.ts` (new, 7 tests) and `packages/gremlin/src/test/traverse/has-key-far-filter.test.ts` (new, 5 tests: the gate, 1-3 hops against the generic path with `sum` and `count`, a labelled variant; non-vacuous: a stored null keeps its vertex, a written `undefined` drops it).
 
 | Mutant                                | Failures |
 | ------------------------------------- | -------- |
@@ -158231,7 +158231,7 @@ The `plan.readsPath` guard is EQUIVALENT on reachable plans, because every path-
     group().by(k).by(count())                   (ctl)   33.5/230.5  31.9/221.2   32.6/228.6 32.7/220.4
 ```
 
-### TEETH (`packages/gremlin/src/executor/group-count-tail.test.ts`, new, 7 tests)
+### TEETH (`packages/gremlin/src/test/order/group-count-tail.test.ts`, new, 7 tests)
 
 - Six shapes against an `identity()` right after the groupCount (not a tail step, so declined). The fixture has
   missing, null and repeated keys.
@@ -159139,7 +159139,7 @@ NOT admitted: `sum` / `mean`. The sort changes the order a float sum is added in
     out().values(n).sum()      (ctl)   5.0/187.0   5.7/193.0   5.2/199.4 5.5/194.0
 ```
 
-### TEETH (`packages/gremlin/src/executor/order-before-reducer.test.ts`, new, 8 tests)
+### TEETH (`packages/gremlin/src/test/order/order-before-reducer.test.ts`, new, 8 tests)
 
 - Six shapes against an `identity()` between the sort and the reducer (which keeps the sort), compared with
   `Object.is`:
@@ -159185,7 +159185,7 @@ was already fast (3.3 ms) and is not in the set.
     out().values(n).sum()          (ctl)    5.7/199.2   5.6/192.3   5.1/183.2  5.3/192.8
 ```
 
-### TEETH (`packages/gremlin/src/executor/fold-local-reducer.test.ts`, new, 7 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/fold-local-reducer.test.ts`, new, 7 tests)
 
 - Five shapes against an `identity()` between `fold()` and the reducer (which keeps the fold):
   - `sum` after a hop;
@@ -159223,7 +159223,7 @@ without the barrier.
     out().values(n).sum() (ctl)    5.3/218.4   5.3/201.7   6.0/252.4 5.2/199.9
 ```
 
-### TEETH (`packages/gremlin/src/executor/barrier-before-reducer.test.ts`, new, 7 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/barrier-before-reducer.test.ts`, new, 7 tests)
 
 - Six reducers (`count`, `sum`, `max`, `min`, `mean`, `fold`) against an `identity()` between the barrier and the
   reducer, over missing keys and stored nulls. Each asserts the run-normalized plan has no barrier and the oracle
@@ -159264,7 +159264,7 @@ Item 3152 took the `id()` spelling as a rewrite. A label is not one-to-one with 
     out().values(n).sum()      (ctl)     5.0/191.9   5.5/233.5    6.0/204.8   5.4/202.5
 ```
 
-### TEETH (`packages/gremlin/src/executor/label-dedupe-count.test.ts`, new, 6 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/label-dedupe-count.test.ts`, new, 6 tests)
 
 - Four shapes against an `identity()` between `label()` and `dedup()` (refused):
   - after one hop;
@@ -159340,7 +159340,7 @@ The trailing `is` had hidden every reducer rung.
     out().values(n).sum()      (ctl)    5.9/191.7   4.8/196.7   4.8/192.0 5.1/189.2
 ```
 
-### TEETH (`packages/gremlin/src/executor/reducer-is-split.test.ts`, new, 8 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/reducer-is-split.test.ts`, new, 8 tests)
 
 - Seven shapes against an `identity()` between the reducer and the first `is` (refused), asserting the split took
   one and declined the other:
@@ -159455,7 +159455,7 @@ unchanged.
     out().values(n).sum()      (ctl)   5.3/194.7   5.3/219.0   5.1/184.5  5.0/189.0
 ```
 
-### TEETH (`packages/gremlin/src/executor/simple-path-normalize.test.ts`, 1 test added, 27 in all with `plan-reads-path.test.ts`)
+### TEETH (`packages/gremlin/src/test/rewrite/simple-path-normalize.test.ts`, 1 test added, 27 in all with `plan-reads-path.test.ts`)
 
 - `out` and `in` with a trailing count are rewritten to `[V, as, <hop>, where, count]` with `readsPath` false, and
   count 2 on the self-loop fixture.
@@ -159501,7 +159501,7 @@ closures, against the ~5 ms of `out().values(n).sum()`'s fused walk. That is a s
     out().values(n).sum()                       (ctl)    5.4/190.6   5.0/202.6    5.1/191.4   5.0/192.4
 ```
 
-### TEETH (`packages/gremlin/src/executor/choose-arm-sum.test.ts`, new, 11 tests)
+### TEETH (`packages/gremlin/src/test/branch/choose-arm-sum.test.ts`, new, 11 tests)
 
 - Four shapes, each on two fixtures, against an `identity()` appended to the TEST (not a gate, so `chooseStep`
   runs):
@@ -159583,7 +159583,7 @@ splicing it keeps the same elements in the same order. Item 2047 had unwrapped o
     out().values(n).sum()      (ctl)    4.8/192.1   5.3/186.4   5.1/217.7 5.6/183.3
 ```
 
-### TEETH (`packages/gremlin/src/executor/where-filter-splice.test.ts`, new, 8 tests)
+### TEETH (`packages/gremlin/src/test/branch/where-filter-splice.test.ts`, new, 8 tests)
 
 - Six shapes against the same body followed by `local(identity())`, which is not a pure filter, so the body stays a
   per-traverser sub-plan. Each asserts the splice happened (and did not for the oracle):
@@ -159703,7 +159703,7 @@ alternating arms, and are flat:
     out().hasLabel(Q).values(n).sum()    22.7 22.5 22.6 23.3   27.4 22.8 24.0 22.4   (four rounds; one 27.4)
 ```
 
-### TEETH (`packages/gremlin/src/executor/map-at-most-one.test.ts`, new, 8 tests)
+### TEETH (`packages/gremlin/src/test/branch/map-at-most-one.test.ts`, new, 8 tests)
 
 - Five `map` shapes against an `identity()` after the `values` inside the `map` (refused, so the generic `map`
   runs):
@@ -159759,7 +159759,7 @@ hide that error, which is why `values` is excluded and why the test asserts the 
     out().values(n).sum()     (ctl)    6.1/217.2   5.0/189.2   5.0/197.8 5.4/200.2
 ```
 
-### TEETH (`packages/gremlin/src/executor/element-map-before-count.test.ts`, new, 8 tests)
+### TEETH (`packages/gremlin/src/test/rewrite/element-map-before-count.test.ts`, new, 8 tests)
 
 - Six shapes against an `identity()` between the map and the count, each asserting the pass folded one and not the
   other:
@@ -159818,7 +159818,7 @@ Refused:
     out().values(n).sum()         (ctl)   5.2/210.1   5.1/184.0   5.0/195.6 5.0/181.1
 ```
 
-### TEETH (`packages/gremlin/src/executor/properties-value.test.ts`, 8 tests added, 18 in all)
+### TEETH (`packages/gremlin/src/test/traverse/properties-value.test.ts`, 8 tests added, 18 in all)
 
 - Six count shapes against an `identity()` between `properties` and `count`, each asserting the fold happened (and did
   not for the oracle):
@@ -159943,7 +159943,7 @@ first ask, as it already does for the `has` gate (whose cold reads ~200), and th
 labelled-start row paid ~130 every warm run and now pays the build once. Recorded rather than gated; the second-ask
 policy (item 3134) is the lever if a cold-sensitive caller needs it.
 
-### TEETH (`packages/gremlin/src/executor/haslabel-gate.test.ts`, new, 6 tests)
+### TEETH (`packages/gremlin/src/test/routes/haslabel-gate.test.ts`, new, 6 tests)
 
 Six shapes against an `identity()` between the `hasLabel` and `values` (not a fold shape):
 
@@ -159985,7 +159985,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremli
     out().values(n).sum()  (ctl)   5.8/184.8   5.2/189.1   5.4/211.9  5.7/190.9
 ```
 
-### TEETH (`packages/gremlin/src/executor/constant-sum-split.test.ts`, new, 7 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/constant-sum-split.test.ts`, new, 7 tests)
 
 - Five shapes against an `identity()` between `constant` and `sum` (refused, so the generic path sums each
   traverser), asserting that the split took one and declined the other:
@@ -160542,7 +160542,7 @@ It applies in two places:
 The cold first run is the unchanged fallback (the tables are not warm yet). The out-degree zero-hop row's cold reads
 5-6 ms higher post (42-50 against 38-44), which is the warm-check asks. It is inside this row's spread and NOT chased.
 
-### TEETH (`packages/gremlin/src/executor/dense-degree-test.test.ts`, new, 6 tests)
+### TEETH (`packages/gremlin/src/test/routes/dense-degree-test.test.ts`, new, 6 tests)
 
 Six shapes, each run twice to warm the tables, against an `identity()` inside the sub-plan (no longer the degree
 shape, so the generic path answers):
@@ -160588,7 +160588,7 @@ branches are a plain `||`: 7.
     out().values(n).sum()  (ctl)                5.5/197.6  5.0/191.7   5.4/177.4  5.2/184.4
 ```
 
-### TEETH (`packages/gremlin/src/executor/or-filter-count.test.ts`, new, 5 tests)
+### TEETH (`packages/gremlin/src/test/branch/or-filter-count.test.ts`, new, 5 tests)
 
 Five shapes against an `identity()` appended to the first branch (unreadable, so the `or` declines to the generic
 path), asserting that the rung took one and declined the other:
@@ -160643,7 +160643,7 @@ gate: it is pessimistic, true even for a bare `out`.
     out().values(n).sum()  (ctl)   5.2/189.7   5.6/174.2   6.7/197.7  5.3/197.1
 ```
 
-### TEETH (`packages/gremlin/src/executor/pure-side-effect.test.ts`, new, 5 tests)
+### TEETH (`packages/gremlin/src/test/traverse/pure-side-effect.test.ts`, new, 5 tests)
 
 - Four shapes against the same sub-plan ending in `fold()` (no effect and no fault, but not on the list, so the
   `sideEffect` stays), compared IN ORDER, asserting that the drop happened or not:
@@ -160689,7 +160689,7 @@ outer sub-plan held a `flatMap` the allowlist refused; the first test run caught
     out().values(n).sum()  (ctl)                  5.8/220.1   6.1/245.4   5.5/225.5  5.4/230.0
 ```
 
-### TEETH (`packages/gremlin/src/executor/flat-map-inline.test.ts`, new, 7 tests)
+### TEETH (`packages/gremlin/src/test/rewrite/flat-map-inline.test.ts`, new, 7 tests)
 
 - Six shapes against the same sub-plan ending in a neutral `sideEffect(identity())` (not on the allowlist, so the
   `flatMap` runs as written), compared IN ORDER, asserting that the inlining happened or not:
@@ -160731,7 +160731,7 @@ branch order cannot show.
     out().values(n).sum()  (ctl)                     5.3/243.9     5.5/214.9    5.6/214.0  5.5/219.7
 ```
 
-### TEETH (`packages/gremlin/src/executor/union-values-dedupe.test.ts`, new, 7 tests)
+### TEETH (`packages/gremlin/src/test/branch/union-values-dedupe.test.ts`, new, 7 tests)
 
 - Six shapes against an `identity()` inside the first branch (a two-step branch, refused), asserting that the rung
   took one and declined the other:
@@ -161327,7 +161327,7 @@ traversers in walk order, through `applyPlanToStream`.
     out().order().by(n).range(10, 20)  (ctl)    12.0/200.2  11.0/215.3  12.4/194.9  11.6/207.4
 ```
 
-### TEETH (`packages/gremlin/src/executor/hop-tail.test.ts`, new, 10 tests)
+### TEETH (`packages/gremlin/src/test/order/hop-tail.test.ts`, new, 10 tests)
 
 Nine shapes are compared POSITIONALLY (JSON) against an `identity()` between the hop and `tail` (the generic walk
 and ring), asserting that the rung took one and declined the other:
@@ -161382,7 +161382,7 @@ edge ids and says why.
     out().values(n).sum()  (ctl)                          5.9/205.7   4.8/194.1   5.3/199.2  5.6/187.3
 ```
 
-### TEETH (`packages/gremlin/src/executor/hop-has-values-dedupe.test.ts`, new, 8 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/hop-has-values-dedupe.test.ts`, new, 8 tests)
 
 - Four filtered shapes against an `identity()` before `values` (the rung refuses it), asserting that the rung took one
   and declined the other:
@@ -161432,7 +161432,7 @@ PROBED before the change: an EMPTY start set sums to `[null]`, not `[0]`, so a p
     out().values(n).sum()  (ctl)                      5.1/188.7   5.3/202.6    4.7/191.6   5.1/216.6
 ```
 
-### TEETH (`packages/gremlin/src/executor/choose-constant-sum.test.ts`, new, 6 tests)
+### TEETH (`packages/gremlin/src/test/branch/choose-constant-sum.test.ts`, new, 6 tests)
 
 - Four cases against an `identity()` before the `then` constant (refused, so the generic `choose` runs), asserting
   that the shortcut took one and declined the other:
@@ -161470,7 +161470,7 @@ a 1.6M-element array to measure it. A global `count()` after `fold()` is always 
     out().values(n).sum()  (ctl)             5.3/187.5   5.0/197.3   5.0/200.5  5.0/198.0
 ```
 
-### TEETH (`packages/gremlin/src/executor/fold-count-local.test.ts`, new, 5 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/fold-count-local.test.ts`, new, 5 tests)
 
 - Four shapes against an `identity()` between `fold()` and `count(local)`, asserting that the rewrite happened or
   not:
@@ -161515,7 +161515,7 @@ The remaining ~89 ms is reading edge properties through `Edge` objects, the floo
     out().values(n).sum()  (ctl)                  5.2/183.4   5.2/199.5    4.9/194.2   5.1/196.9
 ```
 
-### TEETH (`packages/gremlin/src/executor/edge-source-dedup.test.ts`, new, 9 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/edge-source-dedup.test.ts`, new, 9 tests)
 
 - Four `where` / `not` shapes (`outE`, `inE`, untyped `bothE`, and a two-label `outE`) against an `identity()` inside
   the body.
@@ -161567,7 +161567,7 @@ TWO PROBES, recorded:
     out().values(n).sum()  (ctl)                 5.1/215.6   4.9/188.8   5.2/184.0  5.1/191.9
 ```
 
-### TEETH (`packages/gremlin/src/executor/one-to-one-local-edges.test.ts`, new, 6 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/one-to-one-local-edges.test.ts`, new, 6 tests)
 
 - Five bodies against an `identity()` inside the body (not a transition, so the `local` stays), asserting the drop
   happened or not:
@@ -161825,7 +161825,7 @@ CONSERVATIVE ABOUT THE KEY:
     out().values(n).sum()  (ctl)                   4.7/186.0   5.7/187.1   5.3/190.7  5.5/185.1
 ```
 
-### TEETH (`packages/gremlin/src/executor/aggregate-cap-count.test.ts`, new, 6 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/aggregate-cap-count.test.ts`, new, 6 tests)
 
 - Five shapes against an `identity()` between `cap` and `count`, asserting that the fold happened (and did not, for
   the oracle):
@@ -161878,7 +161878,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremli
     where(out(E)).count()                13.1/35.2   15.4/44.1    4.1/36.0   3.9/37.0
 ```
 
-### TEETH (`packages/gremlin/src/executor/existence-chain-count.test.ts`, new, 6 tests)
+### TEETH (`packages/gremlin/src/test/traverse/existence-chain-count.test.ts`, new, 6 tests)
 
 - Six chains, EACH RUN THREE TIMES so the closure path, the build and the dense read are all compared, against an
   `identity()` appended inside every sub-plan (no longer a plain existence, so the generic pipeline answers). They
@@ -161923,7 +161923,7 @@ replaced by a one-hop NON-count tail (`.dedup().count()`), which must still decl
     out().values(n).sum()  (ctl)               5.2/188.1   5.0/197.2   5.3/207.6  5.4/191.5
 ```
 
-### TEETH (`packages/gremlin/src/executor/tagged-neq-one-hop.test.ts`, new, 12 tests)
+### TEETH (`packages/gremlin/src/test/branch/tagged-neq-one-hop.test.ts`, new, 12 tests)
 
 - {`out`, `in`, `both`} × {`neq`, `eq`} × {unlabelled, `hasLabel(Q)`} against an `identity()` after the `as`, which
   breaks the shape.
@@ -161967,7 +161967,7 @@ It runs after item 2958's `valuesKeyBy`, so `by(values(k))` keys are already nor
 
 The Gremlin spelling probe gained the pair; it reads 36.7 against 35.8 ms, with identical answers.
 
-### TEETH (`packages/gremlin/src/executor/group-by-count-fold.test.ts`, new, 6 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/group-by-count-fold.test.ts`, new, 6 tests)
 
 - Five shapes against the value `by` spelled `identity().count()` (the same count; the fold refused), maps compared
   WITH key order, each asserting that `normalizePlanForRun` removed (or kept) the `group`. They cover:
@@ -162007,7 +162007,7 @@ is EMPTY. A count branch followed by `values(n)` feeds a number into `values`, w
 
 Cold reads ~390, two CSR builds (one per branch direction), against the generic path's ~920.
 
-### TEETH (`packages/gremlin/src/executor/union-sum-tail.test.ts`, new, 12 tests)
+### TEETH (`packages/gremlin/src/test/branch/union-sum-tail.test.ts`, new, 12 tests)
 
 - Five shapes × {integers, with floats}, against an `identity()` right after the union, which is not `PURE`, so the
   oracle runs as written. Compared with `Object.is`. They cover:
@@ -162066,7 +162066,7 @@ Not admitted: any other variable (a tag, a map entry, a constant name such as `p
     out().values(n).sum()  (ctl)               5.1/199.3   4.9/181.6   5.1/194.3  5.2/181.2
 ```
 
-### TEETH (`packages/gremlin/src/executor/walk-count-math.test.ts`, new, 20 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/walk-count-math.test.ts`, new, 20 tests)
 
 - Nine shapes × {numbers only, with numeric and non-numeric strings}, against an `identity()` between the `math` and
   the reducer, compared element by element with `Object.is`. They cover:
@@ -162127,7 +162127,7 @@ EVERY REACHABLE ORDER rather than as tested.
     local(out(E).values(n).max()).mean()  (ctl)     66.8/243.7  64.9/262.9   68.9/236.9  64.0/245.7
 ```
 
-### TEETH (`packages/gremlin/src/executor/dense-neighbour-sum.test.ts`, new, 7 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/dense-neighbour-sum.test.ts`, new, 7 tests)
 
 - 600 vertices (the dense path starts after 256).
 - Six shapes against an `identity()` inside the local plan, compared element by element with `Object.is`: `out(E)`,
@@ -162183,7 +162183,7 @@ error is right and its TYPE is not.
     outE().values(w).groupCount()               135.6/171.4 144.2/176.5  140.7/175.4 137.3/172.0   (also folds; flat)
 ```
 
-### TEETH (`packages/gremlin/src/executor/values-group-count-fold.test.ts`, new, 5 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/values-group-count-fold.test.ts`, new, 5 tests)
 
 - Four shapes (one hop, a bare `V()`, a labelled two-hop chain, an edge property) against an `identity()` between the
   steps, which blocks the fold.
@@ -162229,7 +162229,7 @@ A prefix that raises declines the split (catch → `undefined`), and the general
 The `values(n).sum()` control's COLD reading of 235.8 in round 2 runs a path this change does not touch. Its warm
 time is flat, and it is the same first-run spread items 3155 and 3157 recorded. Noted, not claimed flat.
 
-### TEETH (`packages/gremlin/src/executor/skip-count.test.ts`, new, 14 tests)
+### TEETH (`packages/gremlin/src/test/order/skip-count.test.ts`, new, 14 tests)
 
 - `skip(n)` and `range(n, -1)` for `n` in {0, 1, 7, the count, the count + 5}, so the floor is exercised.
 - A labelled two-hop prefix, an EDGE prefix and a VALUE prefix.
@@ -162272,7 +162272,7 @@ with `local(…).max()` (25), and the like-for-like `local(out().count()).sum()`
 
 The Gremlin spelling probe gained the pair; it reads 62.6 against 62.8 ms, with identical answers.
 
-### TEETH (`packages/gremlin/src/executor/map-one-to-local.test.ts`, new, 6 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/map-one-to-local.test.ts`, new, 6 tests)
 
 - Five shapes against an `identity()` after the reducer, which keeps `map` (asserted): `count` with `sum` / `max`,
   bare, two hops under a label, and `fold`.
@@ -162319,7 +162319,7 @@ NOT folded when the plan READS THE PATH: `properties()` puts its property object
 
 The Gremlin spelling probe gained the pair; it reads 5.1 against 6.5 ms, with identical answers.
 
-### TEETH (`packages/gremlin/src/executor/properties-value.test.ts`, new, 10 tests)
+### TEETH (`packages/gremlin/src/test/traverse/properties-value.test.ts`, new, 10 tests)
 
 - Eight shapes against an `identity()` between the steps (which keeps the oracle unfolded, asserted). They cover:
   - vertices, one key, two keys and no keys;
@@ -163002,7 +163002,7 @@ built-and-cut sum / mean complement is not needed after all.
 The control's COLD first run read 7-20% higher in both rounds, with warm flat. That is recorded as the executor-edit
 perturbation this repo has measured before (`executor-edits-perturb`), not claimed flat.
 
-### TEETH (`packages/gremlin/src/executor/walk-count-gates.test.ts`, new, 11 tests)
+### TEETH (`packages/gremlin/src/test/routes/walk-count-gates.test.ts`, new, 11 tests)
 
 - Ten shapes against the generic pipeline (an `identity()` after the filters, which breaks the shape), each asserting
   the rung ANSWERS: `hasKey`, `hasNot`, `not(has(k))`, `has(k, gte)` with `min`, `has(k, within)` plus `hasKey(m)`,
@@ -163047,7 +163047,7 @@ forms.
     out().not(has(k)).values(n).mean() (ctl) 476.2/481.2  449.4/477.7  486.0/467.8 480.0/489.5
 ```
 
-### TEETH (`packages/gremlin/src/executor/absence-split.test.ts`, new, 7 tests)
+### TEETH (`packages/gremlin/src/test/rewrite/absence-split.test.ts`, new, 7 tests)
 
 - Six admitted shapes (`out`, `not(has(k))`, `in`, `both`, a two-hop `hasLabel` prefix, `V()`), each asserting the
   split ANSWERS, against the generic pipeline (an `identity()` in the prefix, which `pure()` refuses).
@@ -163096,7 +163096,7 @@ ITEM 1921'S PINS, UPDATED, NOT DELETED.
     hasLabel(Q).both().dedup().count()  (twin)     9.9/416.1    9.5/416.6   9.4/420.2   9.4/405.9
 ```
 
-### TEETH (`packages/gremlin/src/executor/both-e-other-v.test.ts`, new, 16 tests)
+### TEETH (`packages/gremlin/src/test/rewrite/both-e-other-v.test.ts`, new, 16 tests)
 
 Four type sets × four tails (`id()` positional, `dedup().count()`, `values(n).sum()`, a `hasLabel` start). The oracle
 is `bothE(T).as('e').otherV()`: the tag separates the pair, so neither rewrite applies and the PATH-TRACKED generic
@@ -163135,7 +163135,7 @@ as `dedup()` on the elements. The pass rewrites `[…, <element step>, id(), ded
     out().dedup().count()  (ctl)         9.5/14.3     9.7/14.8      9.1/14.4   9.1/16.2
 ```
 
-### TEETH (`packages/gremlin/src/executor/id-dedup-count.test.ts`, new, 5 tests)
+### TEETH (`packages/gremlin/src/test/seek/id-dedup-count.test.ts`, new, 5 tests)
 
 - Four admitted shapes (`out`, `both` with duplicates, `outE` edge ids, `V()`), each asserting the REWRITE (no `id`
   step in the effective plan) and the answer against the generic pipeline (an `identity()` before `id()`, which the
@@ -163177,7 +163177,7 @@ which also removed a special case.
 
 The control's 18.3 is a single round-1 reading against 10-11 in every other round. It is recorded, not explained away.
 
-### TEETH (`packages/gremlin/src/executor/union-count-branch-sum.test.ts`, new, 5 tests)
+### TEETH (`packages/gremlin/src/test/branch/union-count-branch-sum.test.ts`, new, 5 tests)
 
 - Four admitted shapes against the generic pipeline (an `identity()` inside each branch, which `pure()` refuses):
   two one-hop count branches, a two-hop branch under `hasLabel(Q)`, a value branch mixed with a count branch, and an
@@ -163218,7 +163218,7 @@ insertion order, and `null` for an unlabelled vertex, never NO_VALUE. The token'
     out().groupCount().by(k)  (ctl)     31.3/222.7   31.4/206.3   33.2/225.1  32.4/218.5
 ```
 
-### TEETH (`packages/gremlin/src/executor/label-group-count.test.ts`, new, 15 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/label-group-count.test.ts`, new, 15 tests)
 
 - Three spellings × five hop shapes (`out`, `in`, `both`, two hops, a `hasLabel` start), against the generic pipeline
   (an `identity()` after the hops, which `hopsOf` refuses), with Map entries compared IN ORDER.
@@ -163990,7 +163990,7 @@ first ask takes the per-edge walk unchanged.
     (first, ungated version: warm 9.4 / cold 234.5 and 195.8)
 ```
 
-### TEETH (`packages/gremlin/src/executor/masked-hop-count.test.ts`, new, 25 tests)
+### TEETH (`packages/gremlin/src/test/routes/masked-hop-count.test.ts`, new, 25 tests)
 
 - 24 shapes: `out` / `in` / `both` × typed / untyped × four filter combinations (start label, start `has`, an OR far
   label `hasLabel(Q, R)`, two ANDed far labels).
@@ -164042,7 +164042,7 @@ passes every vertex, and nobody writes it. Its realistic forms were added to the
     optional(out()).count()   (ctl)      6.4   5.6     5.1   4.7
 ```
 
-### TEETH (`packages/gremlin/src/executor/optional-chain-reduce.test.ts`, new, 31 tests)
+### TEETH (`packages/gremlin/src/test/branch/optional-chain-reduce.test.ts`, new, 31 tests)
 
 - 28 shapes: four reducers × `optional(out|in|both)`, `hasLabel(Q).optional(out())`, `out().optional(out())`,
   `optional(out()).out()`, and `optional(out()).optional(out())`.
@@ -164099,7 +164099,7 @@ cost 2.1x the `by` spelling, and now the two measure level.
     outE().groupCount().by(w)  (ctl)   152.9 155.5   148.2 138.7
 ```
 
-### TEETH (`packages/gremlin/src/executor/edge-values-group-count.test.ts`, new, 9 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/edge-values-group-count.test.ts`, new, 9 tests)
 
 - Eight shapes: `outE` / `inE` × with / without `hasLabel(Q)` × types `E` / `F`. The oracle is an `identity()` after
   the edge step, and the map ENTRIES are compared in order. Each asserts the rung ANSWERS.
@@ -164151,7 +164151,7 @@ traverser (~128 ms a run in the profile). The head control ends in `values(n)`, 
 VALUES on the fused walk; this row returns the vertices, so it cannot. A fused ELEMENT walk ordered by a key is the
 lever, and a bigger item.
 
-### TEETH (`packages/gremlin/src/executor/order-tail-topk.test.ts`, new, 15 tests)
+### TEETH (`packages/gremlin/src/test/order/order-tail-topk.test.ts`, new, 15 tests)
 
 - Fourteen tests: asc and desc × `tail(0, 1, 2, 5, 17, 40, 500)`, against the full stable sort. Oracle: an
   `identity()` between the order and the `tail`, which is not fused. Each asserts the fusion fired (`tailCap === n`).
@@ -164201,7 +164201,7 @@ and `min` / `max`.
     out().out().values(n).max() (ctl)    8.7   8.5     8.7   8.8
 ```
 
-### TEETH (`packages/gremlin/src/executor/edge-step-reduce.test.ts`, new, 26 tests)
+### TEETH (`packages/gremlin/src/test/aggregate/edge-step-reduce.test.ts`, new, 26 tests)
 
 - 24 shapes (3 edge steps × 4 reducers × with / without `hasLabel(Q)`) against the generic pipeline (oracle: an
   `identity()` after the edge step). Each asserts the rung ANSWERS wherever the plan reaches it.
@@ -164600,7 +164600,7 @@ multi-label edge would need deduplication), any step between the `coalesce` and 
     out().where(out().count().is(gt(5))).values(n).sum() (ctl) 38.1 40.6   38.8 40.8
 ```
 
-### TEETH (`packages/gremlin/src/executor/coalesce-hop-reduce.test.ts`, new, 33 tests)
+### TEETH (`packages/gremlin/src/test/branch/coalesce-hop-reduce.test.ts`, new, 33 tests)
 
 Four branch sets (`out, in`; `in, out`; `out(F), both(E)`; a branch on a label no edge carries first) x four reducers x
 with and without `hasLabel(P)`. Each case asserts the rung ANSWERS, and equals the generic path, made so by an
@@ -164694,7 +164694,7 @@ ALSO PRICED THIS TICK, SET ASIDE: the GQL row `2h WHERE a.k IN [1, 2, 3] RETURN 
 apply a selective start gate only afterwards. A sparse forward walk from the admitted starts would need a fan-out
 budget inside a many-aggregate fold, a sizable rewrite for its size.
 
-### TEETH (`packages/gremlin/src/executor/union-sum-split.test.ts`, new, 6 tests)
+### TEETH (`packages/gremlin/src/test/branch/union-sum-split.test.ts`, new, 6 tests)
 
 Prefixes `out()`, `both()`, `out().out()`, `has(k, 3)`; branches with absent keys and a walking branch; an all-empty
 union; a string value that raises. Oracle: `identity()` between the union and the sum, which breaks the adjacency the
@@ -171261,7 +171261,7 @@ it: `groupCount`, `order`, `project`, and `group`'s value `by`.
 
 ### TEETH
 
-`packages/gremlin/src/executor/degree-by.test.ts` covers nine hops on two graphs:
+`packages/gremlin/src/test/traverse/degree-by.test.ts` covers nine hops on two graphs:
 
 - the hops are `out` / `in` / `both`, each with one type, none, and two types;
 - one graph has no two-type edge, so unlabelled hops take the fast path; the other has two-type edges, including
@@ -171320,7 +171320,7 @@ two-hop GQL forms right. Native gives 8 on the regression fixture, the same as t
 
 ### TEETH
 
-`packages/gremlin/src/executor/unlabelled-hop-multitype.test.ts` covers nine shapes on the fuzzer's graph against
+`packages/gremlin/src/test/traverse/unlabelled-hop-multitype.test.ts` covers nine shapes on the fuzzer's graph against
 `identity()`, plus the walk's absolute 3. Reverting either guard to `> 1` fails 4 / 3.
 
 `packages/gql/src/test/match/untyped-hop-multitype.test.ts` covers seven patterns against a vacuous two-variable `WHERE`,
@@ -190986,7 +190986,7 @@ the whole list is invisible in `vertexFiltersHold` itself (it takes `readonly Ve
 only visible in the seven calls. The same move found `idSeededValuesShortcut`'s one-id branch: the
 docstring says `V(id, …)`, PLURAL, and the branch the gate actually sits in requires exactly one.
 
-**WHAT WAS SHIPPED.** Three tests in `packages/gremlin/src/arity-2598.test.ts` — the entering shape
+**WHAT WAS SHIPPED.** Three tests in `packages/gremlin/src/test/conformance/arity-2598.test.ts` — the entering shape
 with its two single-label rows, the two other-route spellings as controls, and the one-id lookup with
 an absent-label-first row plus a two-id row that deliberately takes the other route. Both mutants
 caught (1 fail each). **All four arity gaps in item 2597's table are now closed.**
@@ -191039,7 +191039,7 @@ defect claim, and the census already proved the suite reaches both. `vertexFilte
 call sites (`lead`, `far.rest`, `interior.rest`, `trailing.rest` in four different count arms), so
 the next attempt should pick the arm rather than guess a query.
 
-**WHAT WAS SHIPPED.** Two tests in `packages/gremlin/src/arity-2597.test.ts`, each with its
+**WHAT WAS SHIPPED.** Two tests in `packages/gremlin/src/test/conformance/arity-2597.test.ts`, each with its
 single-label rows asserted so the disjointness identity is visible, the index the seeded rung needs,
 and the reversed spelling of the count. Both mutants caught (1 fail each).
 
@@ -191091,7 +191091,7 @@ thirteenth overall in the arity sweep. Both single-label rows are unmoved by EIT
 the whole reason 2932 tests could not see them: a one-label `hasLabel` makes a first-element-only
 reader correct.
 
-**WHAT WAS SHIPPED.** Two tests in `packages/gremlin/src/arity-2596.test.ts`, each asserting the
+**WHAT WAS SHIPPED.** Two tests in `packages/gremlin/src/test/conformance/arity-2596.test.ts`, each asserting the
 disjointness identity (`either === onlyA + onlyB`) and the absolute counts, with the census table
 recorded in the file header so the ten live gates are not re-censused. Both mutants are caught in
 both directions (arity 1 fail, always-false 1 fail, 4 for 4).
@@ -191139,7 +191139,7 @@ can observe comes out rather than staying untested — item 1016's rule", writte
 `tsc` caught a `scope` guard of the same kind. So the parameter and the gate came out, with a note in
 their place recording what would have to come back with them.
 
-**WHAT WAS SHIPPED.** Three rows in `packages/gremlin/src/arity-2595.test.ts` — the two-hop
+**WHAT WAS SHIPPED.** Three rows in `packages/gremlin/src/test/conformance/arity-2595.test.ts` — the two-hop
 `both.both` chain (the labels are DISJOINT, so `either === onlyA + onlyB` is the identity a
 first-label-only reader cannot satisfy), the mixed `out`+`both` chain (a genuinely different
 arithmetic: TinkerPop 3.7.3 gives `both.out` 8 against `out.both` 6, so it is a second route rather
@@ -191195,7 +191195,7 @@ command.
 `presence_fixture`'s key sets overlap; the TS element-form `hasKey` arity mutant fails 1 test, so the
 TS side's fixture does separate "either" from "the first". The gap was Rust-only.
 
-**WHAT WAS SHIPPED.** `packages/gremlin/src/arity-2594.test.ts`, two rows. A PROPERTY STREAM makes
+**WHAT WAS SHIPPED.** `packages/gremlin/src/test/conformance/arity-2594.test.ts`, two rows. A PROPERTY STREAM makes
 the arity identity easy to state: each `{key, value}` carries exactly ONE key, so two keys select
 DISJOINT subsets and `either.length === onlyK.length + onlyJ.length` — asserted, and it is what keeps
 the row from passing against a one-key reader. The second row puts an ABSENT key FIRST, so a reader
