@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { edgeKeyGroupCount } from '../../executor/edge-key-group-count.js';
+import { edgeKeyGroupCount } from '../../executor/aggregate/edge-key-group-count.js';
 import { normalizePlanForRun } from '../../executor/index.js';
 import {
   V,

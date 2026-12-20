@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { detectEdgeHopAggregate } from '../../executor/edge-hop-aggregate.js';
+import { detectEdgeHopAggregate } from '../../executor/aggregate/edge-hop-aggregate.js';
 import { compileClause } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { forNodeAggregateRunsForTest } from '../../executor/for-node-aggregate.js';
+import { forNodeAggregateRunsForTest } from '../../executor/aggregate/for-node-aggregate.js';
 import { query } from '../../index.js';
 
 const g = new Graph();

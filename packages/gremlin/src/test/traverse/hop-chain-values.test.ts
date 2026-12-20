@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 import type { Edge, Vertex } from '@lenke/core';
 
-import { hopChainValuesShortcut, walkKindFor } from '../../executor/hop-chain-values.js';
+import { hopChainValuesShortcut, walkKindFor } from '../../executor/traverse/hop-chain-values.js';
 import {
   V,
   both,

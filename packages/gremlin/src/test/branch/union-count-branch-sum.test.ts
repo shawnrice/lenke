@@ -9,8 +9,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
+import { unionSumSplit } from '../../executor/branch/union-count-split.js';
 import { run } from '../../executor/index.js';
-import { unionSumSplit } from '../../executor/union-count-split.js';
 import {
   Scope,
   V,

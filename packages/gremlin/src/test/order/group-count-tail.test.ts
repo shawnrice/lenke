@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { run } from '../../executor/index.js';
-import { groupCountTailSplit } from '../../executor/skip-count.js';
+import { groupCountTailSplit } from '../../executor/order/skip-count.js';
 import {
   Column,
   Order,

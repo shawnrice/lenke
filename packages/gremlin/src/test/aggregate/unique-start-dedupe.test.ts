@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeUniqueStartDedupe } from '../../executor/unique-start-dedupe.js';
+import { normalizeUniqueStartDedupe } from '../../executor/aggregate/unique-start-dedupe.js';
 import {
   E,
   V,

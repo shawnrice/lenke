@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { flatEdgeCountsForTest } from '../../executor/edge-filter-walk-count.js';
+import { flatEdgeCountsForTest } from '../../executor/traverse/edge-filter-walk-count.js';
 import {
   V,
   count,

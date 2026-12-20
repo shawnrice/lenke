@@ -15,7 +15,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gql/src/executor/reachability.ts
+SRC=$ROOT/packages/gql/src/executor/paths/reachability.ts
 PRISTINE=$ROOT/crates/lenke-engine/target/reachability.pristine.2004b.ts
 
 # **BUILDS ONLY `@lenke/gql`, AND THE FIRST VERSION'S FULL-MONOREPO BUILD MADE THIS ROUND

@@ -2,7 +2,7 @@ import { describe, expect, it, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { optionalHopValues } from '../../executor/optional-hop-values.js';
+import { optionalHopValues } from '../../executor/branch/optional-hop-values.js';
 import {
   V,
   Scope,

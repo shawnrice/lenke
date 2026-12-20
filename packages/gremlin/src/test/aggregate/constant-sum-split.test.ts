@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { run } from '../../executor/index.js';
-import { constantSumSplit } from '../../executor/skip-count.js';
+import { constantSumSplit } from '../../executor/order/skip-count.js';
 import { V, constant, has, hasLabel, identity, out, sum, toArray, traversal } from '../../index.js';
 
 const build = (): Graph => {

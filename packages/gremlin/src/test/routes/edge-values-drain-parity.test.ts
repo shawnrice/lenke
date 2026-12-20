@@ -16,7 +16,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeValuesShortcut } from '../../executor/node-values.js';
+import { edgeValuesShortcut } from '../../executor/routes/node-values.js';
 import { E, hasLabel, values } from '../../steps.js';
 import { traversal } from '../../traversal.js';
 

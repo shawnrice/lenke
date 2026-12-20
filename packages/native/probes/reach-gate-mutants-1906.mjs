@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
-const SRCS = { rch: `${ROOT}/packages/gql/src/executor/reachability.ts` };
+const SRCS = { rch: `${ROOT}/packages/gql/src/executor/paths/reachability.ts` };
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1906`;
 const TESTS = ['src/carried-start-gate.test.ts', 'src/reachability.test.ts'];
 

@@ -18,7 +18,7 @@ import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
 import type { CClause, CPath } from '../../executor/core.js';
-import { reversedHopClauses } from '../../executor/hop-projection.js';
+import { reversedHopClauses } from '../../executor/match/hop-projection.js';
 import { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

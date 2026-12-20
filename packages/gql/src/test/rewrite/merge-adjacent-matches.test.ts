@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { mergeAdjacentMatches } from '../../executor/merge-adjacent-matches.ts';
+import { mergeAdjacentMatches } from '../../executor/rewrite/merge-adjacent-matches.ts';
 import { query } from '../../index.ts';
 import { parse } from '../../parser.ts';
 

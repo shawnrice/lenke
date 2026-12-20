@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { skipCountSplit } from '../../executor/skip-count.js';
+import { skipCountSplit } from '../../executor/order/skip-count.js';
 import {
   V,
   count,

@@ -15,7 +15,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeFilteredHopValues } from '../../executor/edge-filtered-hop-values.js';
+import { edgeFilteredHopValues } from '../../executor/traverse/edge-filtered-hop-values.js';
 import {
   gt,
   has,

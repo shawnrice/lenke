@@ -19,7 +19,7 @@
 # vacuous.
 set -uo pipefail
 
-SRC="packages/gql/src/executor/chain-fold-levels.ts"
+SRC="packages/gql/src/executor/aggregate/chain-fold-levels.ts"
 ROUNDS="${ROUNDS:-3}"
 SHAPES="${SHAPES:-sum avg min countx rows bare}"
 

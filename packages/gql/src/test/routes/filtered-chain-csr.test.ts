@@ -12,7 +12,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { filteredChainCsrApplies } from '../../executor/filtered-chain-csr.js';
+import { filteredChainCsrApplies } from '../../executor/routes/filtered-chain-csr.js';
 import { createFilteredCsrGraph } from '../../fixtures/createFilteredCsrGraph.js';
 import { query } from '../../index.js';
 

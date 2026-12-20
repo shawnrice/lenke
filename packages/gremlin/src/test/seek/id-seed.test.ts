@@ -20,7 +20,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { run, toArray } from '../../executor.js';
-import { seedFromIndex } from '../../executor/index-seed.js';
+import { seedFromIndex } from '../../executor/seek/index-seed.js';
 import {
   E,
   V,

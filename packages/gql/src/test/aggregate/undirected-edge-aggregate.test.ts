@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { undirectedAggRunsForTest } from '../../executor/undirected-edge-aggregate.js';
+import { undirectedAggRunsForTest } from '../../executor/aggregate/undirected-edge-aggregate.js';
 import { query } from '../../index.js';
 
 const build = (valueOf: (e: number) => unknown): Graph => {

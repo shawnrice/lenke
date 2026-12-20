@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { dropWithOrderBeforeAggregate } from '../../executor/with-order-aggregate.js';
+import { dropWithOrderBeforeAggregate } from '../../executor/paging/with-order-aggregate.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

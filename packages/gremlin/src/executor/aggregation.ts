@@ -3,7 +3,12 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import type { By, Predicate, Step } from '../ast.js';
 import { compareTotal, matches, specializePredicate } from '../predicates.js';
-import type { HopWalk } from './hop-values.js';
+import {
+  allPlainStringKeys,
+  reducedKeyComparator,
+  reducedValueComparator,
+} from './order/sort-key-specialize.js';
+import { cursorBuffer, drainCursor } from './routes/walk-cursor.js';
 import {
   evalBy,
   extend,
@@ -15,12 +20,7 @@ import {
   type Traverser,
   valueDedupeFilter,
 } from './runtime.js';
-import {
-  allPlainStringKeys,
-  reducedKeyComparator,
-  reducedValueComparator,
-} from './sort-key-specialize.js';
-import { cursorBuffer, drainCursor } from './walk-cursor.js';
+import type { HopWalk } from './traverse/hop-values.js';
 
 /** Coerce a numeric-aggregate element, throwing on a non-number (TinkerPop's
  * `sum`/`mean` require `Number`s and raise on anything else, rather than

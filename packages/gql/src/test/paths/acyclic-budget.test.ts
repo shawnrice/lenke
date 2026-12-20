@@ -15,7 +15,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { acyclicPerSourceCount } from '../../executor/acyclic-count.js';
+import { acyclicPerSourceCount } from '../../executor/paths/acyclic-count.js';
 
 /** `n` vertices, `fanout` out-edges each, built the way the engine's own fixtures are. */
 const build = (n: number, fanout: number): Graph => {

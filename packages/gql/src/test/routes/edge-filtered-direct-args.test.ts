@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
  * the answers are pinned by `edge-filtered-grouped-aggregate.test.ts` (which catches a wrong end, a dropped null skip
  * and a flipped direction).
  */
-import { directArgs } from '../../executor/edge-filtered-grouped-count.js';
+import { directArgs } from '../../executor/aggregate/edge-filtered-grouped-count.js';
 
 const prop = (variable: string, key: string) => ({ kind: 'prop', variable, key });
 const fold = (argExpr: unknown) => ({ kind: 'fold', out: 'x', argExpr }) as never;

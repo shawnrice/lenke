@@ -23,7 +23,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { twoHopDenseShape } from '../../executor/count-shortcut.js';
+import { twoHopDenseShape } from '../../executor/routes/count-shortcut.js';
 import { count, hasLabel, in_, out, toArray, traversal, V } from '../../index.js';
 
 /**

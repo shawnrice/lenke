@@ -21,7 +21,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 import type { Vertex } from '@lenke/core';
 
-import { denseChainCount, reversedTrailChain } from '../../executor/count-shortcut.js';
+import { denseChainCount, reversedTrailChain } from '../../executor/routes/count-shortcut.js';
 import {
   V,
   both,

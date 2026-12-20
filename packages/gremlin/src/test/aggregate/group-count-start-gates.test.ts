@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { elementGroupCount } from '../../executor/element-group-count.js';
+import { elementGroupCount } from '../../executor/aggregate/element-group-count.js';
 import {
   V,
   both,

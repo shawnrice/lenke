@@ -9,8 +9,8 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { flattenNestedExists } from '../../executor/flatten-nested-exists.js';
 import type { compileLinear } from '../../executor/rewrites.js';
+import { flattenNestedExists } from '../../executor/subquery/flatten-nested-exists.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

@@ -53,12 +53,12 @@ const TARGETS = [
     engine: 'gremlin',
     pkg: 'packages/gremlin',
     files: [
-      'src/executor/hop-values.ts',
-      'src/executor/start-filtered-hop-values.ts',
-      'src/executor/hop-chain-values.ts',
-      'src/executor/node-values.ts',
-      'src/executor/optional-hop.ts',
-      'src/executor/index-seed.ts',
+      'src/executor/traverse/hop-values.ts',
+      'src/executor/traverse/start-filtered-hop-values.ts',
+      'src/executor/traverse/hop-chain-values.ts',
+      'src/executor/routes/node-values.ts',
+      'src/executor/optional/optional-hop.ts',
+      'src/executor/seek/index-seed.ts',
     ],
   },
   {

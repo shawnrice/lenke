@@ -11,8 +11,8 @@ import { Graph } from '@lenke/core';
 import type { Vertex } from '@lenke/core';
 
 import type { Step } from '../../ast.js';
-import { emptyLabelCut } from '../../executor/empty-label-cut.js';
 import { effectivePlan } from '../../executor/index.js';
+import { emptyLabelCut } from '../../executor/rewrite/empty-label-cut.js';
 import {
   E,
   V,

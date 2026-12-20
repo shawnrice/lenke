@@ -11,7 +11,10 @@ import { Graph } from '@lenke/core';
 
 import type { Plan } from '../../ast.js';
 import { toArray } from '../../executor/index.js';
-import { twoHopPathCount, typedTwoHopRunsForTest } from '../../executor/two-hop-path-count.js';
+import {
+  twoHopPathCount,
+  typedTwoHopRunsForTest,
+} from '../../executor/traverse/two-hop-path-count.js';
 import {
   V,
   count,

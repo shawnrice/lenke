@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { run } from '../../executor/index.js';
-import { reducerIsSplit } from '../../executor/skip-count.js';
+import { reducerIsSplit } from '../../executor/order/skip-count.js';
 import {
   Scope,
   V,

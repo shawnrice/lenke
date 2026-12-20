@@ -25,7 +25,7 @@ import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
 const SRCS = {
-  sub: `${ROOT}/packages/gremlin/src/executor/sub-plan-existence.ts`,
+  sub: `${ROOT}/packages/gremlin/src/executor/routes/sub-plan-existence.ts`,
   disp: `${ROOT}/packages/gremlin/src/executor/dispatch.ts`,
 };
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1915m`;

@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeStepReduce } from '../../executor/edge-step-reduce.js';
+import { edgeStepReduce } from '../../executor/aggregate/edge-step-reduce.js';
 import {
   V,
   bothE,

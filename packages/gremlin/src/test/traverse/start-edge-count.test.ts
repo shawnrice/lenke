@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeFilterWalkCount } from '../../executor/edge-filter-walk-count.js';
+import { edgeFilterWalkCount } from '../../executor/traverse/edge-filter-walk-count.js';
 import {
   V,
   bothE,

@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { detectChainKeyEqualityCount } from '../../executor/key-equality-count.js';
+import { detectChainKeyEqualityCount } from '../../executor/aggregate/key-equality-count.js';
 import { compileClause, compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

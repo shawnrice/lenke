@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { taggedHopValues } from '../../executor/tagged-hop-values.js';
+import { taggedHopValues } from '../../executor/branch/tagged-hop-values.js';
 import {
   V,
   as_,

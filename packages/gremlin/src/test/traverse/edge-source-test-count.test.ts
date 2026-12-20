@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeSourceTestCount } from '../../executor/edge-step-reduce.js';
+import { edgeSourceTestCount } from '../../executor/aggregate/edge-step-reduce.js';
 import { run } from '../../executor/index.js';
 import {
   E,

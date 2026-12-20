@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { flatHistogramsForTest } from '../../executor/edge-key-group-count.js';
+import { flatHistogramsForTest } from '../../executor/aggregate/edge-key-group-count.js';
 import { groupCount, identity, inE, outE, toArray, traversal, V, values } from '../../index.js';
 
 const weightOf = (e: number): unknown => {

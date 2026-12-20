@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeMapOneToLocal } from '../../executor/map-one-to-local.js';
+import { normalizeMapOneToLocal } from '../../executor/aggregate/map-one-to-local.js';
 import {
   KIND_BITS,
   V,

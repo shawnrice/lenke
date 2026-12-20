@@ -8,8 +8,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { absenceSplit } from '../../executor/absence-split.js';
 import { run } from '../../executor/index.js';
+import { absenceSplit } from '../../executor/rewrite/absence-split.js';
 import {
   V,
   both,

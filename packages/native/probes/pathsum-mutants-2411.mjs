@@ -26,9 +26,9 @@ import { basename, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dir, '../../..');
 
-const FOLD = 'packages/gql/src/executor/path-sum-fold.ts';
-const CHAIN = 'packages/gql/src/executor/chain-projection.ts';
-const HOP2 = 'packages/gql/src/executor/hop2-projection.ts';
+const FOLD = 'packages/gql/src/executor/paths/path-sum-fold.ts';
+const CHAIN = 'packages/gql/src/executor/match/chain-projection.ts';
+const HOP2 = 'packages/gql/src/executor/match/hop2-projection.ts';
 
 // UNDER `target/`, which is gitignored AND survives the reboot a runaway mutant may force. The
 // scratchpad does not: CLAUDE.md records a pristine copy lost to exactly that.

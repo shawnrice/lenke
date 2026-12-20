@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { constantSumAsCount } from '../../executor/constant-sum-count.js';
+import { constantSumAsCount } from '../../executor/aggregate/constant-sum-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

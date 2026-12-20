@@ -9,8 +9,8 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
+import { detectTrailSum } from '../../executor/paths/trail-sum.js';
 import { compileClause } from '../../executor/rewrites.js';
-import { detectTrailSum } from '../../executor/trail-sum.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

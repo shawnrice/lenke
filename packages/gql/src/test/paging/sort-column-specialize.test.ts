@@ -21,7 +21,10 @@ import { Graph } from '@lenke/core';
 import { describe, expect, it } from 'vitest';
 
 import type { Row } from '../../executor/core.js';
-import { reducedRowComparator, sortColumnKind } from '../../executor/sort-column-specialize.js';
+import {
+  reducedRowComparator,
+  sortColumnKind,
+} from '../../executor/paging/sort-column-specialize.js';
 import { query } from '../../index.js';
 
 const ASTRAL = String.fromCodePoint(0x1f600); // U+1F600, surrogate pair D83D DE00

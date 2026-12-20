@@ -30,6 +30,7 @@ import {
 } from './aggregation.js';
 import { connectedComponentStep, pageRankStep, peerPressureStep } from './algorithms.js';
 import { allPass, hasSomeKey } from './all-pass.js';
+import { gateChainOf } from './branch/vertex-gate.js';
 import {
   sampleStep,
   skipTraversers,
@@ -76,6 +77,14 @@ import {
   treeStep,
 } from './projection.js';
 import {
+  allHopExistence,
+  hopExistenceCombinedStep,
+  hopExistenceStep,
+  singleHopExistence,
+  hopThenHasExistence,
+  hopHasExistenceStep,
+} from './routes/sub-plan-existence.js';
+import {
   closureView,
   evalBy,
   filterStream,
@@ -108,15 +117,6 @@ import {
   sideEffectStep,
   unfoldStream,
 } from './stream.js';
-import {
-  allHopExistence,
-  hopExistenceCombinedStep,
-  hopExistenceStep,
-  singleHopExistence,
-  hopThenHasExistence,
-  hopHasExistenceStep,
-} from './sub-plan-existence.js';
-import { gateChainOf } from './vertex-gate.js';
 
 export const applyPlanToStream = (
   plan: Plan,

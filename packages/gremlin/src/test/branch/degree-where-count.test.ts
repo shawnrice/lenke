@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { degreeWhereCount } from '../../executor/degree-where-count.js';
+import { degreeWhereCount } from '../../executor/branch/degree-where-count.js';
 import {
   V,
   both,

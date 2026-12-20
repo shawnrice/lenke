@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeOrderByKeyThenValues } from '../../executor/order-by-key-values.js';
+import { normalizeOrderByKeyThenValues } from '../../executor/order/order-by-key-values.js';
 import {
   Order,
   V,

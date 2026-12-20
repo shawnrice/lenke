@@ -11,7 +11,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { normalizeLiterals } from '../../auto-param.js';
-import { detectHopPageTopK } from '../../executor/hop-page-topk.js';
+import { detectHopPageTopK } from '../../executor/paging/hop-page-topk.js';
 import { compileClause, type compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

@@ -16,7 +16,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { labelSeededValuesFusion } from '../../executor/node-values.js';
+import { labelSeededValuesFusion } from '../../executor/routes/node-values.js';
 import {
   count,
   hasLabel,

@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { countShortcut } from '../../executor/count-shortcut.js';
+import { countShortcut } from '../../executor/routes/count-shortcut.js';
 import {
   V,
   both,

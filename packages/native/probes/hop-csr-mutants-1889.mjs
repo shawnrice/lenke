@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
-const SRCS = { csr: `${ROOT}/packages/gremlin/src/executor/hop-values-csr.ts` };
+const SRCS = { csr: `${ROOT}/packages/gremlin/src/executor/routes/hop-values-csr.ts` };
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1889`;
 // BOTH test files, because the two halves catch different mutants: the answer file catches a
 // missing slice, the ROUTE file catches a rung that starts claiming shapes it must leave alone —

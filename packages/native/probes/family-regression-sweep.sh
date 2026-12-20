@@ -10,8 +10,8 @@ T=$R/crates/lenke-engine/target/prefam
 declare -A DEST=(
   [PropertyIndex.ts]=$R/packages/core/src/core/PropertyIndex.ts
   [matching.ts]=$R/packages/gql/src/executor/matching.ts
-  [index-seed.ts]=$R/packages/gremlin/src/executor/index-seed.ts
-  [node-values.ts]=$R/packages/gremlin/src/executor/node-values.ts
+  [index-seed.ts]=$R/packages/gremlin/src/executor/seek/index-seed.ts
+  [node-values.ts]=$R/packages/gremlin/src/executor/routes/node-values.ts
 )
 put() { for n in "${!DEST[@]}"; do cp "$1/$2$n" "${DEST[$n]}"; done; }
 

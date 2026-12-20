@@ -8,8 +8,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { nodeValuesShortcut } from '../../executor/node-values.js';
-import { CURSOR_CHUNK, drainCursor } from '../../executor/walk-cursor.js';
+import { nodeValuesShortcut } from '../../executor/routes/node-values.js';
+import { CURSOR_CHUNK, drainCursor } from '../../executor/routes/walk-cursor.js';
 import {
   Order,
   V,

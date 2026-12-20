@@ -8,8 +8,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { denseWeights } from '../../executor/degree-where-count.js';
-import { localLimitCountWalk } from '../../executor/local-limit-count-walk.js';
+import { denseWeights } from '../../executor/branch/degree-where-count.js';
+import { localLimitCountWalk } from '../../executor/order/local-limit-count-walk.js';
 import {
   V,
   both,

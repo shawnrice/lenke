@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { run } from '../../executor/index.js';
-import { pathCountSumSplit } from '../../executor/skip-count.js';
+import { pathCountSumSplit } from '../../executor/order/skip-count.js';
 import {
   Scope,
   T,

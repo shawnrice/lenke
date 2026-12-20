@@ -8,8 +8,8 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { reachableDedupCount } from '../../executor/reachable-dedup-count.js';
-import { vertexGateOf } from '../../executor/walk-count-reduce.js';
+import { reachableDedupCount } from '../../executor/aggregate/reachable-dedup-count.js';
+import { vertexGateOf } from '../../executor/aggregate/walk-count-reduce.js';
 import {
   Scope,
   V,

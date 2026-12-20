@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { multiHopExistenceSlots } from '../../executor/multi-hop-existence.js';
+import { multiHopExistenceSlots } from '../../executor/traverse/multi-hop-existence.js';
 import {
   V,
   both,

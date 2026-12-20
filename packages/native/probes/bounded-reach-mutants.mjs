@@ -12,7 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
-const SRC = `${ROOT}/packages/gql/src/executor/reachability.ts`;
+const SRC = `${ROOT}/packages/gql/src/executor/paths/reachability.ts`;
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1848-mut.ts`;
 
 const MUTANTS = {

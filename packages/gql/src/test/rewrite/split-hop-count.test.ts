@@ -14,7 +14,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Expr, LabelExpr } from '../../ast.js';
-import { splitHopCount } from '../../executor/split-hop-count.js';
+import { splitHopCount } from '../../executor/rewrite/split-hop-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

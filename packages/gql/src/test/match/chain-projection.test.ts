@@ -18,7 +18,7 @@ import { describe, expect, it } from 'bun:test';
 import { Graph } from '@lenke/core';
 import type { Vertex } from '@lenke/core';
 
-import { farEndOnly } from '../../executor/chain-projection.ts';
+import { farEndOnly } from '../../executor/match/chain-projection.ts';
 import { compileLinear } from '../../executor/rewrites.ts';
 import { query } from '../../index.ts';
 import { parse } from '../../parser.ts';

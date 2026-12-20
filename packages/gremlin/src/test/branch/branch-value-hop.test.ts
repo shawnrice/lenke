@@ -21,7 +21,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { branchValueHop } from '../../executor/branch-value-hop.js';
+import { branchValueHop } from '../../executor/branch/branch-value-hop.js';
 import {
   both,
   branch,

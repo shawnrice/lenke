@@ -15,7 +15,7 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
-const SRC = '/home/shawn/projects/pl-graph/packages/gql/src/executor/hop-projection.ts';
+const SRC = '/home/shawn/projects/pl-graph/packages/gql/src/executor/match/hop-projection.ts';
 const PRISTINE = '/home/shawn/projects/pl-graph/crates/lenke-engine/target/pristine-hop-1953.ts';
 
 copyFileSync(SRC, PRISTINE);

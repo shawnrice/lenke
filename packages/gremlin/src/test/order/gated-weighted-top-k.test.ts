@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { weightedProjectedTopK } from '../../executor/weighted-top-k.js';
+import { weightedProjectedTopK } from '../../executor/order/weighted-top-k.js';
 import {
   Order,
   V,

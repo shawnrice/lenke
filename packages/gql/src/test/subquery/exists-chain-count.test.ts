@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { existsChainNodeCount } from '../../executor/exists-chain-count.js';
+import { existsChainNodeCount } from '../../executor/subquery/exists-chain-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

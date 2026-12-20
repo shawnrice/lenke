@@ -9,8 +9,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeFlatFor } from '../../executor/edge-flat.js';
-import { seenBefore } from '../../executor/second-ask.js';
+import { edgeFlatFor } from '../../executor/traverse/edge-flat.js';
+import { seenBefore } from '../../executor/traverse/second-ask.js';
 
 const build = (): Graph => {
   const g = new Graph();

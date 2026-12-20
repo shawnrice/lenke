@@ -7,7 +7,7 @@ import {
   allHopExistence,
   hasAdjacency,
   singleHopExistence,
-} from '../../executor/sub-plan-existence.js';
+} from '../../executor/routes/sub-plan-existence.js';
 import {
   V,
   and,

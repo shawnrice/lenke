@@ -5,7 +5,7 @@
 # Gremlin's `labelOf`. Killing only one would measure half the change and look like a smaller win.
 set -u
 ROOT=/home/shawn/projects/pl-graph
-GQL=$ROOT/packages/gql/src/executor/chain-fold-levels.ts
+GQL=$ROOT/packages/gql/src/executor/aggregate/chain-fold-levels.ts
 
 P_GQL=$ROOT/crates/lenke-engine/target/cfl.pristine.2087ab.ts
 

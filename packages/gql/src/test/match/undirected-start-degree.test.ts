@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { startDegreeSum } from '../../executor/undirected-start-degree.js';
+import { startDegreeSum } from '../../executor/match/undirected-start-degree.js';
 import { query } from '../../index.js';
 
 const build = (multiType: boolean): Graph => {

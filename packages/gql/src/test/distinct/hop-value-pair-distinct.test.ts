@@ -11,7 +11,7 @@ import type { Clause, Expr } from '../../ast.js';
 import {
   detectHopValuePairDistinctCount,
   readsOnlyEndProps,
-} from '../../executor/hop-value-pair-distinct.js';
+} from '../../executor/distinct/hop-value-pair-distinct.js';
 import { compileClause } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

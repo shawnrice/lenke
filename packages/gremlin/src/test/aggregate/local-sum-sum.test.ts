@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeLocalSumSum } from '../../executor/local-sum-sum.js';
+import { normalizeLocalSumSum } from '../../executor/aggregate/local-sum-sum.js';
 import {
   V,
   gt,

@@ -32,7 +32,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { run, toArray } from '../../executor.js';
-import { idSeededValuesShortcut } from '../../executor/node-values.js';
+import { idSeededValuesShortcut } from '../../executor/routes/node-values.js';
 import { V, hasLabel, identity, limit, traversal, values } from '../../index.js';
 
 const g = new Graph();

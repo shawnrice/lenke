@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const FILES = {
-  rung: '../gremlin/src/executor/node-values.ts',
+  rung: '../gremlin/src/executor/routes/node-values.ts',
   filter: '../gremlin/src/executor/runtime.ts',
 };
 const PRISTINE = {

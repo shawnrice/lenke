@@ -21,7 +21,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gremlin/src/executor/edge-filtered-hop-values.ts
+SRC=$ROOT/packages/gremlin/src/executor/traverse/edge-filtered-hop-values.ts
 LIVE='    if (spec.flat) {'
 DEAD='    if (spec.flat && false) {'
 ARMS=(filtered unfiltered hop)

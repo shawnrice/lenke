@@ -14,7 +14,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { hopValuesCsr } from '../../executor/hop-values-csr.js';
+import { hopValuesCsr } from '../../executor/routes/hop-values-csr.js';
 import { count, hasLabel, out, toArray, traversal, V, values } from '../../index.js';
 
 /** `cover` of the vertices carry `P`; the rest carry `R`. Every vertex gets one out-edge. */

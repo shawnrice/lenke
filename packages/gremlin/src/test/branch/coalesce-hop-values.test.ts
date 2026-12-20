@@ -22,7 +22,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { coalesceHopValues } from '../../executor/coalesce-hop-values.js';
+import { coalesceHopValues } from '../../executor/branch/coalesce-hop-values.js';
 import {
   both,
   coalesce,

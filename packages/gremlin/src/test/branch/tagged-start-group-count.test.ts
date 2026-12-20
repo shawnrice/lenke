@@ -11,7 +11,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { taggedStartGroupCount } from '../../executor/tagged-start-group-count.js';
+import { taggedStartGroupCount } from '../../executor/branch/tagged-start-group-count.js';
 import {
   V,
   as_,

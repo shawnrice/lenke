@@ -9,8 +9,8 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { indexedPageRunsForTest, rankKeysOf } from '../../executor/indexed-page.js';
 import type { ColSort } from '../../executor/ordered-rows.js';
+import { indexedPageRunsForTest, rankKeysOf } from '../../executor/paging/indexed-page.js';
 import { validPage } from '../../fixtures/validPage.js';
 import { query } from '../../index.js';
 

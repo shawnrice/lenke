@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { asVertexFilter } from '../../executor/count-shortcut.js';
+import { asVertexFilter } from '../../executor/routes/count-shortcut.js';
 import {
   V,
   both,

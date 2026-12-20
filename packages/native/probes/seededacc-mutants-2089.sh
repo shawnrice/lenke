@@ -23,7 +23,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=${MSRC:-$ROOT/packages/gremlin/src/executor/node-values.ts}
+SRC=${MSRC:-$ROOT/packages/gremlin/src/executor/routes/node-values.ts}
 PRISTINE=$ROOT/crates/lenke-engine/target/nv.pristine.2089m.ts
 
 run_filter() {

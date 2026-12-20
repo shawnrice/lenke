@@ -9,6 +9,7 @@ import { filter, flatMap, map, skip, slice, toArray } from '@lenke/fp';
 
 import type { Query, SetOp, TxControl } from '../ast.js';
 import { hasIncidentEdges } from '../graph-queries.js';
+import { zeroGroupKeyRows } from './aggregate/zero-group-keys.js';
 // Back-edges into the executor trunk (compiled types + helpers), used lazily.
 import type {
   Binding,
@@ -31,7 +32,7 @@ import type {
   Params,
   Row,
 } from './core.js';
-import type { RowsFn } from './hop-projection.js';
+import type { RowsFn } from './match/hop-projection.js';
 import { matchPattern } from './matching.js';
 import { boundedTopKeyed } from './ordered-rows.js';
 import { applyProjection, projectedRows } from './projection.js';
@@ -39,7 +40,6 @@ import { mapToArray, resolveCount, valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { compareSort, isEdge, isElement, isVertex } from './values.js';
 import { withColumnParam } from './with-column-param.js';
-import { zeroGroupKeyRows } from './zero-group-keys.js';
 
 export const evalProps = (
   props: readonly CProp[],

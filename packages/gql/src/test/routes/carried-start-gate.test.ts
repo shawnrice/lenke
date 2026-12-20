@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { carriedStartGate } from '../../executor/reachability.js';
+import { carriedStartGate } from '../../executor/paths/reachability.js';
 import { parse } from '../../parser.js';
 
 /**

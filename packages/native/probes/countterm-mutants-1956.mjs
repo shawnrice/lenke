@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const SRC =
-  '/home/shawn/projects/pl-graph/packages/gremlin/src/executor/edge-filtered-hop-values.ts';
+  '/home/shawn/projects/pl-graph/packages/gremlin/src/executor/traverse/edge-filtered-hop-values.ts';
 // Under `target/`: gitignored, and it survives the reboot a runaway mutant can force.
 const PRISTINE =
   '/home/shawn/projects/pl-graph/crates/lenke-engine/target/pristine-edgefilt-1956.ts';

@@ -17,7 +17,10 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { nodeValuesWhereShortcut, scanWhereValuesResidual } from '../../executor/node-values.js';
+import {
+  nodeValuesWhereShortcut,
+  scanWhereValuesResidual,
+} from '../../executor/routes/node-values.js';
 import {
   both,
   count,

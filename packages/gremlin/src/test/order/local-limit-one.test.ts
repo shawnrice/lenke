@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeLocalLimitOneBeforeCount } from '../../executor/local-limit-one.js';
+import { normalizeLocalLimitOneBeforeCount } from '../../executor/order/local-limit-one.js';
 import {
   E,
   V,

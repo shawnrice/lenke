@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizePropertiesValue } from '../../executor/properties-value.js';
+import { normalizePropertiesValue } from '../../executor/traverse/properties-value.js';
 import {
   Scope,
   V,

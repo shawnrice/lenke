@@ -10,8 +10,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { hopChainValuesShortcut } from '../../executor/hop-chain-values.js';
-import { CURSOR_CHUNK } from '../../executor/walk-cursor.js';
+import { CURSOR_CHUNK } from '../../executor/routes/walk-cursor.js';
+import { hopChainValuesShortcut } from '../../executor/traverse/hop-chain-values.js';
 import { V, count, identity, out, project, toArray, traversal, values } from '../../index.js';
 
 const build = (m: number, fan: readonly number[]): Graph => {

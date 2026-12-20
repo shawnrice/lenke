@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeSelectStartReversed } from '../../executor/select-start-reversed.js';
+import { normalizeSelectStartReversed } from '../../executor/branch/select-start-reversed.js';
 import {
   Order,
   V,

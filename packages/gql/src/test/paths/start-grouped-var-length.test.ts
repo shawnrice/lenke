@@ -10,8 +10,8 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
+import { detectStartGroupedVarLengthCount } from '../../executor/paths/start-grouped-var-length.js';
 import type { compileLinear } from '../../executor/rewrites.js';
-import { detectStartGroupedVarLengthCount } from '../../executor/start-grouped-var-length.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

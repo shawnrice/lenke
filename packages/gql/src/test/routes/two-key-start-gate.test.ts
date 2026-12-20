@@ -7,8 +7,8 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
+import { detectTwoKeyGroupedHop } from '../../executor/aggregate/two-key-grouped-hop.js';
 import { compileClause } from '../../executor/rewrites.js';
-import { detectTwoKeyGroupedHop } from '../../executor/two-key-grouped-hop.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

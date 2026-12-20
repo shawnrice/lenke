@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { foldFixedPathLength } from '../../executor/fixed-path-length.js';
+import { foldFixedPathLength } from '../../executor/paths/fixed-path-length.js';
 import type { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

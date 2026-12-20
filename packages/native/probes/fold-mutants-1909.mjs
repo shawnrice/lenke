@@ -21,10 +21,10 @@ const SRCS = {
   agg: `${ROOT}/packages/gremlin/src/executor/aggregation.ts`,
   idx: `${ROOT}/packages/gremlin/src/executor/index.ts`,
   // Item 1910's two gates: the bare-hop residual, in both rungs that serve a bare hop.
-  hv: `${ROOT}/packages/gremlin/src/executor/hop-values.ts`,
-  csr: `${ROOT}/packages/gremlin/src/executor/hop-values-csr.ts`,
+  hv: `${ROOT}/packages/gremlin/src/executor/traverse/hop-values.ts`,
+  csr: `${ROOT}/packages/gremlin/src/executor/routes/hop-values-csr.ts`,
   // Item 1912's tagged rung, which rides past the `tracksPath` guard.
-  tag: `${ROOT}/packages/gremlin/src/executor/tagged-hop-values.ts`,
+  tag: `${ROOT}/packages/gremlin/src/executor/branch/tagged-hop-values.ts`,
 };
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1909m`;
 const CWD = `${ROOT}/packages/gremlin`;

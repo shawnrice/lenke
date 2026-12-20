@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { edgeKeyCountRunsForTest } from '../../executor/edge-key-grouped.js';
+import { edgeKeyCountRunsForTest } from '../../executor/aggregate/edge-key-grouped.js';
 import { query } from '../../index.js';
 
 const VALUES: readonly unknown[] = [0, -0, Number.NaN, null, 3, 3.5, 'a', 'b', [1, 2], 7];

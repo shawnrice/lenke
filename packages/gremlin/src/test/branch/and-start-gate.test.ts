@@ -6,8 +6,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { loneAndGatedCountsForTest } from '../../executor/degree-where-count.js';
-import { andStartGateWalksForTest } from '../../executor/gated-walk-count.js';
+import { loneAndGatedCountsForTest } from '../../executor/branch/degree-where-count.js';
+import { andStartGateWalksForTest } from '../../executor/routes/gated-walk-count.js';
 import {
   V,
   and,

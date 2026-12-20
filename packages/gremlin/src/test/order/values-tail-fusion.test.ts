@@ -13,7 +13,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { valuesTailShortcut } from '../../executor/node-values.js';
+import { valuesTailShortcut } from '../../executor/routes/node-values.js';
 import { cap, order, store, tail, toArray, traversal, V, values } from '../../index.js';
 
 /** Vertices `v0…v{m-1}` with `n = i * 10`, and ONE vertex in the middle holding no `n` at all. */

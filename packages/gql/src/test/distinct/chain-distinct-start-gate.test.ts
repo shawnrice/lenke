@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { detectChainDistinctLevels } from '../../executor/chain-fold-levels.js';
+import { detectChainDistinctLevels } from '../../executor/aggregate/chain-fold-levels.js';
 import { compileClause } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

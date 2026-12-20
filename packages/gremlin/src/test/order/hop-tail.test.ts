@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { hopTail } from '../../executor/hop-tail.js';
+import { hopTail } from '../../executor/order/hop-tail.js';
 import { newContext } from '../../executor/runtime.js';
 import {
   V,

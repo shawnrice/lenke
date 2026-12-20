@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { coalesceHopReduce } from '../../executor/coalesce-hop-reduce.js';
+import { coalesceHopReduce } from '../../executor/branch/coalesce-hop-reduce.js';
 import {
   V,
   coalesce,

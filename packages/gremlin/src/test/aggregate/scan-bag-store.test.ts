@@ -14,7 +14,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph, type Vertex } from '@lenke/core';
 
-import { scanBagValuesShortcut } from '../../executor/node-values.js';
+import { scanBagValuesShortcut } from '../../executor/routes/node-values.js';
 import { store, toArray, traversal, V, values } from '../../index.js';
 
 /**

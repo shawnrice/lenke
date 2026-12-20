@@ -61,7 +61,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import { endpointFoldBeatsRowWalk } from '../../executor/hop-endpoint-extremum.js';
+import { endpointFoldBeatsRowWalk } from '../../executor/aggregate/hop-endpoint-extremum.js';
 
 describe('endpointFoldBeatsRowWalk — the measured threshold (item 2072)', () => {
   test('degree 1 DECLINES — the table measured the fold as a 1.22x PESSIMIZATION there', () => {

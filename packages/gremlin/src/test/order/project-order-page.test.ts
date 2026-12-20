@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { projectOrderPageRunsForTest } from '../../executor/project-order-page.js';
+import { projectOrderPageRunsForTest } from '../../executor/order/project-order-page.js';
 import {
   Order,
   T,

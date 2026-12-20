@@ -3,7 +3,7 @@
  *
  * Item 234 measured the shape three ways — the traverser pipeline at 38.2 ns a vertex, a
  * hand-written tally at 11.5, and "the scan alone, touching no property" at 4.6 — and shipped the
- * tally (`propertyCount` in `gremlin/src/executor/count-shortcut.ts`). That closed 3.3x and left
+ * tally (`propertyCount` in `gremlin/src/executor/routes/count-shortcut.ts`). That closed 3.3x and left
  * **2.5x between the tally and the floor unexplained**, which is the largest unaccounted gap in
  * this corpus's own numbers.
  *

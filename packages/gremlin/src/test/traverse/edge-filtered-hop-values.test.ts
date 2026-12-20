@@ -2,9 +2,9 @@ import { describe, expect, it } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeFilteredHopValues } from '../../executor/edge-filtered-hop-values.js';
-import { edgeFlatIsBuilt } from '../../executor/edge-flat.js';
-import { seenBefore } from '../../executor/second-ask.js';
+import { edgeFilteredHopValues } from '../../executor/traverse/edge-filtered-hop-values.js';
+import { edgeFlatIsBuilt } from '../../executor/traverse/edge-flat.js';
+import { seenBefore } from '../../executor/traverse/second-ask.js';
 import {
   V,
   bothE,

@@ -11,8 +11,8 @@ import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
 import type { CClause } from '../../executor/core.js';
-import { detectHopPairMemoCount } from '../../executor/hop-pair-memo-count.js';
 import { compileLinear } from '../../executor/rewrites.js';
+import { detectHopPairMemoCount } from '../../executor/routes/hop-pair-memo-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

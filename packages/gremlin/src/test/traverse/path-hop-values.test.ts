@@ -3,7 +3,7 @@ import { describe, expect, it } from 'bun:test';
 import { Graph } from '@lenke/core';
 import type { Vertex } from '@lenke/core';
 
-import { pathHopValues } from '../../executor/path-hop-values.js';
+import { pathHopValues } from '../../executor/traverse/path-hop-values.js';
 import {
   V,
   both,

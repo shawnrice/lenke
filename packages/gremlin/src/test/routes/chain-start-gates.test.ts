@@ -11,7 +11,7 @@ import { Graph } from '@lenke/core';
 import {
   edgeFilteredChainCount,
   optionalChainReduce,
-} from '../../executor/edge-filtered-chain-count.js';
+} from '../../executor/traverse/edge-filtered-chain-count.js';
 import {
   V,
   count,

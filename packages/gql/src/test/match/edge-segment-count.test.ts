@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { liftedSegmentFilter } from '../../executor/edge-segment-walk.js';
+import { liftedSegmentFilter } from '../../executor/match/edge-segment-walk.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

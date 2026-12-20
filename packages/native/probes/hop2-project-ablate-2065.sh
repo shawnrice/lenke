@@ -18,7 +18,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gql/src/executor/hop2-projection.ts
+SRC=$ROOT/packages/gql/src/executor/match/hop2-projection.ts
 PRISTINE=$ROOT/crates/lenke-engine/target/hop2-projection.pristine.2065.ts
 
 [[ -f $PRISTINE ]] || cp "$SRC" "$PRISTINE" || exit 1

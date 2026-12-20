@@ -8,8 +8,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { chooseArmCount } from '../../executor/choose-arm-count.js';
-import { denseWeights } from '../../executor/degree-where-count.js';
+import { chooseArmCount } from '../../executor/branch/choose-arm-count.js';
+import { denseWeights } from '../../executor/branch/degree-where-count.js';
 import {
   V,
   choose,

@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { detectHopCompareCount } from '../../executor/hop-compare-count.js';
+import { detectHopCompareCount } from '../../executor/match/hop-compare-count.js';
 import { compileClause, type compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

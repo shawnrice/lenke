@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { countsVisitsDirectly } from '../../executor/hop-projection.js';
+import { countsVisitsDirectly } from '../../executor/match/hop-projection.js';
 import { query } from '../../index.js';
 
 /**

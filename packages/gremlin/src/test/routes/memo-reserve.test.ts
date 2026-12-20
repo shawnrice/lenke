@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { type SlotMemo, memoReserve } from '../../executor/count-shortcut.js';
+import { type SlotMemo, memoReserve } from '../../executor/routes/count-shortcut.js';
 
 /**
  * `memoReserve`, tested directly — the Gremlin twin of the GQL test item 1418 had to write (1423).

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 import type { Vertex } from '@lenke/core';
 
-import { countShortcut } from '../../executor/count-shortcut.js';
+import { countShortcut } from '../../executor/routes/count-shortcut.js';
 import { V, both, count, dedupe, eq, gt, has, hasLabel, in_, out, traversal } from '../../index.js';
 import type { Plan } from '../../index.js';
 

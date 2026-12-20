@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { chooseWalkCount } from '../../executor/choose-walk-count.js';
+import { chooseWalkCount } from '../../executor/branch/choose-walk-count.js';
 import {
   V,
   both,

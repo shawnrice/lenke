@@ -9,8 +9,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { SEEK_FLOOR_ELEMENTS } from '../../executor/index-seed.js';
-import { rangeCap, seedForStep } from '../../executor/index-seed.ts';
+import { SEEK_FLOOR_ELEMENTS } from '../../executor/seek/index-seed.js';
+import { rangeCap, seedForStep } from '../../executor/seek/index-seed.ts';
 
 /** Mirrors the module's own constants; a drift here should fail loudly rather than silently pass. */
 

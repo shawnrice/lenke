@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { detectOptionalHopCount } from '../../executor/optional-hop.js';
+import { detectOptionalHopCount } from '../../executor/optional/optional-hop.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

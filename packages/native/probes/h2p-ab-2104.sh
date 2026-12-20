@@ -5,7 +5,7 @@
 # Gremlin's `labelOf`. Killing only one would measure half the change and look like a smaller win.
 set -u
 ROOT=/home/shawn/projects/pl-graph
-GQL=$ROOT/packages/gql/src/executor/hop2-projection.ts
+GQL=$ROOT/packages/gql/src/executor/match/hop2-projection.ts
 
 P_GQL=$ROOT/crates/lenke-engine/target/h2p.pristine.2104ab.ts
 

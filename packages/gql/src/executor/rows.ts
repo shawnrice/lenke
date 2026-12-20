@@ -27,7 +27,7 @@ import type { Graph, Temporal } from '@lenke/core';
 import type { CountValue, Expr } from '../ast.js';
 import type { Projection } from '../ast.js';
 import type { Binding, CProjection, EvalEnv, Params, Row } from './core.js';
-import { isReservedName } from './enforce-fixed-path-mode.js';
+import { isReservedName } from './paths/enforce-fixed-path-mode.js';
 
 // Resolve a `LIMIT` / `OFFSET` bound to a concrete count at execution: a literal
 // passes through; a `$param` is read from the bound params (its value is already

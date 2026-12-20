@@ -12,7 +12,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { CURSOR_CHUNK } from '../../executor/walk-cursor.js';
+import { CURSOR_CHUNK } from '../../executor/routes/walk-cursor.js';
 import { V, count, dedupe, fold, identity, out, toArray, traversal, values } from '../../index.js';
 
 const build = (m: number, fan: readonly number[]): Graph => {

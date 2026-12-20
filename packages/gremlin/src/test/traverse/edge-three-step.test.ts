@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Edge, Graph } from '@lenke/core';
 
-import { unfilteredEdgeWalksForTest } from '../../executor/edge-filtered-hop-values.js';
+import { unfilteredEdgeWalksForTest } from '../../executor/traverse/edge-filtered-hop-values.js';
 import { count, has, id, identity, inE, outE, toArray, traversal, V, values } from '../../index.js';
 
 const g = new Graph();

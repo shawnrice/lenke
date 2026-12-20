@@ -8,8 +8,8 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
+import { detectTypeGroupCount } from '../../executor/aggregate/type-group-count.js';
 import { compileClause } from '../../executor/rewrites.js';
-import { detectTypeGroupCount } from '../../executor/type-group-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

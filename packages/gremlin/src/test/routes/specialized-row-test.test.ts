@@ -20,7 +20,7 @@ import { describe, expect, it } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { specializedRowTest } from '../../executor/count-shortcut.js';
+import { specializedRowTest } from '../../executor/routes/count-shortcut.js';
 import {
   V,
   between,

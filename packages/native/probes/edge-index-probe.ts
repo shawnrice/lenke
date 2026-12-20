@@ -2,7 +2,7 @@
  * Does an EDGE property index reach the GQL surface? (item 1031)
  *
  * Everything in items 1023-1030 was about VERTEX key seeding. Grepping the pattern elsewhere:
- * `graph.edgePropertyIndex` exists and `@lenke/gremlin`'s `executor/index-seed.ts` seeds from it —
+ * `graph.edgePropertyIndex` exists and `@lenke/gremlin`'s `executor/seek/index-seed.ts` seeds from it —
  * but nothing in `@lenke/gql` references it. So in the TS engine the same question may seed
  * through one surface and scan through the other.
  *
@@ -64,7 +64,7 @@ const time = (label: string, run: () => unknown): void => {
 const gqlCount = (q: string) => tsQuery(g, q)[0]?.c;
 
 console.log(`\n# ${N} edges over 200 vertices, median of the warm reps of ${REPS}\n`);
-// The CONTROL: Gremlin seeds `edgePropertyIndex` (executor/index-seed.ts), so this arm says
+// The CONTROL: Gremlin seeds `edgePropertyIndex` (executor/seek/index-seed.ts), so this arm says
 // whether the index is reachable at all.
 time('CONTROL gremlin E().has(amount)', () =>
   toArray(traversal(E(), has('amount', 500), count()), g),

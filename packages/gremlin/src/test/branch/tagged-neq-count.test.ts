@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { taggedNeqCount } from '../../executor/tagged-neq-count.js';
+import { taggedNeqCount } from '../../executor/branch/tagged-neq-count.js';
 import {
   Scope,
   V,

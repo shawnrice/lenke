@@ -37,8 +37,8 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
  * KEEPS what the level fold refuses: `collect`, a near-argument aggregate, and the percentiles.
  */
 const FILES = {
-  hop: '../gql/src/executor/hop-projection.ts',
-  levels: '../gql/src/executor/chain-fold-levels.ts',
+  hop: '../gql/src/executor/match/hop-projection.ts',
+  levels: '../gql/src/executor/aggregate/chain-fold-levels.ts',
 };
 
 mkdirSync('../../target/mutants-2416', { recursive: true });

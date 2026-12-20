@@ -15,12 +15,12 @@ import type { Vertex } from '@lenke/core';
 import { V, eq, gt, has, id, out, traversal, values } from '@lenke/gremlin';
 import type { Plan } from '@lenke/gremlin';
 
-// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung entry point, read pre-build
-import { hopValuesShortcut } from '../../gremlin/src/executor/hop-values.js';
 // eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal planner entry point, read pre-build
 import { effectivePlan } from '../../gremlin/src/executor/index.js';
 // eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung entry point, read pre-build
-import { startFilteredHopValues } from '../../gremlin/src/executor/start-filtered-hop-values.js';
+import { hopValuesShortcut } from '../../gremlin/src/executor/traverse/hop-values.js';
+// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung entry point, read pre-build
+import { startFilteredHopValues } from '../../gremlin/src/executor/traverse/start-filtered-hop-values.js';
 
 const g = new Graph();
 

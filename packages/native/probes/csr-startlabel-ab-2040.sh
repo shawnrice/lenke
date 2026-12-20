@@ -12,7 +12,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gremlin/src/executor/hop-values-csr.ts
+SRC=$ROOT/packages/gremlin/src/executor/routes/hop-values-csr.ts
 PRISTINE=$ROOT/crates/lenke-engine/target/hop-values-csr.pristine.2040ab.ts
 
 [[ -f $PRISTINE ]] || cp "$SRC" "$PRISTINE" || exit 1

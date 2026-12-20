@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { reversedChainMatch } from '../../executor/chain-fold-levels.js';
+import { reversedChainMatch } from '../../executor/aggregate/chain-fold-levels.js';
 import { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

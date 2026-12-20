@@ -8,9 +8,9 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { denseWeights } from '../../executor/dense-weights.js';
-import { localLimitCountWalk } from '../../executor/local-limit-count-walk.js';
-import { propertyCountWalk } from '../../executor/property-count-walk.js';
+import { localLimitCountWalk } from '../../executor/order/local-limit-count-walk.js';
+import { denseWeights } from '../../executor/routes/dense-weights.js';
+import { propertyCountWalk } from '../../executor/traverse/property-count-walk.js';
 import {
   V,
   count,

@@ -28,8 +28,8 @@ import type { Graph } from '@lenke/core';
 import type { Clause, CountValue, Expr, SortItem } from '../ast.js';
 import type { CClause, Params, Row } from './core.js';
 import { freePredicateVars } from './expr-analysis.js';
+import { reducedRowComparator, sortColumnKind } from './paging/sort-column-specialize.js';
 import { columnName, resolveCount } from './rows.js';
-import { reducedRowComparator, sortColumnKind } from './sort-column-specialize.js';
 import { compareSort, propOf } from './values.js';
 
 /**

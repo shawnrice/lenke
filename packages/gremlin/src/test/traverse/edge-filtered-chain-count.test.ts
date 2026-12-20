@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { edgeFilteredChainCount } from '../../executor/edge-filtered-chain-count.js';
+import { edgeFilteredChainCount } from '../../executor/traverse/edge-filtered-chain-count.js';
 import {
   Scope,
   V,

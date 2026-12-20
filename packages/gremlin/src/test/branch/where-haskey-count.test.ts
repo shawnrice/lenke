@@ -11,7 +11,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { scanWhereHasKeyCountResidual } from '../../executor/node-values.js';
+import { scanWhereHasKeyCountResidual } from '../../executor/routes/node-values.js';
 import {
   count,
   fold,

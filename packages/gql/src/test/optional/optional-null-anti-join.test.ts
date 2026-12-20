@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { optionalNullAntiJoinCount } from '../../executor/optional-null-anti-join.js';
+import { optionalNullAntiJoinCount } from '../../executor/optional/optional-null-anti-join.js';
 import type { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

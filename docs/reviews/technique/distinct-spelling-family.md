@@ -22,7 +22,7 @@ Measured on 200,000 nodes with 90 distinct values. All of these ask ONE question
 and a reader who has written one writes the DISTINCT spelling the same way.
 
 **Fixed (item 187, commit 80400d69):** `distinctShape` in
-`packages/gql/src/executor/hop-projection.ts` refused every three-clause query. It now accepts
+`packages/gql/src/executor/match/hop-projection.ts` refused every three-clause query. It now accepts
 `MATCH / LET / RETURN`, requires the projected item to BE the bound name, and evaluates the
 `LET`'s compiled expression while taking the output column from the RETURN item. 9.63x on a node
 scan, 6.73x with a clause `WHERE`, 2.92x on a hop's far end.

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { multiKeyNodeGroupRunsForTest } from '../../executor/multi-key-node-group.js';
+import { multiKeyNodeGroupRunsForTest } from '../../executor/aggregate/multi-key-node-group.js';
 import { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

@@ -3,7 +3,7 @@
 set -u
 R=/home/shawn/projects/pl-graph
 T=$R/crates/lenke-engine/target
-S=$R/packages/gremlin/src/executor/index-seed.ts
+S=$R/packages/gremlin/src/executor/seek/index-seed.ts
 D=$R/packages/gremlin/dist/esm/index.mjs
 for round in 1 2 3; do
   for arm in base capped; do

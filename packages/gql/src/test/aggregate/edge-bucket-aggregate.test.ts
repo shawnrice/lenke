@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { bucketLone } from '../../executor/edge-hop-aggregate.js';
+import { bucketLone } from '../../executor/aggregate/edge-hop-aggregate.js';
 import { query } from '../../index.js';
 
 const build = (w: (e: number) => unknown): Graph => {

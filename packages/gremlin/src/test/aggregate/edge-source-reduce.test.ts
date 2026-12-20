@@ -9,9 +9,9 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeSourceReduce } from '../../executor/edge-step-reduce.js';
+import { edgeSourceReduce } from '../../executor/aggregate/edge-step-reduce.js';
+import { folder } from '../../executor/aggregate/walk-count-reduce.js';
 import { run } from '../../executor/index.js';
-import { folder } from '../../executor/walk-count-reduce.js';
 import {
   E,
   V,

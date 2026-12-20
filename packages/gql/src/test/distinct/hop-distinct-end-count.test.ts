@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { detectHopDistinctEndCount } from '../../executor/hop-distinct-end-count.js';
+import { detectHopDistinctEndCount } from '../../executor/distinct/hop-distinct-end-count.js';
 import { compileClause } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

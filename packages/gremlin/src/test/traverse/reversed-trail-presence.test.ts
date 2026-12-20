@@ -14,7 +14,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 import type { Vertex } from '@lenke/core';
 
-import { reversedTrailChain } from '../../executor/count-shortcut.js';
+import { reversedTrailChain } from '../../executor/routes/count-shortcut.js';
 import { V, count, has, hasKey, out, toArray, traversal, values } from '../../index.js';
 
 const M = 40;

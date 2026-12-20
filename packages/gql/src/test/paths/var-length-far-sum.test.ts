@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { varLengthDegreeCount } from '../../executor/var-length-count.js';
+import { varLengthDegreeCount } from '../../executor/paths/var-length-count.js';
 import { query } from '../../index.js';
 
 /** `n` on most vertices; null on every ninth, absent on every eleventh, negative on every fifth, `bad` on one. */

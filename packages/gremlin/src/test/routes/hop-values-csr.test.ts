@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { hopValuesCsr, seenBefore } from '../../executor/hop-values-csr.js';
+import { hopValuesCsr, seenBefore } from '../../executor/routes/hop-values-csr.js';
 import {
   V,
   both,

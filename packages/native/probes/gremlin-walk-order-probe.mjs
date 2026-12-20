@@ -25,7 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
-const TARGET = `${ROOT}/packages/gremlin/src/executor/hop-chain-values.ts`;
+const TARGET = `${ROOT}/packages/gremlin/src/executor/traverse/hop-chain-values.ts`;
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1834-hopchain.ts`;
 const MARKER = 'MUTANT-1834-NO-SHORTCUT';
 

@@ -14,8 +14,8 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { seedVertices, seekedSeeds } from '../../executor/matching.js';
+import { perSourceAdmissible, perSourceBudget } from '../../executor/paths/var-length-count.js';
 import { compileLinear } from '../../executor/rewrites.js';
-import { perSourceAdmissible, perSourceBudget } from '../../executor/var-length-count.js';
 import { query } from '../../index';
 import { parse } from '../../parser.js';
 

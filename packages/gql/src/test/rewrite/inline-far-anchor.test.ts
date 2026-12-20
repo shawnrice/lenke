@@ -11,7 +11,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-import { inlineFarIsPlainAnchor } from '../../executor/hop-projection.ts';
+import { inlineFarIsPlainAnchor } from '../../executor/match/hop-projection.ts';
 
 /** A `CPredicate` with only `props` populated — the shape `(b {k: 5})` compiles to. */
 const plainAnchor = { props: [{ key: 'k', value: 5 }] };

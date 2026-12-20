@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { csrDegreeProductApplies } from '../../executor/three-hop-degree-product.js';
+import { csrDegreeProductApplies } from '../../executor/match/three-hop-degree-product.js';
 import { query } from '../../index.js';
 
 /**

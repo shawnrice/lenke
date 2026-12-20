@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { localFirstReduce } from '../../executor/local-first-reduce.js';
+import { localFirstReduce } from '../../executor/aggregate/local-first-reduce.js';
 import {
   V,
   both,

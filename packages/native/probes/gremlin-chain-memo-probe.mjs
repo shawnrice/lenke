@@ -3,7 +3,7 @@
  *
  * The GQL twin of this question was item 1571/1676: `walkLevelCount` built a flattened CSR per
  * query and threw it away, and caching it on `graph.topologyVersion` measured 3.8x to 27.2x.
- * `slotChainCount` (`gremlin/src/executor/count-shortcut.ts`) has the same shape — `slotOf`, `vtx`
+ * `slotChainCount` (`gremlin/src/executor/routes/count-shortcut.ts`) has the same shape — `slotOf`, `vtx`
  * and a flat `SlotMemo` allocated per call and discarded on return — so the obvious question is
  * whether the same cache applies.
  *

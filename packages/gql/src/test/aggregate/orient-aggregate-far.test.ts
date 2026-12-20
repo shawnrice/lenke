@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { orientAggregateFar } from '../../executor/orient-aggregate-far.js';
+import { orientAggregateFar } from '../../executor/aggregate/orient-aggregate-far.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

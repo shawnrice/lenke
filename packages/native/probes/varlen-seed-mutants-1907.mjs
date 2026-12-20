@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
-const SRCS = { vlc: `${ROOT}/packages/gql/src/executor/var-length-count.ts` };
+const SRCS = { vlc: `${ROOT}/packages/gql/src/executor/paths/var-length-count.ts` };
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1907b`;
 const TESTS = [
   'src/varlen-seed-route.test.ts',

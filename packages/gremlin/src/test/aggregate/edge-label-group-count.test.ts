@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeLabelGroupCount } from '../../executor/edge-label-group-count.js';
+import { edgeLabelGroupCount } from '../../executor/aggregate/edge-label-group-count.js';
 import {
   T,
   V,

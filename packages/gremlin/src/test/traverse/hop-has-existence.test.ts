@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { hopThenHasExistence } from '../../executor/sub-plan-existence.js';
+import { hopThenHasExistence } from '../../executor/routes/sub-plan-existence.js';
 import {
   V,
   both,

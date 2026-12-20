@@ -21,7 +21,10 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { effectivePlan, toArray } from '../../executor/index.js';
-import { seededNodeCountShortcut, seededNodeValuesShortcut } from '../../executor/node-values.js';
+import {
+  seededNodeCountShortcut,
+  seededNodeValuesShortcut,
+} from '../../executor/routes/node-values.js';
 import { eq, gte, within } from '../../predicates.js';
 import { Scope, V, count, has, hasLabel, limit, values } from '../../steps.js';
 import { traversal } from '../../traversal.js';

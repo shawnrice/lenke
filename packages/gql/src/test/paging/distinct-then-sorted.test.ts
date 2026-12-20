@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { detectChainDistinctLevels } from '../../executor/chain-fold-levels.js';
+import { detectChainDistinctLevels } from '../../executor/aggregate/chain-fold-levels.js';
 import { withoutSortOrWindow } from '../../executor/ordered-rows.js';
 import { compileClause, type compileLinear, distinctThenSorted } from '../../executor/rewrites.js';
 import { query } from '../../index.js';

@@ -24,7 +24,7 @@
 # `hopyieldsingle` is the fused value walk.
 set -u
 R=/home/shawn/projects/pl-graph
-S=$R/packages/gremlin/src/executor/hop-values.ts
+S=$R/packages/gremlin/src/executor/traverse/hop-values.ts
 BASE=$R/crates/lenke-engine/target/pristine-1783/hop-values.ts
 NEW=$R/crates/lenke-engine/target/pristine-1783/hop-values-NEW.ts
 D=$R/packages/gremlin/dist/esm/index.mjs

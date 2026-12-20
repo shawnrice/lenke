@@ -14,7 +14,7 @@ import {
   labelHasValuesRunsForTest,
   labelHasValuesShortcut,
   unindexedHasValuesResidual,
-} from '../../executor/label-has-values.js';
+} from '../../executor/traverse/label-has-values.js';
 import {
   V,
   count,

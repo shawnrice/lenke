@@ -14,7 +14,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { hopValuesShortcut } from '../../executor/hop-values.js';
+import { hopValuesShortcut } from '../../executor/traverse/hop-values.js';
 import {
   both,
   has,

@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { vertexGateOf } from '../../executor/walk-count-reduce.js';
+import { vertexGateOf } from '../../executor/aggregate/walk-count-reduce.js';
 import {
   E,
   V,

@@ -20,7 +20,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { chooseTestValues } from '../../executor/choose-test-values.js';
+import { chooseTestValues } from '../../executor/branch/choose-test-values.js';
 import {
   both,
   choose,

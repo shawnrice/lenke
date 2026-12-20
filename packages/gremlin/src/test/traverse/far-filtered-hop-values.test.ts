@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 import type { Vertex } from '@lenke/core';
 
-import { startFilteredHopValues } from '../../executor/start-filtered-hop-values.js';
+import { startFilteredHopValues } from '../../executor/traverse/start-filtered-hop-values.js';
 import {
   V,
   dedupe,

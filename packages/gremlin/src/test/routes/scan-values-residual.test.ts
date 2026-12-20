@@ -26,7 +26,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { scanValuesResidual } from '../../executor/node-values.js';
+import { scanValuesResidual } from '../../executor/routes/node-values.js';
 import {
   aggregate,
   cap,

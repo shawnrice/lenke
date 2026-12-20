@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { localDegreeRunsForTest } from '../../executor/local-degree-reduce.js';
+import { localDegreeRunsForTest } from '../../executor/aggregate/local-degree-reduce.js';
 import {
   V,
   both,

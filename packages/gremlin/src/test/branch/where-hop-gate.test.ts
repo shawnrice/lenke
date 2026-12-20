@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { vertexGateOf } from '../../executor/vertex-gate.js';
+import { vertexGateOf } from '../../executor/branch/vertex-gate.js';
 import {
   V,
   both,

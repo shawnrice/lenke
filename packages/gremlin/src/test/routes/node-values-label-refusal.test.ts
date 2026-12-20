@@ -25,7 +25,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { nodeValuesShortcut } from '../../executor/node-values.js';
+import { nodeValuesShortcut } from '../../executor/routes/node-values.js';
 import { V, hasLabel, toArray, traversal, values } from '../../index.js';
 
 const build = (): Graph => {

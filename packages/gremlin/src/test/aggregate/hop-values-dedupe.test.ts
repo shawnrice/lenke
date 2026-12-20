@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { hopValuesDedupe } from '../../executor/hop-values-dedupe.js';
+import { hopValuesDedupe } from '../../executor/aggregate/hop-values-dedupe.js';
 import {
   V,
   both,

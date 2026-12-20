@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { coalesceHopCount } from '../../executor/coalesce-hop-count.js';
+import { coalesceHopCount } from '../../executor/branch/coalesce-hop-count.js';
 import { normalizePlanForRun } from '../../executor/index.js';
 import {
   Scope,

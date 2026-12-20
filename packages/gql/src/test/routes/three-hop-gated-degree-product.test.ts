@@ -14,7 +14,7 @@ import { Graph } from '@lenke/core';
 import {
   csrDegreeProductApplies,
   csrGatedDegreeProductApplies,
-} from '../../executor/three-hop-degree-product.js';
+} from '../../executor/match/three-hop-degree-product.js';
 import { createFilteredCsrGraph } from '../../fixtures/createFilteredCsrGraph.js';
 import { query } from '../../index.js';
 

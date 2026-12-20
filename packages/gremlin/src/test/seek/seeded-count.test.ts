@@ -20,7 +20,7 @@ import type { Vertex } from '@lenke/core';
 import type { Plan } from '../../ast.js';
 import { toArray } from '../../executor.js';
 // eslint-disable-next-line boundaries/no-cross-package-relative-import -- the rung under test
-import { countShortcut } from '../../executor/count-shortcut.js';
+import { countShortcut } from '../../executor/routes/count-shortcut.js';
 import {
   E,
   V,

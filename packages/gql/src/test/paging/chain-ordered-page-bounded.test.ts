@@ -16,7 +16,7 @@ import { Graph } from '@lenke/core';
 import {
   orderedPageCompactionsForTest,
   setOrderedPageCompactFloorForTest,
-} from '../../executor/chain-projection.ts';
+} from '../../executor/match/chain-projection.ts';
 import { query } from '../../index.ts';
 
 const fixture = (): Graph => {

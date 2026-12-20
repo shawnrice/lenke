@@ -11,7 +11,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { detectHop1LevelPage } from '../../executor/hop1-level-page.js';
+import { detectHop1LevelPage } from '../../executor/paging/hop1-level-page.js';
 import { compileClause } from '../../executor/rewrites.js';
 import { validPage } from '../../fixtures/validPage.js';
 import { query } from '../../index.js';

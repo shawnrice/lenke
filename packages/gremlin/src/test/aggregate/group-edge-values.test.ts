@@ -13,7 +13,7 @@ import {
   groupChainCount,
   groupEdgeValues,
   memoizedSums,
-} from '../../executor/group-edge-values.js';
+} from '../../executor/aggregate/group-edge-values.js';
 import { newContext } from '../../executor/runtime.js';
 import {
   T,

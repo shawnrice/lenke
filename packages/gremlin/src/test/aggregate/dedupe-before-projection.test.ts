@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeDedupeBeforeValueMap } from '../../executor/dedupe-before-projection.js';
+import { normalizeDedupeBeforeValueMap } from '../../executor/aggregate/dedupe-before-projection.js';
 import {
   V,
   both,

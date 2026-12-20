@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { farDrivenPaysForMultiType } from '../../executor/hop-projection.js';
+import { farDrivenPaysForMultiType } from '../../executor/match/hop-projection.js';
 import { query } from '../../index.js';
 
 /**

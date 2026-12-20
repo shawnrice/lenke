@@ -22,7 +22,6 @@ import {
   requestedTypeCount,
 } from './adjacency.js';
 import { relHasPredicate } from './bindings.js';
-import { bothLabelledHopCount, maskedHopCount } from './both-labelled-hop.js';
 // The shortcuts read shared primitives + compiled types out of the executor
 // trunk, and the trunk imports the two detectors back — a safe function-level
 // cycle (resolved lazily at call time), matching the other executor submodules.
@@ -38,22 +37,11 @@ import type {
 } from './core.js';
 import { compileExpr, compilePredicate, specializeNarrowPred, percentileFraction } from './core.js';
 import { csrDegree, twoHopCsrProduct } from './csr-cache.js';
-import { bareNodeCount } from './exists-hop-count.js';
 import { freePredicateVars } from './expr-analysis.js';
-import { filteredChainCsrApplies, filteredChainCsrCount } from './filtered-chain-csr.js';
 import { plainNode, plainRel, side as hopSide, sideOfVertex } from './hop-sides.js';
-import { composeInlineGate, inlineHolds, inlineOf, predFor } from './inline-gate.js';
-import type { InlineGate, InlinePred } from './inline-gate.js';
-import { interiorConstrained, interiorPredOf } from './interior-route-choice.js';
-import type { InteriorGates } from './interior-route-choice.js';
-import { labelExprCount } from './label-expr-count.js';
 import { anyEmptyLabel, effectiveLabel, vacuousLabel } from './labels.js';
-import { indexCandidates, seekIsWorthIt } from './matching.js';
-import type { SeedCandidate } from './matching.js';
-import type { ColSort } from './ordered-rows.js';
-import { sortRowsWithHidden } from './ordered-rows.js';
-import { satisfies } from './predicates.js';
-import { foldFor } from './projection.js';
+import { bothLabelledHopCount, maskedHopCount } from './match/both-labelled-hop.js';
+import { labelExprCount } from './match/label-expr-count.js';
 // THE GQL FAST PATHS — the TypeScript twin of the engine's `exec/fastpath.rs`. Every `detect*`
 // here inspects the raw AST at COMPILE time and returns either a closure that answers the shape
 // without enumerating matches, or `null` to decline. Each must be ANSWER-EQUIVALENT to the
@@ -91,13 +79,25 @@ import { foldFor } from './projection.js';
 // SPELL_REPS=9 — single runs are bimodal). Two spellings that mean the same thing and cost
 // differently is the bug class this whole file is most exposed to, and it returns correct
 // answers, so no correctness test catches it.
-import { liftedOwnPred, relHopPred } from './rel-hop-pred.js';
+import { liftedOwnPred, relHopPred } from './match/rel-hop-pred.js';
+import { threeHopCsrCount, topologyMemo } from './match/three-hop-degree-product.js';
+import { startDegreeSum } from './match/undirected-start-degree.js';
+import { indexCandidates, seekIsWorthIt } from './matching.js';
+import type { SeedCandidate } from './matching.js';
+import type { ColSort } from './ordered-rows.js';
+import { sortRowsWithHidden } from './ordered-rows.js';
+import { satisfies } from './predicates.js';
+import { foldFor } from './projection.js';
+import { splitHopCount } from './rewrite/split-hop-count.js';
+import { filteredChainCsrApplies, filteredChainCsrCount } from './routes/filtered-chain-csr.js';
+import { composeInlineGate, inlineHolds, inlineOf, predFor } from './routes/inline-gate.js';
+import type { InlineGate, InlinePred } from './routes/inline-gate.js';
+import { interiorConstrained, interiorPredOf } from './routes/interior-route-choice.js';
+import type { InteriorGates } from './routes/interior-route-choice.js';
+import { twoHopFilteredCsrApplies, twoHopFilteredCsrCount } from './routes/two-hop-filtered-csr.js';
 import { columnName, resolveCount, valueKey } from './rows.js';
 import { AGGREGATES, asTruth } from './scalars.js';
-import { splitHopCount } from './split-hop-count.js';
-import { threeHopCsrCount, topologyMemo } from './three-hop-degree-product.js';
-import { twoHopFilteredCsrApplies, twoHopFilteredCsrCount } from './two-hop-filtered-csr.js';
-import { startDegreeSum } from './undirected-start-degree.js';
+import { bareNodeCount } from './subquery/exists-hop-count.js';
 
 export type CountFn = (graph: Graph, params: Params) => Row;
 
@@ -914,7 +914,7 @@ type HopScan = {
  * whatever order the query named its types — items 1382 and 1384 each shipped that and measured
  * 3.53x and 1.42x equivalent-spelling gaps before fixing it.
  *
- * THE GREMLIN TWIN IS `unionOfBuckets` in `gremlin/src/executor/count-shortcut.ts`, and these two
+ * THE GREMLIN TWIN IS `unionOfBuckets` in `gremlin/src/executor/routes/count-shortcut.ts`, and these two
  * ARE a deliberate pair of copies — this repo treats the surfaces as parallel implementations
  * sharing only core's data types. **But the order defect above drifted across them and had to be
  * fixed twice, two items apart (1382 then 1384).** If you change one, read the other.

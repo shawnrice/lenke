@@ -13,7 +13,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { scanBagValuesShortcut } from '../../executor/node-values.js';
+import { scanBagValuesShortcut } from '../../executor/routes/node-values.js';
 import { aggregate, cap, limit, order, store, toArray, traversal, V, values } from '../../index.js';
 
 const ctxOf = (): { sideEffects: Map<string, unknown[]>; tracksPath: boolean } => ({

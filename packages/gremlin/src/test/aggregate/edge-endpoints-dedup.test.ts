@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeEndpointsDedupCount } from '../../executor/edge-endpoints-dedup.js';
+import { edgeEndpointsDedupCount } from '../../executor/aggregate/edge-endpoints-dedup.js';
 import { run } from '../../executor/index.js';
 import {
   V,

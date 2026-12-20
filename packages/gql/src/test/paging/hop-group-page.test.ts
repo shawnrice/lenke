@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { normalizeLiterals } from '../../auto-param.js';
-import { detectHopGroupPage } from '../../executor/hop-group-page.js';
+import { detectHopGroupPage } from '../../executor/paging/hop-group-page.js';
 import { compileClause, type compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

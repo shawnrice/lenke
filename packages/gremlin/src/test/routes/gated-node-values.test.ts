@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { gatedNodeValuesForTest } from '../../executor/gated-node-values.js';
+import { gatedNodeValuesForTest } from '../../executor/routes/gated-node-values.js';
 import {
   V,
   gte,

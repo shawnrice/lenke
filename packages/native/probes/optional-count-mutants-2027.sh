@@ -23,7 +23,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gremlin/src/executor/optional-hop-values.ts
+SRC=$ROOT/packages/gremlin/src/executor/branch/optional-hop-values.ts
 PRISTINE=$ROOT/crates/lenke-engine/target/optional-hop-values.pristine.2027.ts
 
 run_filter() {

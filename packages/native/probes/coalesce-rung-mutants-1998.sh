@@ -26,7 +26,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gremlin/src/executor/coalesce-hop-values.ts
+SRC=$ROOT/packages/gremlin/src/executor/branch/coalesce-hop-values.ts
 PRISTINE=$ROOT/crates/lenke-engine/target/coalesce-hop-values.pristine.1998.ts
 TEST=src/executor/coalesce-hop-values.test.ts
 

@@ -10,7 +10,7 @@ import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
 import { normalizeLiterals } from '../../auto-param.js';
-import { normalizeCountSubqueryTest } from '../../executor/count-subquery-exists.js';
+import { normalizeCountSubqueryTest } from '../../executor/subquery/count-subquery-exists.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

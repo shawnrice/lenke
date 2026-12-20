@@ -3,7 +3,7 @@
  * route and found 86.3% of the answer going into a flattened adjacency that is thrown away when the
  * query returns, so the second identical query pays the whole cost again.
  *
- * The route is `walkLevelCount` in `executor/var-length-count.ts`, reached by
+ * The route is `walkLevelCount` in `executor/paths/var-length-count.ts`, reached by
  * `MATCH (x:L)-[:T]->{1,k}(y:M) RETURN count(*)`. Its own ablation (item 589) splits the cost:
  *
  *     BUILD a CSR once (E map lookups)   18.28 ms     one level's worth, paid once

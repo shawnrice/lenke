@@ -8,8 +8,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { denseWeights } from '../../executor/degree-where-count.js';
-import { gatedWalkCount } from '../../executor/gated-walk-count.js';
+import { denseWeights } from '../../executor/branch/degree-where-count.js';
+import { gatedWalkCount } from '../../executor/routes/gated-walk-count.js';
 import {
   V,
   both,

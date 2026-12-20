@@ -20,8 +20,8 @@
 set -uo pipefail
 
 SRCS=(
-  "packages/gql/src/executor/chain-projection.ts"
-  "packages/gql/src/executor/hop2-projection.ts"
+  "packages/gql/src/executor/match/chain-projection.ts"
+  "packages/gql/src/executor/match/hop2-projection.ts"
 )
 ROUNDS="${ROUNDS:-3}"
 MODS="${MODS:-labelexpr union neararg}"

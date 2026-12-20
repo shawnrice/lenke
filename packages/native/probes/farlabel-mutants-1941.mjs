@@ -20,7 +20,7 @@ import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 const ROOT = '/home/shawn/projects/pl-graph';
 const SRCS = {
   csr: `${ROOT}/packages/gql/src/executor/csr-cache.ts`,
-  hop: `${ROOT}/packages/gql/src/executor/hop-projection.ts`,
+  hop: `${ROOT}/packages/gql/src/executor/match/hop-projection.ts`,
 };
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1941m`;
 const CWD = `${ROOT}/packages/gql`;

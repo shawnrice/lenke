@@ -11,8 +11,8 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { openClosedChainClauses } from '../../executor/chain-fold-levels.js';
-import { detectClosedChainSum } from '../../executor/closed-chain-sum.js';
+import { openClosedChainClauses } from '../../executor/aggregate/chain-fold-levels.js';
+import { detectClosedChainSum } from '../../executor/aggregate/closed-chain-sum.js';
 import type { CClause } from '../../executor/core.js';
 import { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';

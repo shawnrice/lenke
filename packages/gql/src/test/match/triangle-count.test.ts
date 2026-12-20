@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { detectTriangleCount } from '../../executor/triangle-count.js';
+import { detectTriangleCount } from '../../executor/match/triangle-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

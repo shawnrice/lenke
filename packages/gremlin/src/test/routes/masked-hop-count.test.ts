@@ -11,7 +11,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { chainCsrWarm } from '../../executor/count-shortcut.js';
+import { chainCsrWarm } from '../../executor/routes/count-shortcut.js';
 import {
   V,
   both,

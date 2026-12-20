@@ -15,7 +15,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { orderedLevelRowsRunsForTest } from '../../executor/chain-fold-levels.js';
+import { orderedLevelRowsRunsForTest } from '../../executor/aggregate/chain-fold-levels.js';
 import { compileLinear } from '../../executor/rewrites.ts';
 import { validPage } from '../../fixtures/validPage.js';
 import { query } from '../../index.js';

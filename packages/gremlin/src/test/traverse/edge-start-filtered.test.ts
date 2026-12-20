@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { startFilteredEdgeWalksForTest } from '../../executor/edge-filtered-hop-values.js';
+import { startFilteredEdgeWalksForTest } from '../../executor/traverse/edge-filtered-hop-values.js';
 import {
   count,
   gt,

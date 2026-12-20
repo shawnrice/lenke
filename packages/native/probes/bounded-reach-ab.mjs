@@ -20,7 +20,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
-const SRC = `${ROOT}/packages/gql/src/executor/reachability.ts`;
+const SRC = `${ROOT}/packages/gql/src/executor/paths/reachability.ts`;
 const POST = `${ROOT}/crates/lenke-engine/target/pristine-1848-post.ts`;
 const PRE = `${ROOT}/crates/lenke-engine/target/pristine-1848-pre.ts`;
 const MARKER = 'maxDepth';
@@ -110,7 +110,7 @@ const arm = (which) => {
 copyFileSync(SRC, POST);
 writeFileSync(
   PRE,
-  execFileSync('git', ['show', 'HEAD:packages/gql/src/executor/reachability.ts'], {
+  execFileSync('git', ['show', 'HEAD:packages/gql/src/executor/paths/reachability.ts'], {
     cwd: ROOT,
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,

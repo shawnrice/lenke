@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { relBoundRunsForTest } from '../../executor/undirected-rel-pass.js';
+import { relBoundRunsForTest } from '../../executor/match/undirected-rel-pass.js';
 import { validPage } from '../../fixtures/validPage.js';
 import { query } from '../../index.js';
 

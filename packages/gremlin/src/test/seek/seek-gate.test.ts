@@ -3,8 +3,8 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Step } from '../../ast.js';
-import { countShortcut } from '../../executor/count-shortcut.js';
-import { seedFromIndex, seekWorthTaking } from '../../executor/index-seed.js';
+import { countShortcut } from '../../executor/routes/count-shortcut.js';
+import { seedFromIndex, seekWorthTaking } from '../../executor/seek/index-seed.js';
 import { E, V, count, has, hasLabel, toArray, traversal, values } from '../../index.js';
 import { gt, gte, lt } from '../../predicates.js';
 

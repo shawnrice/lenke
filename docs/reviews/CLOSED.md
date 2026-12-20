@@ -9646,7 +9646,7 @@ the test now asserts out and in DIFFER.
 
 ### Still open (591)
 
-The same id-keyed pattern survives at **12 sites in `packages/gql/src/executor/hop-projection.ts`
+The same id-keyed pattern survives at **12 sites in `packages/gql/src/executor/match/hop-projection.ts`
 and one in `executor.ts`** — each needs its own check that a vertex object is in hand, and its own
 measurement. `out().has().count()` is still 27.6x native: `degreeOfTypes` plus `matches` per vertex,
 ~18ms of the remaining 42.
@@ -22428,7 +22428,7 @@ count(*)" is not available as a subtraction.
 
 **4.4x, both answers correct**, differing only in whether the end node is anonymous.
 
-**CAUSE LOCATED:** `hopEnds` in `executor/hop-projection.ts` returns `null` when
+**CAUSE LOCATED:** `hopEnds` in `executor/match/hop-projection.ts` returns `null` when
 `node.variable === undefined`, so an anonymous end refuses `detectHopProjection` entirely and the
 query falls to the general row pipeline. The machinery for "the projection does not read the far
 end" already exists (`startOnly: readsStart && !vars.includes(farVar) && !needsRel`).
@@ -27729,7 +27729,7 @@ p.flag` 4.51x (item 872).** Only the comparison spelling had one: `= true` lower
   not key sets.
 - **~~OPEN, PRICED~~ BUILT AT ITEM 881 (2.23x and 2.12x) — `V().out(T)` and `V().out(T).id()` have no fused walk, ~1.9x (item 880).**
   `V().out(T)` is 325.21 ms over 1M edges and `.id()` 322.60, where `V().out(T).values(k)` is
-  **169.93** — adding a step makes it 1.9x FASTER, because `executor/hop-values.ts` fuses the
+  **169.93** — adding a step makes it 1.9x FASTER, because `executor/traverse/hop-values.ts` fuses the
   values form and nothing fuses the other two. The machinery is in place (that file walks with the
   engine's own `adjacentEdges`/`otherEndpoint`, so row order is identical by construction, and item
   608's residual lets a trailing step ride the shortcut). A new arm must respect the same
@@ -30939,7 +30939,7 @@ multiTypeEdgeCount === 0`) — one named type cannot double-count. Native's `Adj
 - **~~OPEN, PRICED~~ CLOSED — an EDGE property index is UNREACHABLE from GQL: 38-150x (item
   1031).** Item 1034 closed it: the clause spelling lands at 1.06 against the inline spelling's
   1.00, "so item 1031's gap is gone".
-  `graph.edgePropertyIndex` exists and `@lenke/gremlin`'s `executor/index-seed.ts` seeds from it;
+  `graph.edgePropertyIndex` exists and `@lenke/gremlin`'s `executor/seek/index-seed.ts` seeds from it;
   **nothing in `@lenke/gql` references it.** 100,000 edges, one `amount` value = 0.1%, edge hash
   index declared: `E().has('amount', 500)` **0.030 ms**, GQL inline 1.088-1.164, GQL clause
   2.855-4.543, and an UNINDEXED edge key 3.311-3.787. The clause spelling lands ON the unindexed
@@ -38845,7 +38845,7 @@ itself from.**
 
 ### The TypeScript engine has no twin for either lever, and that is checked, not assumed
 
-TS compiles its hop predicate to a closure through `compilePredicate` (`executor/hop-projection.ts`),
+TS compiles its hop predicate to a closure through `compilePredicate` (`executor/match/hop-projection.ts`),
 so the per-row operator dispatch this item removed does not exist there. The branchless half is a
 branch-prediction effect with no JS analogue — `n += keep ? 1 : 0` is not reliably branchless
 through the JIT. The TS filtered-hop gap is data layout and was priced and declined at item 805.
@@ -39049,7 +39049,7 @@ absent or vacuous. Everything else must fall through — C's number is what happ
 ### Item 1246 — the TS hop extremum folds per DISTINCT ENDPOINT: 1.17-1.68x, after FIVE guard bugs and a control regression that was the INSTRUMENT (DONE)
 
 Item 1245 priced this and deliberately did not build it. The fold now lives in
-`executor/hop-endpoint-extremum.ts` and `detectMultiHopAggregate` consults it before its per-row
+`executor/aggregate/hop-endpoint-extremum.ts` and `detectMultiHopAggregate` consults it before its per-row
 walk.
 
 `min`/`max` over a multiset equal `min`/`max` over its distinct support, so a one-hop extremum whose
@@ -47343,7 +47343,7 @@ vertex through a `Map<Vertex, number>.get` per edge touched.
 
 > **1358 "CORRECTED" THIS AND WAS ITSELF WRONG — see 1359.** The phrasing above is RIGHT for the
 > row 1152 and 1356 are about. **There are TWO slot maps, one per engine, and they differ:**
-> `packages/gremlin/src/executor/count-shortcut.ts:1741` (`SlotSweep.slotOf`) is `Map<Vertex, number>`
+> `packages/gremlin/src/executor/routes/count-shortcut.ts:1741` (`SlotSweep.slotOf`) is `Map<Vertex, number>`
 > keyed on the VERTEX OBJECT, and that is `expandSlot`'s `slotOf.get(w)` — the Gremlin 3-hop row,
 > which is the 55.9x this entry cites; `packages/gql/src/executor/shortcuts.ts` is
 > `Map<string, number>` keyed on the edge's `farId` STRING. Both are per-query dense indexes sized to
@@ -47633,10 +47633,10 @@ Item 1358 declared items 1152/1356's `Map<Vertex, number>` phrasing inaccurate a
 `Map<string, number>` keyed on `farId`. **That correction is wrong, and it corrected a true
 statement.** The two engines use different keys:
 
-| engine  | file                                          | type                  | key                |
-| ------- | --------------------------------------------- | --------------------- | ------------------ |
-| Gremlin | `gremlin/src/executor/count-shortcut.ts:1741` | `Map<Vertex, number>` | the VERTEX object  |
-| GQL     | `gql/src/executor/shortcuts.ts`               | `Map<string, number>` | the edge's `farId` |
+| engine  | file                                                 | type                  | key                |
+| ------- | ---------------------------------------------------- | --------------------- | ------------------ |
+| Gremlin | `gremlin/src/executor/routes/count-shortcut.ts:1741` | `Map<Vertex, number>` | the VERTEX object  |
+| GQL     | `gql/src/executor/shortcuts.ts`                      | `Map<string, number>` | the edge's `farId` |
 
 Items 1152 and 1356 cite the **55.9x Gremlin 3-hop row**, whose walk is `expandSlot` — so
 `Map<Vertex, number>` was correct there all along. I had read only `shortcuts.ts` and generalised
@@ -48984,7 +48984,7 @@ n=24 interleaved number; the bench row is a regression check, not the measuremen
 
 ### Gates
 
-Engine change (one file, `packages/gremlin/src/executor/count-shortcut.ts`). Everything above green.
+Engine change (one file, `packages/gremlin/src/executor/routes/count-shortcut.ts`). Everything above green.
 
 ### Item 1375 — a multi-type hop count costs **16.056 ms against 0.003** where a single-type one is free, the guard is CORRECT (proved by the MULTILABEL=0 arm), my "spelling gap" framing was WRONG, and the real lever is the dedupe Set — **the dedupe Set lever is now ABLATED at 60.7% and SHIPPED at 62.5% (items 1376-1377); `types.map` is REFUTED at nothing** — and the RESIDUAL that survived the dedupe is CLOSED at **1386**: the walk itself was avoidable, the union of global buckets answers it, **87.0% / 7.7x**. The guard is still correct about SUMMING; it was never a reason to walk
 
@@ -49754,7 +49754,7 @@ The two arms do not share a top frame. The single-type arm runs `farDrivenHopWal
 arm runs the general matcher. **No unpriced frame over 2% in either**, which is the screen working
 as designed — there is no hot new function here, the query simply left the specialized route.
 
-The cause, in one line: `hopEnds` (`packages/gql/src/executor/hop-projection.ts:698`) returns `null`
+The cause, in one line: `hopEnds` (`packages/gql/src/executor/match/hop-projection.ts:698`) returns `null`
 when `types?.length !== 1`, so the ENTIRE hop-projection family — fifteen call sites doing
 `v.adjFrom.get(typeName)` — declines any disjunction, exactly as `labelledCount` and `adjacentCount`
 declined before items 1382 and 1379.
@@ -49863,7 +49863,7 @@ and asserts the mutated text is at least half the original length.
 ### Item 1387's pricing premise is WRONG, and it changes what is left here
 
 Item 1387 derived its ~85% estimate from Gremlin's 1.50x multi-label yield gap, calling that "the
-work a multi-type hop genuinely owes". **It is not.** `packages/gremlin/src/executor/hop-values.ts`
+work a multi-type hop genuinely owes". **It is not.** `packages/gremlin/src/executor/traverse/hop-values.ts`
 has its own single-label fast arm (`oneType`, line 128) — a hand walk over
 `v.adjFrom.get(labels[0])` that exists to skip two generator-delegation layers per edge — and
 multi-label falls to `adjacentEdges`, a generator chain. That arm's own comment prices exactly this
@@ -58897,7 +58897,7 @@ mechanical:
  8  .has(      → O(1) becomes O(n)
 ```
 
-`unionOfBuckets` (`gremlin/src/executor/count-shortcut.ts`) does `buckets[j].has(member)` **inside a
+`unionOfBuckets` (`gremlin/src/executor/routes/count-shortcut.ts`) does `buckets[j].has(member)` **inside a
 nested loop** over the buckets, to count a union without a `seen` set — the construction items
 1078/1382 built deliberately. On arrays that becomes O(k·|B|²) instead of O(k·|B|), which is a
 multi-label hop going quadratic. It has a fix (build a `Set` for the union path alone, or keep a
@@ -73430,7 +73430,7 @@ No engine change — `git diff` is this entry. `bun run check` 0 read unpiped.
 
 ### Item 1660 — **ITEM 1652'S FLOOR WAS WRONG, AND THE TERM IT MISSED IS THE BIGGEST ONE IN THE CALL: the ITERATOR PROTOCOL at ~54 ns, 43%, larger than `run`'s whole prologue.** `V(id).values(k)` **1.94x** (127 → 65 ns) and its `hasId` spelling **1.99x**, by answering the ONE-ID case with an eager array — and the generalization is the constraint, not the win: the 54 ns is a PER-CALL FIXED cost, so this licenses eagerness for **bounded-result rungs only**
 
-SHIPPED. `packages/gremlin/src/executor/node-values.ts`, plus `eager-one-id.test.ts` (20 cases) and
+SHIPPED. `packages/gremlin/src/executor/routes/node-values.ts`, plus `eager-one-id.test.ts` (20 cases) and
 five envelope arms on `gremlin-point-floor.ts`.
 
 #### Why item 1652's floor held for five items and was still wrong
@@ -74732,7 +74732,7 @@ cache-key mutants, all six caught.
 ### Item 1677 — **THE GREMLIN ANALOGUE OF ITEM 1676, PRICED: `slotChainCount`'s adjacency memo is 38.8% of a repeated 3-hop chain count, and the last hop's degree sum another 24.0%.** ~~So 39-63% is addressable~~ **CLOSED BY ITEM 1678 AT 7.5x-10.4x, so this pricing was an UNDER-estimate** — the 16.9% of self-time in `slotChainCount` was mostly cacheable slot assignment, which a frame's self-time does not reveal. The "much smaller target" conclusion here was wrong
 
 Item 1676 cached the CSR behind GQL's bounded var-length count for 3.8x to 27.2x. `slotChainCount`
-(`gremlin/src/executor/count-shortcut.ts`) has the same disease by inspection — `slotOf`, `vtx` and a
+(`gremlin/src/executor/routes/count-shortcut.ts`) has the same disease by inspection — `slotOf`, `vtx` and a
 flat `SlotMemo` allocated per call and discarded on return — so the question is whether the same cure
 applies. Found by reading rather than profiling, then priced.
 
@@ -79988,7 +79988,7 @@ core **453 pass**, gql **4424 pass**, **all seven byte-identity fuzzers green**,
 ### Item 1757 — **THE GREMLIN TWIN IS WORSE: a hash index makes a wide high-cardinality range 5.07x SLOWER** (GQL's was 1.9x before item 1756 fixed it). **And `seedForStep`'s doc licenses the cost: "the `count` … is an O(1) estimate … so asking costs nothing" is FALSE for a range candidate.** Cap design derived; NOT built, because it changes an exported signature with external callers
 
 Item 1756 fixed the GQL range seed by capping its count at the gate's own threshold.
-`gremlin/src/executor/index-seed.ts`'s `rangeCandidate` calls `index.countRange(key, bound)` with
+`gremlin/src/executor/seek/index-seed.ts`'s `rangeCandidate` calls `index.countRange(key, bound)` with
 no cap — the identical pre-fix shape — behind the identical gate (`SEEK_MAX_FRACTION = 1/8`,
 `SEEK_FLOOR_ELEMENTS = 4096`), which item 1322 added after an index made a query 5x slower.
 
@@ -88390,7 +88390,7 @@ GATES. bun run check 0 read unpiped; no engine source touched.
 ## Item 1883 — the edge-predicate hop rung: 2.94x on the shape item 1881 nominated, 7.2x → 2.1x of its own floor, and three of the census's seven generic spellings are now fused
 
 Item 1882 priced the gap and named the rung. This builds it.
-`packages/gremlin/src/executor/edge-filtered-hop-values.ts` admits
+`packages/gremlin/src/executor/traverse/edge-filtered-hop-values.ts` admits
 `V().outE(T).has(k, pred)+.inV().(values(j) | id() | nothing)` and its `inE`/`outV` mirror, walks
 `graph.vertices` reading the per-vertex `adjFrom`/`adjTo` bucket for the one named type, tests the
 edge, and picks the far end.
@@ -97054,7 +97054,7 @@ the diagnosis in one line — of the four neighbouring shapes, `coalesce(hop, ho
 runs the general stream (2 `applyStep` calls against 0 for `out(E)`, `out(E,F)` and `both(E)`) — so
 there was never a residual to find, only a missing rung.
 
-`packages/gremlin/src/executor/coalesce-hop-values.ts`, added at the END of `fusedProjectedValues`'
+`packages/gremlin/src/executor/branch/coalesce-hop-values.ts`, added at the END of `fusedProjectedValues`'
 `??` chain (item 1535's rule), gated on `V()` bare + exactly two arms + both arms one vertex step +
 a one-key `values`/`id`/no projection.
 
@@ -97139,7 +97139,7 @@ GATES. `bun run fmt` 0; `bun run check` 0; `bun run test -- --skip-nx-cache` 21/
 
 Closes item 1991's pricing and settles item 1992's decomposition. Same template as item 1998, one
 step further: two hop arms, with the arm chosen by an inline-evaluated vertex predicate instead of by
-arm-0 emptiness. `packages/gremlin/src/executor/choose-hop-values.ts`, at the END of
+arm-0 emptiness. `packages/gremlin/src/executor/branch/choose-hop-values.ts`, at the END of
 `fusedProjectedValues`' `??` chain (item 1535's rule).
 
 **THE DIAGNOSIS WAS ALREADY ON THE SCREEN AND I HAD NOT READ IT AS ONE.** `chooseSameArm` — both arms
@@ -97414,7 +97414,7 @@ GATES. `bun run fmt` 0; `bun run check` 0; `acyclic-selfloop-parity` 48/48. (Ins
 
 Takes item 2001's route defect. ACYCLIC was declined by `degreeCountShape` and fell to the general
 matcher, which enumerates every path as a binding `Map` to count it (~86% of the window) while
-excluding 64 paths in 600,000. New module `packages/gql/src/executor/acyclic-count.ts`.
+excluding 64 paths in 600,000. New module `packages/gql/src/executor/paths/acyclic-count.ts`.
 
 ```text
 bound {1,2}, fanout 5, median of 5             5k        20k        40k    vs PRE
@@ -99913,7 +99913,7 @@ The shape takes the fused `twoHopFilteredCsrCount` route, and **20.9% of the pro
 | `twoHopFilteredCsrCount.accept`    | 191.1     | 15.3%     |
 | `variable.variable in compileExpr` | 177.9     | 14.2%     |
 
-`packages/gql/src/executor/two-hop-filtered-csr.ts` has **ZERO** mentions of `vacuousLabel`, and tests
+`packages/gql/src/executor/routes/two-hop-filtered-csr.ts` has **ZERO** mentions of `vacuousLabel`, and tests
 labels per element at two sites:
 
 ```text
@@ -120918,7 +120918,7 @@ suite 1350 + 13 + 725 pass / 0 fail. `bun run fuzz` 57 pass / 0 fail (the predic
 is accepted, so a pass here is necessary and not sufficient — the levers it unblocks are what will
 exercise it). `cargo fmt` 0; `cargo clippy --all-targets -- -D warnings` 0; `bun run check` 0.
 
-## Item 2401 — **OWNER RULING + SHIPPED: float aggregates carry a PRECISION contract, not a bit-identity one — so `sum`/`avg` may ride the FAR-DRIVEN walk.** **[THE HEADLINE BELOW IS INFLATED AND IS CORRECTED AT ITEM 2402: the bench row it quotes aggregates `b.k`, which `graphDoc` DOES NOT HAVE, so 11.5x is the ABSENT-KEY path. On a column that exists the win is 4.0-4.9x (328.30 → 67.18/80.90). The route change and the ruling stand; only the number was wrong. Item 2402 also corrects this entry's reason for keeping `collect`/`collect_list`.]** ~~280.2 → 24.3 ms, 11.5x~~, and `ts/ffi` falls 35.28x → 2.86x. Controls flat, four independent oracles agree.** And item 2159 had already isolated the mechanism exactly and declined it for the invariant item 2400 has now relaxed. **THE RULING IS ENGINE-AGNOSTIC BUT THIS ITEM SHIPPED ONLY THE GQL SIDE** (`packages/gql/src/executor/hop-projection.ts`); Gremlin's `aggregation.ts` still read "byte-identity with the Rust engine is a hard invariant here" for seven more items, until **item 2408** took it there too (2.80x / 2.83x)
+## Item 2401 — **OWNER RULING + SHIPPED: float aggregates carry a PRECISION contract, not a bit-identity one — so `sum`/`avg` may ride the FAR-DRIVEN walk.** **[THE HEADLINE BELOW IS INFLATED AND IS CORRECTED AT ITEM 2402: the bench row it quotes aggregates `b.k`, which `graphDoc` DOES NOT HAVE, so 11.5x is the ABSENT-KEY path. On a column that exists the win is 4.0-4.9x (328.30 → 67.18/80.90). The route change and the ruling stand; only the number was wrong. Item 2402 also corrects this entry's reason for keeping `collect`/`collect_list`.]** ~~280.2 → 24.3 ms, 11.5x~~, and `ts/ffi` falls 35.28x → 2.86x. Controls flat, four independent oracles agree.** And item 2159 had already isolated the mechanism exactly and declined it for the invariant item 2400 has now relaxed. **THE RULING IS ENGINE-AGNOSTIC BUT THIS ITEM SHIPPED ONLY THE GQL SIDE** (`packages/gql/src/executor/match/hop-projection.ts`); Gremlin's `aggregation.ts` still read "byte-identity with the Rust engine is a hard invariant here" for seven more items, until **item 2408** took it there too (2.80x / 2.83x)
 
 > _"What if we just guarantee only a certain amount of digits of precision? This is what other things
 > do, right?"_ — and it is: Postgres documents that float aggregates vary with execution order
@@ -121580,7 +121580,7 @@ be deciding unilaterally what a hard invariant is for". That invariant has since
   order must match the traverser pipeline's.
 
 **ITEM 2401 SHIPPED ONLY THE GQL SIDE, AND THAT IS WHY THIS SAT FOR SEVEN ITEMS.** Its change was
-in `packages/gql/src/executor/hop-projection.ts`; `packages/gremlin/src/executor/aggregation.ts` was
+in `packages/gql/src/executor/match/hop-projection.ts`; `packages/gremlin/src/executor/aggregation.ts` was
 never revisited, so the two surfaces diverged — GQL aggregates carrying a precision contract while
 Gremlin's gate still read "byte-identity with the Rust engine is a hard invariant here", its own
 comment noting that "items 1830 and 1853 made the same split on the GQL side". That split no longer
@@ -134564,7 +134564,7 @@ Item 2059's `unindexedHasValuesShortcut` is a full scan, so it refuses a label (
 label seed at any selectivity). Item 3533's `labelBucketValues` has no filter. So the labelled filter took the
 pipeline: a label seed, then a traverser per vertex through `has` and `values`.
 
-**The rung.** `executor/label-has-values.ts` is a new module (`executor-edits-perturb`). Its one call site is in
+**The rung.** `executor/traverse/label-has-values.ts` is a new module (`executor-edits-perturb`). Its one call site is in
 `valuesFromIndexOrScan`, LAST behind the seeded and unindexed rungs, both of which decline a label-led shape.
 
 - It admits `[V(), hasLabel(L), has(k, p), values(n)]` in either filter order.
@@ -134889,7 +134889,7 @@ targets, `R` on nobody, min of 7):
 
 The count rungs had closed the gap at two hops but not at one, and every non-count tail walked.
 
-**The mechanism.** `executor/empty-label-cut.ts` is a new module, and the only edit to `index.ts` is one call
+**The mechanism.** `executor/rewrite/empty-label-cut.ts` is a new module, and the only edit to `index.ts` is one call
 in `effectivePlan` beside `dropVacuousLabels`, its complement. It walks from a `V`/`E` source over a pure
 prefix, tracking the frontier type:
 
@@ -136210,7 +136210,7 @@ the earlier step, so a step that would have raised no longer runs. Item 3220's o
 sub-traversal), any `by`, and `order` (a bare `order()` over elements raises "no natural order") end the
 analysis and keep the map. That is why `where(out())` and `order().by(n)` rows are unchanged.
 
-**2. `normalizeUniqueStartDedupe`** (new, `executor/unique-start-dedupe.ts`): a bare `dedup()` that a bare
+**2. `normalizeUniqueStartDedupe`** (new, `executor/aggregate/unique-start-dedupe.ts`): a bare `dedup()` that a bare
 `V()` / `E()` reaches through non-duplicating steps (filters, slices, `as`, `identity`, `barrier`) is the
 identity, since each element is emitted once and those steps only drop. It is cut for ANY continuation, before
 `normalizeEdgeSourceDedup` and every outer pass. A `dedup` cannot raise, so this cut cannot hide a fault. It is
@@ -147020,7 +147020,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10730 / 0; greml
 
 ### THE CHANGE
 
-`packages/gql/src/executor/orient-aggregate-far.ts`. A fixed chain and its reversal have the same walks, so an
+`packages/gql/src/executor/aggregate/orient-aggregate-far.ts`. A fixed chain and its reversal have the same walks, so an
 aggregate reading only the start sees the same multiset when the start becomes the far end. The far end is the one
 every chain fold is built around. All of these are required:
 
@@ -162620,7 +162620,7 @@ The far-keyed fold (`detectChainGroupedFoldLevels`, 28 ms for `count(a)`) folds 
 set. So the DISTINCT twin fell to the multi-level start-grouped fold, `levelWalk` plus `distinctCounts`, a
 general-depth engine paying per group.
 
-### THE RUNG (`packages/gql/src/executor/hop-distinct-end-count.ts`)
+### THE RUNG (`packages/gql/src/executor/distinct/hop-distinct-end-count.ts`)
 
 Visit each vertex D on the DISTINCT side once, in CSR order, and step along its CSR row. Count D once in each group
 its neighbours fall in, deduplicated by a per-group "last D" stamp: parallel edges, two neighbours in one group and a
@@ -166128,7 +166128,7 @@ repeat) and an undirected SELF-LOOP matches ONCE (measured), so "out table plus 
 A SET reached through both tables adds the vertex once either way, and `count(DISTINCT z)` counts the set. A node is
 never null.
 
-### THE CHANGE (new `packages/gql/src/executor/undirected-distinct-count.ts`, front of the `chainFoldedAggregate` slot)
+### THE CHANGE (new `packages/gql/src/executor/distinct/undirected-distinct-count.ts`, front of the `chainFoldedAggregate` slot)
 
 The frontier is a `Uint8Array` over `csrFor`'s shared order. An `out` hop reads out-neighbours (`inward = false`), an
 `in` hop in-neighbours, `both` either. Each level is masked by its node label.
@@ -166191,7 +166191,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremli
      everything else                               < 200
 ```
 
-### THE CHANGE (new `packages/gql/src/executor/end-sum-distributed.ts`, ahead of item 2998 in the `chainFoldedAggregate` slot)
+### THE CHANGE (new `packages/gql/src/executor/aggregate/end-sum-distributed.ts`, ahead of item 2998 in the `chainFoldedAggregate` slot)
 
 A walk contributes `a.p ± z.q` when BOTH ends hold a value (`+` / `-` with a null is null, which `sum` skips). So the
 total is `Σ_a a.p · N(a) ± Σ_z z.q · M(z)`:
@@ -166421,7 +166421,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 
 ## Item 3084: SHIPPED (~22x, TS Gremlin) — `<vertex hops>.where|filter(<per-vertex test>).values(k).sum|mean|min|max()` folds the reached vertices' values, each weighted by its walks when it passes the test, through `walkCountReduce`'s exact `fold`: `out().where(out().count().is(gt(5))).values(n).sum()` 957-996 ms -> 41-45, `.mean()` 960-974 -> 41-44, `.max()` 980-1,004 -> 41-46, at 200,000 vertices / fanout 8; identical values. A float sum DECLINES (984-1,016 either way). Item 3077's census row
 
-### THE CHANGE (`degreeWhereReduce`, `packages/gremlin/src/executor/degree-where-count.ts`)
+### THE CHANGE (`degreeWhereReduce`, `packages/gremlin/src/executor/branch/degree-where-count.ts`)
 
 Item 3016's `degreeWhereCount` summed `C(v)` over the reached vertices passing item 3028's per-vertex test
 (`vertexTestOf`: a degree test, an adjacency existence, an existence with `has` filters) under a `count()` tail. A
@@ -166494,7 +166494,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 
 ## Item 3082: SHIPPED (14-75x, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.choose(<has…>, <hops>[, <hops>]).count()` is `Σ C(v) · (test(v) ? W_then(v) : W_else(v))`: `out().choose(has(k,1), out(), in()).count()` 2,946-2,962 ms -> 39, `both().choose(has(k,1), out().out(), both()).count()` 11,627-11,645 -> 817-818, at 200,000 vertices / fanout 8; identical counts. Item 3077's census row
 
-### THE EQUIVALENCE (new `packages/gremlin/src/executor/choose-walk-count.ts`, wired in item 3067's `wholePlanShortcut`)
+### THE EQUIVALENCE (new `packages/gremlin/src/executor/branch/choose-walk-count.ts`, wired in item 3067's `wholePlanShortcut`)
 
 `choose(test, A, B)` sends each traverser through `A` when `test` yields anything, else through `B`. An ABSENT `B`
 passes the traverser through: one result. A `has…` test yields the vertex or nothing. So a traverser at `v` emits
@@ -166723,7 +166723,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
      569.7  coalesce(out().has(k,1), constant(0)).count()     TAKEN item 3085 (38)
 ```
 
-### THE EQUIVALENCE (`elementGroupCount`, `packages/gremlin/src/executor/element-group-count.ts`)
+### THE EQUIVALENCE (`elementGroupCount`, `packages/gremlin/src/executor/aggregate/element-group-count.ts`)
 
 Item 3011 tallies reached VERTICES from per-level walk weights in generic first-seen order. A key first appears in the
 generic stream with the first-seen vertex carrying it: a vertex seen earlier carried the key earlier. So tallying each
@@ -166936,7 +166936,7 @@ Item 3065 took the page of VALUES (`…values(k).order().limit(n)`). The page of
 `fuseOrderTake` folds the `limit` into the order's `cap`, and the generic `streamTopByBys` then ingests every walk.
 That is 12.8M at two hops, each with a property read, a key array and a heap compare.
 
-### THE CHANGE (new `packages/gremlin/src/executor/weighted-element-top-k.ts`, wired after item 3065 in `taggedOrWeightedValues`)
+### THE CHANGE (new `packages/gremlin/src/executor/order/weighted-element-top-k.ts`, wired after item 3065 in `taggedOrWeightedValues`)
 
 Walk weights come from `denseWeights` where exact (else `walkWeights`). A bounded heap of the `cap` best distinct
 vertices reads each key once. Each vertex is emitted up to its multiplicity.
@@ -167092,7 +167092,7 @@ constant(default))` projection. That walk admits TWO hops or more ("one hop is `
 `startFilteredHopValues`' shape"), but those one-hop rungs never learned the `coalesce` projection. So one hop,
 the commonest default-value spelling, fell to the generic `coalesceStep`, at ~6x the cost of TWO hops.
 
-### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/traverse/hop-chain-values.ts`)
 
 The hop floor admits ONE hop exactly when the step after it is a `coalesce`. Every other one-hop shape is still left to
 the one-hop rungs. A one-hop `choose` has its own rung (`choose-hop-values.ts`) and is deliberately NOT taken here.
@@ -167128,7 +167128,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 
 ## Item 3069: SHIPPED (19-175x, TS Gremlin) — (1) `walkCountReduce` takes ONE `both` hop, which the fused values walk declines: `both().values(n).sum()` 816 -> 17 ms, a labelled `both().values(k).mean()` 432 -> 23; (2) `fuseUnionBoth` admits a `values(k).min()` / `.max()` tail, so `union(out(), in()).values(n).max()` 1,853 -> 11 (at 200,000 vertices / fanout 8; identical answers). `union(…).values(n).sum()` deliberately STAYS on the union (1,910). Item 3066's census row
 
-### (1) ONE `both` HOP (`afterHops`, `packages/gremlin/src/executor/walk-count-reduce.ts`)
+### (1) ONE `both` HOP (`afterHops`, `packages/gremlin/src/executor/aggregate/walk-count-reduce.ts`)
 
 `walkCountReduce` admitted plain chains of two hops or more (item 3030), leaving one hop to the fused values walk. That
 walk declines `both` (emission order: "four interleaved orders"), so `both().values(k).<reducer>()` took the generic
@@ -167184,7 +167184,7 @@ vertices of `c > 0 ? c : 1`, where `c` is how many adjacent edges lead to a vert
 (a parallel edge is two results). Item 2027 fused `optional(<bare hop>).count()`. With a `has` inside the `optional`, it
 ran the generic step per traverser.
 
-### THE CHANGE (`optionalFilteredCount` / `passingNeighbourCount`, `packages/gremlin/src/executor/degree-where-count.ts`)
+### THE CHANGE (`optionalFilteredCount` / `passingNeighbourCount`, `packages/gremlin/src/executor/branch/degree-where-count.ts`)
 
 A branch of `degreeWhereCount`, beside item 3064's zero-hop branch. The filters are item 3010's
 (`hopThenHasExistence`). The neighbour count reads `chainCsrFor`'s tables with a lazy per-vertex pass mask (item
@@ -167235,7 +167235,7 @@ or an aggregate would observe the split. The prefix and every branch must be mad
 edge-vertex moves, element filters (`hasLabel` / `has` / `hasKey` / `hasNot` / `hasId`), `values`, `is`. The count
 must be bare and last. A branch count that is not a safe integer, or a total past 2^53, declines.
 
-### THE CHANGE (new `packages/gremlin/src/executor/union-count-split.ts`; `run`)
+### THE CHANGE (new `packages/gremlin/src/executor/branch/union-count-split.ts`; `run`)
 
 `unionCountSplit` builds each branch plan as the executor's `rewritten` builds a plan: `maskOfSteps`, `anyMayFault`, and
 the normalized / checked marks reset. A plan carrying the parent's `kinds` mask would mis-gate the rungs. It runs
@@ -167291,7 +167291,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
     hasLabel(Q).repeat(out()).times(3)...              RAISES    the traversal budget (a guard, not a target)
 ```
 
-### THE GAP AND THE CHANGE (`filteredCountOf` / `filteredTotal`, `packages/gremlin/src/executor/walk-count-reduce.ts`)
+### THE GAP AND THE CHANGE (`filteredCountOf` / `filteredTotal`, `packages/gremlin/src/executor/aggregate/walk-count-reduce.ts`)
 
 `walkCountReduce` already folds per-vertex walk counts `C(v)` over ANY hop chain, `both` included (`both` adds both
 buckets, so a self-loop counts twice, as `both()` emits it). It accepted only a `values(k).<reducer>()` tail. The `out`
@@ -167342,7 +167342,7 @@ Item 2902's projected top-K streams every WALK through a heap: 12.8M at two hops
 `ways(v)` times in that stream, so the page is the top values over the DISTINCT reached vertices, each emitted up to
 its multiplicity.
 
-### THE CHANGE (`weightedProjectedTopK`, new `packages/gremlin/src/executor/weighted-top-k.ts`)
+### THE CHANGE (`weightedProjectedTopK`, new `packages/gremlin/src/executor/order/weighted-top-k.ts`)
 
 - The shape is `[head, vertex hops…, values(k), order{cap}[, take | range]]`, parsed by item 2902's own
   `fusableProjectedTopK`, over the effective plan where `fuseOrderTake` has folded the cap in.
@@ -167395,7 +167395,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 
 ## Item 3064: SHIPPED (2.2-5.5x, TS Gremlin) — item 3063's per-vertex test with NO hop before the filter, and `not(…)` too: `where(out().has(k,1)).count()` 180 -> 37 ms, `not(out().has(k,1)).count()` 176 -> 32, a labelled `where(in().has(n, gt(100000))).count()` 52 -> 23, at 200,000 vertices / fanout 8; identical counts. Item 3058's census rows, which item 3063 found were not its rung
 
-### THE CHANGE (`zeroHopWhereCount`, `packages/gremlin/src/executor/degree-where-count.ts`)
+### THE CHANGE (`zeroHopWhereCount`, `packages/gremlin/src/executor/branch/degree-where-count.ts`)
 
 `V()[.hasLabel(L)].where|filter|not(<sub-plan>).count()`: with no hop, each head vertex weighs 1, so the count is how
 many vertices `vertexTestOf` passes (`where` / `filter`) or fails (`not`). A `not` keeps exactly the vertices its
@@ -167433,7 +167433,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 
 ## Item 3063: SHIPPED (4-7.7x, TS Gremlin) — item 3028's `<hops>.where(<hop>.has(k, p)).count()` existence test reads the cached CSR with a LAZY per-vertex pass mask instead of running `has` on `e.to` / `e.from` per edge: `out().where(out().has(k,1)).count()` 178 -> 36 ms, `out().out().where(in().has(n,gt(190000))).count()` 190 -> 48, `hasLabel(Q).in().where(both().has(k,5)).count()` 471 -> 61, at 200,000 vertices / fanout 8; identical counts. The ZERO-hop census row is NOT this rung (priced below)
 
-### THE CHANGE (`passingNeighbourTest`, `packages/gremlin/src/executor/degree-where-count.ts`)
+### THE CHANGE (`passingNeighbourTest`, `packages/gremlin/src/executor/branch/degree-where-count.ts`)
 
 `vertexTestOf`'s existence-with-filters case builds the test once per query from `chainCsrFor` (both directions for
 `both`). A vertex passes when any slot in its dense neighbour range passes the filters. Each slot's verdict is computed
@@ -167485,7 +167485,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 
 ## Item 3062: SHIPPED (1.5-3.3x, TS Gremlin) — item 3015's `group().by(<key>).by(<edge step>.values(w).<reducer>())` fold takes VERTEX hops (reading the neighbour's property) and a bare `<hop>.count()`: `group().by(k).by(out().count())` 272-274 -> 82-84 ms, `.by(out().values(n).max())` 542 -> 354-361, `.by(in().values(n).sum())` 587 -> 392, at 200,000 vertices / fanout 8; identical answers. A first draft REGRESSED item 3015's own row and was restructured
 
-### THE CHANGE (`valueFoldOf` / `foldAdjacent`, `packages/gremlin/src/executor/group-edge-values.ts`)
+### THE CHANGE (`valueFoldOf` / `foldAdjacent`, `packages/gremlin/src/executor/aggregate/group-edge-values.ts`)
 
 - `valueFoldOf` admits `out` / `in` / `both` beside the edge steps, plus a bare `[hop, count]`. A bare hop under any
   other reducer is refused: `out().sum()` would reduce VERTICES.
@@ -167808,7 +167808,7 @@ No engine code changed. `bun run fmt:check` 0.
 The one-hop form took `hopDistinctProjection`, which builds a row per EDGE (1.6M) and dedups the rows. That made it
 349 ms against the TWO-hop form's 134 since item 3049: the shorter query was slower.
 
-### THE CHANGE (`executor/distinct-key-pair-projection.ts`, `compileLinear`)
+### THE CHANGE (`executor/distinct/distinct-key-pair-projection.ts`, `compileLinear`)
 
 `oneHopKeyPairs` runs, per start vertex that passes its label mask, over its qualifying edges:
 
@@ -168053,7 +168053,7 @@ No walk is enumerated; a far vertex's group is resolved once. No rung took this 
 
 ### THE CHANGE
 
-New module `executor/middle-aggregate-grouped.ts`, wired at the end of the far-keyed grouped slot through
+New module `executor/aggregate/middle-aggregate-grouped.ts`, wired at the end of the far-keyed grouped slot through
 `groupedSortedOrPaged`, so a sorted or paged form rides it.
 
 A column-order bug was CAUGHT BY ITS OWN TEST before commit: with the aggregate as the FIRST item, the first draft
@@ -168120,7 +168120,7 @@ per-walk path? The rows over ~300 ms:
     COUNT { } summed per group                306
 ```
 
-### THE CHANGE (new module `executor/middle-distinct-projection.ts`; `compileLinear`)
+### THE CHANGE (new module `executor/distinct/middle-distinct-projection.ts`; `compileLinear`)
 
 A middle `b` lies on some walk exactly when:
 
@@ -168174,7 +168174,7 @@ non-zero. The projection needed the same cells as rows. It took `hop2Projection`
 
 ### THE CHANGE
 
-- `detectDistinctKeyPairProjection` (new module `executor/distinct-key-pair-projection.ts`; `chain-fold-levels.ts` is at
+- `detectDistinctKeyPairProjection` (new module `executor/distinct/distinct-key-pair-projection.ts`; `chain-fold-levels.ts` is at
   its lint cap). For EXACTLY two typed hops, a `RETURN DISTINCT` of one item reading only the start and one reading only
   the far node, it interns each key ONCE per vertex by `objectKeyInterner` (`valueKey`'s equivalence) and keeps the
   first value seen per id. It emits each cell as `{ <item 0>: …, <item 1>: … }` in the projection's own column order.
@@ -168437,7 +168437,7 @@ against the built bundle, counted **200,000 calls per query** from one site: the
 keyed vertex, used only as a Map key. The start key (`a.k`) takes the same rung, which is why both rows showed the
 count.
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `kk = groupId(kv)`, with `groupId = objectKeyInterner()`, the equivalence every sibling rung in this file already
 uses:
@@ -168587,7 +168587,7 @@ Item 3038 measured on `count(DISTINCT a)`, whose peak is GC-bimodal (6-131 MiB),
 3040 then removed the per-vertex iterator garbage from the same fold. After that, this row's twin `count(DISTINCT a.k)`
 reads ~37 MiB on every read (it read 105-113 before item 3040). On a deterministic row the same change IS measurable.
 
-### THE CHANGE (`keyIdInterner`, `distinctVectors`, `distinctCounts`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`keyIdInterner`, `distinctVectors`, `distinctCounts`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Item 3038's design, unchanged. The far pass stores an interned INTEGER id per far vertex (an `Int32Array`, `-1` for
 none) instead of a `valueKey` string per vertex. The interner has two tables, mirroring `valueKey` exactly:
@@ -168637,7 +168637,7 @@ That is ~4 arrays and 2 iterators per vertex, from three loops in `detectChainSt
   aggregate;
 - `accumulateVertex`, per START: `for (const [i, f] of folded.entries())`, the same again.
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Each is now an indexed loop. `keysAt` is hoisted ONCE into two parallel arrays (its keys and its values), because the
 lint's `prefer-destructuring` / `prefer-for-of` forbid a single indexed entry array, and array destructuring would
@@ -168679,7 +168679,7 @@ each sorted the candidates:
     3h z.k, count(DISTINCT a)          6 .. 131                      BIMODAL (item 3038)
 ```
 
-### THE CHANGE (`detectEndKeyedEdgeAggregate` / `streamed`, `packages/gql/src/executor/edge-key-grouped.ts`)
+### THE CHANGE (`detectEndKeyedEdgeAggregate` / `streamed`, `packages/gql/src/executor/aggregate/edge-key-grouped.ts`)
 
 The rung pushed every non-null edge value into its group's list (1.6M numbers at scale) and finished each list with
 `aggregateOverValues`. For `count` / `sum` / `avg` it now keeps `sum` and `n` per group, and it is EXACT:
@@ -168794,7 +168794,7 @@ No engine code changed. `bun run lint` / `fmt:check` / `check` 0.
 
 ## Item 3036: SHIPPED (MEMORY, TS GQL) — item 3013's two-hop `a.key = z.key` count drops a fresh `ends` array and a `Map.clear()` per middle for one scratch array and a dense count array over interned key ids: query peak 231-241 -> 83-86 MiB (2.8x) at 200,000 nodes / fanout 8, time flat. The memory census's second row
 
-### THE CHANGE (`detectChainKeyEqualityCount`, moved to new `packages/gql/src/executor/key-equality-count.ts`)
+### THE CHANGE (`detectChainKeyEqualityCount`, moved to new `packages/gql/src/executor/aggregate/key-equality-count.ts`)
 
 Per middle (200,000 of them) the rung allocated a fresh `ends: number[]` and `clear()`-ed a tally `Map`, which
 drops its table and regrows it on the next `set`. Now:
@@ -168852,7 +168852,7 @@ the peak for reads of the same fd, so the reading is the query's own peak above 
     3h z.k, count(DISTINCT a)       +184.7      3h a.k, sum(z.n)            +114.0
 ```
 
-### THE CHANGE (`packages/gql/src/executor/two-hop-order-pairs.ts`)
+### THE CHANGE (`packages/gql/src/executor/paging/two-hop-order-pairs.ts`)
 
 Two per-middle allocations, across 200,000 middles:
 
@@ -168885,7 +168885,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8248 / 0; gremli
 
 ## Item 3034: SHIPPED (~22x at scale, TS GQL) — the start-keyed fold's `count(DISTINCT …)` sweeps ALL groups at once with a membership bitset per vertex, not one reachability sweep per group: three-hop `z.k, count(DISTINCT a)` 5442-5867 -> 225-284 ms at 200,000 nodes / fanout 8. The three-hop census's last outlier; every row is now under ~285 ms
 
-### THE CHANGE (`groupReach`, new `packages/gql/src/executor/group-reach.ts`; `distinctCounts`)
+### THE CHANGE (`groupReach`, new `packages/gql/src/executor/paths/group-reach.ts`; `distinctCounts`)
 
 Item 2930's `distinctCounts` ran `farSetFrom`, a level-by-level reachability sweep, once PER GROUP. Item 2983 routes
 `z.k, count(DISTINCT a)` through that fold on the reversed chain, so with 98 key groups over three hops at fanout 8 it
@@ -168940,7 +168940,7 @@ ran in its own process under a timeout and the cgroup cap:
     2h max(z.n)  (ctl)            25.2
 ```
 
-### THE CHANGE (`closedWalkCounts`, new `packages/gql/src/executor/closed-walks.ts`; `endpointAdjust`)
+### THE CHANGE (`closedWalkCounts`, new `packages/gql/src/executor/paths/closed-walks.ts`; `endpointAdjust`)
 
 `closedLevelWalks` enumerated every walk from each start (`deg^L`: 512 at three hops) and tested each position's
 label with a `Set.has`. Now `s`'s predecessors along the LAST level are marked with their edge multiplicity, the
@@ -169050,7 +169050,7 @@ changed, so gql, the fuzzers and native are untouched by construction.
 
 ## Item 3030: SHIPPED (~90x at scale, ~18x at 50k, TS Gremlin) — item 2951's weighted walk-count reducer takes PLAIN vertex chains too, not only those the fused values walk declines: `out()x3.values(n).sum()` 794-840 -> 8.8-9.0 ms at 200,000 vertices / fanout 8, 33 -> 1.8 at 50k. AND THE GREMLIN CENSUSES' CONTROL ROW IS RETIRED: this was it
 
-### THE CHANGE (`afterHops`, `packages/gremlin/src/executor/walk-count-reduce.ts`)
+### THE CHANGE (`afterHops`, `packages/gremlin/src/executor/aggregate/walk-count-reduce.ts`)
 
 Item 2951's rung answers `<hops>.values(k).<sum|mean|min|max>()` from forward walk counts, folding `x(z)` with weight
 `C(z)`. It admitted only the chains `hop-chain-values.ts` DECLINES (a `both`, or a hop not naming one label). That
@@ -169106,7 +169106,7 @@ Item 3011's entry said "what remains is the tally over 50,000 element keys and t
 item changed ONLY the walk and took the 50k row from 90-100 to 9 ms. So the walk was ~90% of it. That note is
 corrected here, and `verify-a-heading-against-the-source` applies to remainders as much as to headlines.
 
-### THE CHANGE (`denseOrderedWeights`, `packages/gremlin/src/executor/element-group-count.ts`)
+### THE CHANGE (`denseOrderedWeights`, `packages/gremlin/src/executor/aggregate/element-group-count.ts`)
 
 The order argument is item 3011's induction, unchanged: expand each level's DISTINCT vertices in first-seen order.
 The flat tables replay each vertex's bucket in set order (their own header's ordering argument), so walking a
@@ -169193,7 +169193,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8158 / 0; gremli
 
 ## Item 3027: SHIPPED (~14x at scale, TS GQL) — a two-hop `count(*)` whose WHERE ORDERS a start value against a far value (`z.n > a.n`), counted per MIDDLE by sorted merge instead of per (start, far) pair: 2910-2975 -> 207-221 ms at 200,000 nodes / fanout 8. The scale census's last outlier; every row of it is now under ~220 ms
 
-### THE CHANGE (`compileOrderedPairCount` / `twoHopOrderedPairCount`, new `packages/gql/src/executor/two-hop-order-pairs.ts`)
+### THE CHANGE (`compileOrderedPairCount` / `twoHopOrderedPairCount`, new `packages/gql/src/executor/paging/two-hop-order-pairs.ts`)
 
 Every two-hop walk passes one middle `b`. So the count is Σ over `b` of #{(start, end) value pairs of `b` with `x OP
 y`}. Sort `b`'s start values and its end values, and count with two pointers, O(d log d) per middle instead of d².
@@ -169299,7 +169299,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8101 / 0; gremli
 
 ## Item 3025: SHIPPED (~20x at scale, TS GQL) — item 3003's distinct (start key, far key) pair count runs per MIDDLE at two hops, as the number of non-zero cells of item 3022's outer product: `WITH DISTINCT a.k, z.k RETURN count(*)` 2816-2911 -> 145-147 ms at 200,000 nodes / fanout 8. AND AN EQUIVALENT-SPELLING GAP, ~~open~~ CLOSED at item 3026: `RETURN count(DISTINCT [a.k, z.k])` takes no pair rung (6154 ms)
 
-### THE CHANGE (`detectChainDistinctKeyPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainDistinctKeyPairCount`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 At EXACTLY two hops, a (start key, far key) pair is reached exactly when its cell in item 3022's per-middle outer
 product (`twoHopKeyPairCounts`) is non-zero. So the distinct count is the number of cells returned, with no
@@ -169387,7 +169387,7 @@ profile too; the query's own frames are these:
 `farOk` / `startOk` are `order[v].labels.has(label)`, called for EVERY NEIGHBOUR in BOTH passes: about 6.4M `Set`
 lookups at fanout 8. `tally` is the per-neighbour loop that calls them. The outer product itself was not the cost.
 
-### THE CHANGE (`labelMask`, `packages/gql/src/executor/two-hop-key-pairs.ts`)
+### THE CHANGE (`labelMask`, `packages/gql/src/executor/aggregate/two-hop-key-pairs.ts`)
 
 The start, middle and far labels are each resolved ONCE per vertex into a `Uint8Array` (`undefined` for no label),
 and `startOk` / `farOk` / `midOk` read the mask: O(V) `Set` lookups instead of O(E) per pass. The answer is the
@@ -169442,7 +169442,7 @@ THE PAIR RUNGS ARE O(PAIRS): 200,000 starts × 64 far vertices is 12.8M pairs, e
 or a predicate call. The walk-count rungs stay O(V + E). So the 50,000 / fanout-4 censuses could not see this, and
 `CLAUDE.md`'s "sweep the size" applies to rungs too: a rung priced at one scale is a claim about that scale.
 
-### THE CHANGE (`twoHopKeyPairCounts`, new `packages/gql/src/executor/two-hop-key-pairs.ts`; item 3007's run)
+### THE CHANGE (`twoHopKeyPairCounts`, new `packages/gql/src/executor/aggregate/two-hop-key-pairs.ts`; item 3007's run)
 
 At EXACTLY two hops every walk passes one middle `b`. A (start key, far key) group's count is therefore Σ over `b` of
 (`b`'s starts keyed `ka`) × (`b`'s ends keyed `kz`), the outer product of two small per-middle key tallies.
@@ -169621,7 +169621,7 @@ A throwaway probe (not committed) varied one thing at a time over one hop:
 `a.k, max(b.n)` took NO rung. The start-keyed fold (item 2928) required `chainShapeOf(…, 2)`, two or more segments,
 and the one-hop grouped rungs answer only counts keyed on an end.
 
-### THE CHANGE (`detectChainStartGroupedFold`'s `minHops`, `packages/gql/src/executor/chain-fold-levels.ts`; `rewrites.ts`)
+### THE CHANGE (`detectChainStartGroupedFold`'s `minHops`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`; `rewrites.ts`)
 
 The fold takes a `minHops` floor, default 2. `compileLinear` passes `1` exactly when BOTH `groupedHopAggregate` and
 `groupHopShortcut` (`detectGroupedHopCount`) are null. That is item 2938's rule for the far-keyed sibling: a one-hop
@@ -169659,7 +169659,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8060 / 0; gremli
 
 ## Item 3018: SHIPPED (~21x, TS GQL) — a chain `count(*)` whose `WHERE` reads only the LAST HOP's two endpoints (`(a)->(b)->(z) WHERE b.k <> z.k`), per weighted last-hop EDGE instead of per walk: 423-437 -> 20-21 ms. Census-3017's `b.k <> z.k` row
 
-### THE CHANGE (`detectLastHopPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectLastHopPairCount`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Every walk's last edge `x -> z` binds both variables the predicate reads. So the count is Σ over last-hop edges of
 (walks reaching `x`) · [predicate(x, z) is TRUE]. The weights come from one forward `levelWalk` over the earlier hops.
@@ -169722,7 +169722,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7866 / 0; gremli
     3h max(z.n)  (ctl)                       3.9
 ```
 
-### THE CHANGE (`detectMiddleDistinctGroupedCount`, `packages/gql/src/executor/middle-distinct-grouped.ts`)
+### THE CHANGE (`detectMiddleDistinctGroupedCount`, `packages/gql/src/executor/distinct/middle-distinct-grouped.ts`)
 
 A middle `b` is in group K exactly when some walk passes it and ends at a `z` keyed K. That needs `b` to have at
 least one admitted start behind it (the first hop's reverse table and the start label) and at least one admitted end
@@ -169767,7 +169767,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7824 / 0; gremli
 
 ## Item 3016: SHIPPED (~13x, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.where|filter(<hop>.count().is(pred)).count()` as Σ over reached vertices of walks · [degree passes], over the flat chain tables: `V().out('E').where(in('E').count().is(gt(5))).count()` 72-74 -> 5.2-5.9 ms. Census-3015's last open row; that census is DONE
 
-### THE CHANGE (`degreeWhereCount`, `packages/gremlin/src/executor/degree-where-count.ts`)
+### THE CHANGE (`degreeWhereCount`, `packages/gremlin/src/executor/branch/degree-where-count.ts`)
 
 Item 2989 made the `where` test itself a degree read, but the stream feeding it was still a traverser per walk
 (200,000 here). A count is order-free, so the answer is Σ over reached vertices of (walks reaching it) ·
@@ -169837,7 +169837,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7806 / 0; gremli
 
 Gremlin's TS surface is now mostly flat. Nothing is above 70 ms.
 
-### THE CHANGE (`groupEdgeValues`, `packages/gremlin/src/executor/group-edge-values.ts`)
+### THE CHANGE (`groupEdgeValues`, `packages/gremlin/src/executor/aggregate/group-edge-values.ts`)
 
 TinkerPop applies a traversal value-by to each group's MEMBERS as one stream. So the value is the reducer over every
 member's edges' `w`, in member order and then each member's edge order. `groupStep` buffered traversers per bucket
@@ -169887,7 +169887,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7806 / 0; gremli
 
 ## Item 3014: SHIPPED (~4.4x, TS GQL) — a one-hop EDGE-property aggregate grouped by an END (`MATCH (a:P)-[r:E]->(b:P) RETURN a.k, sum(r.w)`), from one pass over the type's edge bucket, finished through the general path's own `aggregateOverValues`: 121-123 -> 26-29 ms. Census-3012's last open row; that census is DONE
 
-### THE CHANGE (`detectEndKeyedEdgeAggregate`, `packages/gql/src/executor/edge-key-grouped.ts`)
+### THE CHANGE (`detectEndKeyedEdgeAggregate`, `packages/gql/src/executor/aggregate/edge-key-grouped.ts`)
 
 Item 2992's rung walks `edgesByLabel.get(T)` once and groups by a key on the RELATIONSHIP, with `count(*)` only. This
 rung is the same walk, grouped by an expression of ONE END. Each end vertex's key is computed once, since it is a
@@ -169945,7 +169945,7 @@ Item 2991's per-pair rung already answered this shape (87 ms; the general path w
 replaced by a constant, so the same route) read 54.6 / 55.0 ms against 74-92 real. So specializing the predicate could
 win at most ~1.5x, because enumerating PAIRS dominates. The lever has to avoid the pairs.
 
-### THE CHANGE (`detectChainKeyEqualityCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainKeyEqualityCount`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Every two-hop walk passes ONE middle vertex `b`. So the count is Σ over `b` of Σ over its starts `s` and ends `z` of
 `[key(s) = key(z)]`: tally `b`'s starts by key, then add the tally entry of each end's key. That is O(E) with a
@@ -170020,7 +170020,7 @@ and the final full sweep passed 57 / 0. Recorded here because a seed-dependent c
     3h max(z.n)  (ctl)                       3.5
 ```
 
-### THE CHANGE (`detectChainMultiFarFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainMultiFarFold`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `detectChainFoldLevels` folds ONE far-node aggregate from per-vertex walk counts, so the same query with three
 items built a row per path (800,000). The new detector admits two or more items, each of which IS a `min` / `max` /
@@ -170071,7 +170071,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7701 / 0; gremli
 
 ## Item 3011: SHIPPED (~3x, TS Gremlin) — `V()[.hasLabel(L)].<vertex hops>.groupCount()`, a histogram keyed by the REACHED VERTEX itself, from per-level walk weights in the generic first-seen order: `V().out('E').out('E').groupCount()` 275-281 -> 89-95 ms. Census-3010's last open row; that census is DONE
 
-### THE CHANGE (`elementGroupCount`, `packages/gremlin/src/executor/element-group-count.ts`)
+### THE CHANGE (`elementGroupCount`, `packages/gremlin/src/executor/aggregate/element-group-count.ts`)
 
 `asGroupCountByKey` (items 1834 / 2968) fuses a property-key or token `by`. A bare `groupCount()` (keyed by the
 element) had no `by` to project, so it ran the generic pipeline: a traverser per walk, 800,000 at two hops.
@@ -170137,7 +170137,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7603 / 0; gremli
     x3 values(n).sum()  (ctl)               32.8
 ```
 
-### THE CHANGE (`hopThenHasExistence` / `hopHasExistenceStep`, `packages/gremlin/src/executor/sub-plan-existence.ts`)
+### THE CHANGE (`hopThenHasExistence` / `hopHasExistenceStep`, `packages/gremlin/src/executor/routes/sub-plan-existence.ts`)
 
 Item 1915 fused `where(<one adjacency step>)` into a bucket-size test. A hop FOLLOWED BY `has` filters fell through
 to `whereSubPlanStep`, which runs `hasAny(applyPlanToStream(plan, [t], …))` once per traverser. It is still a yes/no
@@ -170185,7 +170185,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7603 / 0; gremli
 
 ## Item 3009: SHIPPED (~115x, TS GQL) — a DEPTH-3 quantified hop grouped by the far node (`MATCH (a:Q)-[:E]->{1,3}(z:P) RETURN z.k, count(*)`), with a per-END form of item 601's four-term trail correction: 772-794 -> 6.8-6.9 ms. Census-3007's var-length row
 
-### THE CHANGE (`subtractReusedAt3`, `packages/gql/src/executor/var-length-grouped.ts`)
+### THE CHANGE (`subtractReusedAt3`, `packages/gql/src/executor/paths/var-length-grouped.ts`)
 
 Item 2984's rung stopped at depth 2, the deepest that one correction (a self-loop taken twice) makes exact. Under the
 default `trail` mode, depth 3 needs item 601's four terms. `reusedTrailsAt3` has them keyed by the SOURCE, which a
@@ -170258,7 +170258,7 @@ ruling.
     2h ORDER BY sum desc limit              18.1
 ```
 
-### THE CHANGE (`detectChainTwoKeyGroupCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainTwoKeyGroupCount`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Every walk between one (start, far) pair lands in that pair's two keys, so a group's count is the sum of its pairs'
 walk multiplicities from `pairWalks` (item 2998). Each key is computed ONCE per vertex and interned by `valueKey`
@@ -170428,7 +170428,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7522 / 0; gremli
 
 ## Item 3003: SHIPPED (~7.4x, TS GQL) — `MATCH <chain> WITH DISTINCT <start expr>, <far expr> RETURN count(*)`, distinct (start key, far key) VALUE pairs, from `pairWalks` with each key computed once per vertex and interned: 2-hop `WITH DISTINCT a.k, z.k` 896-910 -> 121-122 ms. Census-2997 row
 
-### THE CHANGE (`detectChainDistinctKeyPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainDistinctKeyPairCount`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Every reached (start, far) pair comes from `pairWalks` (item 2998). Each key is computed ONCE per vertex, cached per
 slot, and interned to a small integer by `valueKey`, the general path's DISTINCT equivalence. A pair is then one
@@ -170475,7 +170475,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7521 / 0 (one sc
 
 ## Item 3002: SHIPPED (~20x, TS GQL) — `MATCH (a[:L]) RETURN [NOT] EXISTS { <chain from a> } AS e, count(*)`, the EXISTS as a GROUP KEY, as two tallies from the chain's backward walk counts: 47-48 -> 2.1-2.5 ms. Census-2997 row
 
-### THE CHANGE (`detectExistsKeyGroupCount`, `packages/gql/src/executor/exists-chain-count.ts`)
+### THE CHANGE (`detectExistsKeyGroupCount`, `packages/gql/src/executor/subquery/exists-chain-count.ts`)
 
 Each start's `EXISTS` is `f(a) > 0` from `walksFromStart` (item 2985), so the answer is two tallies over the label
 bucket in one O(k · |E|) pass. The general path ran the subquery per start. The shape rules are item 2985's own
@@ -170515,7 +170515,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7499 / 0; gremli
 
 ## Item 3001: SHIPPED (~9x, TS GQL) — a START-keyed group the start-keyed fold declines (a middle-node `WHERE`; a start key over start values) rides the FAR-keyed grouped fold of the REVERSED chain: 2-hop `WHERE b.k = 3 RETURN a.k, count(*)` 44-48 -> 4.6-5.3 ms
 
-### THE CHANGE (`detectReversedFarGroupedFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectReversedFarGroupedFold`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Item 2983's reversal bijection again, the other way round. A start-keyed group over start values IS the far-keyed
 grouped fold of the reversed chain. That fold takes item 2999's middle-node level gates and the start / far gate
@@ -170565,7 +170565,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7434 / 0 (one sc
     3h WHERE b.n > 25000 max(z.n)     796.3   <- this item
 ```
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `chainGatesOf` is the one gate plan both far folds now use. An exact `start <> far` / `start = far` `WHERE` gets
 item 2972's closed-walk adjustment and no gates. Anything else is split as item 2999 does it: middle-node
@@ -170608,7 +170608,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7415 / 0 (one sc
 
 ## Item 2999: SHIPPED (~9x, TS GQL) — `levelWalk` takes per-LEVEL keeps, so the far-keyed grouped chain fold admits a `WHERE` on MIDDLE nodes (each conjunct gating its own level): 2-hop `WHERE b.k = 3 RETURN z.k, count(*)` 46-56 -> 5.6 ms. Census-2997 row
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `levelWalk` gains an optional `keeps` (index `i` gates the vertex level `i` lands on). It is applied right where
 the level's label mask is, and the single-level fast path is skipped when it is present.
@@ -170658,7 +170658,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7391 / 0 (one sc
 
 ## Item 2998: SHIPPED (~1.4x on the census, more where pairs repeat; TS GQL) — one aggregate whose argument reads BOTH chain ends (`sum(a.n % 7 + z.n % 5)`, `max(z.n - a.n)`, `count(DISTINCT a.k + z.k)`), folded over distinct (start, far) pairs weighted by their walks: 2-hop `sum(...)` 281-311 -> 193-221 ms. In the `chainFoldedAggregate` slot, not `chainFoldLevels`, and why
 
-### THE CHANGE (`detectChainPairAggregate` and `pairWalks`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainPairAggregate` and `pairWalks`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `pairWalks` is item 2991's per-start level expansion, factored out to hand each reached far vertex to a visitor with
 its walk multiplicity. Each pair passing an optional end-only `WHERE` becomes one element of a weighted level for
@@ -170730,7 +170730,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7377 / 0 (no pin
     2h sum(a.n % 7 + z.n % 5)              304.4   TAKEN by item 2998 (207 ms)
 ```
 
-### THE CHANGE (`detectChainMiddleFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainMiddleFold`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Every walk binds the middle variable at its position `at`. So the multiset of its values is each vertex there
 weighted by the walks THROUGH it:
@@ -170786,7 +170786,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7267 / 0 (with t
 
 ## Item 2996: SHIPPED (~2x, TS Gremlin) — `V()[.hasLabel(L)].outE(T)|inE(T).groupCount().by(k)`, an EDGE-property histogram, tallied off the adjacency buckets in the generic walk's own order: 36-40 -> 16.5-22 ms. Census-2994 row. A smaller win than its siblings, and why is recorded
 
-### THE CHANGE (`packages/gremlin/src/executor/edge-key-group-count.ts`, new; wired after item 2995)
+### THE CHANGE (`packages/gremlin/src/executor/aggregate/edge-key-group-count.ts`, new; wired after item 2995)
 
 Starts are taken in candidate order (`graph.vertices`, or the label's bucket), and each start's own bucket for the
 ONE type in insertion order. That is the generic pipeline's order, so first-seen KEY ORDER matches; the tests
@@ -170832,7 +170832,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7231 / 0; gremli
 
 ## Item 2995: SHIPPED (~8.5x, TS Gremlin) — `V()[.hasLabel(L)].local(<one hop>.limit(n) | .range(a, b)).count()` as Σ clamp(degree − a, 0, b − a) from item 2989's bucket degree: `local(out('E').limit(2)).count()` 29.8-30.2 -> 3.4-3.6 ms. Census-2994 row
 
-### THE CHANGE (`packages/gremlin/src/executor/local-range-count.ts`, new; wired after item 2994)
+### THE CHANGE (`packages/gremlin/src/executor/order/local-range-count.ts`, new; wired after item 2994)
 
 Per start, the local slice keeps `clamp(degree − a, 0, b − a)` of its neighbours (`max(degree − a, 0)` for an open
 `b < 0`), so the count is that sum. Each degree comes from `vertexDegreeOf` (item 2989), which carries the
@@ -170893,7 +170893,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7231 / 0; gremli
     x3 values(n).sum() (ctl)                      33.5
 ```
 
-### THE CHANGE (`packages/gremlin/src/executor/repeat-emit-count.ts`, new; wired after item 2990)
+### THE CHANGE (`packages/gremlin/src/executor/traverse/repeat-emit-count.ts`, new; wired after item 2990)
 
 The post-form `emit()` (bare, stored as an empty plan) emits each body application's output ONCE. That is
 TinkerPop's emit AFTER each iteration, and the final iteration's traversers are emitted, not doubled: the census's
@@ -170945,7 +170945,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7231 / 0; gremli
 
 ## Item 2993: SHIPPED (~4.4x, TS GQL) — item 2123's optional grouped hop count takes an EDGE filter (`OPTIONAL MATCH (a)-[r:E]->(b) WHERE <reads only r>`): `RETURN a.k, count(b)` 54-55 -> 12.3-12.6 ms. The last census-2991 row; that census is DONE
 
-### THE CHANGE (`detectOptionalGroupedHopCount`, `packages/gql/src/executor/optional-hop.ts`)
+### THE CHANGE (`detectOptionalGroupedHopCount`, `packages/gql/src/executor/optional/optional-hop.ts`)
 
 An optional clause `WHERE` reading ONLY the relationship variable filters that hop's edges, and a start whose every
 edge fails keeps its one null-padded row. That is the rule the rung already applies to a start with no edge, so the
@@ -170995,7 +170995,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7231 / 0; gremli
 
 ## Item 2992: SHIPPED (~6x, TS GQL) — a one-hop count GROUPED by the RELATIONSHIP (`MATCH (a)-[r:E]->(b) RETURN r.w, count(*)`) from one pass over the type's edge bucket: 103-104 -> 14.5-17.9 ms. Census-2991's edge-histogram row
 
-### THE CHANGE (`packages/gql/src/executor/edge-key-grouped.ts`, new)
+### THE CHANGE (`packages/gql/src/executor/aggregate/edge-key-grouped.ts`, new)
 
 Every match of a directed one-hop pattern of ONE named type is exactly one edge of that type whose ends fit the
 labels, so each such edge is one row, keyed by `r`. `edgesByLabel.get(T)` holds each edge of type `T` once, a
@@ -171067,7 +171067,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7085 / 0; gremli
     1h edge w histogram                116.4   TAKEN by item 2992 (16 ms)
 ```
 
-### THE CHANGE (`detectChainPairPredicateCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainPairPredicateCount`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Every walk between one (start, far) pair binds those same two nodes, so a predicate over them has one value per
 pair. Per start, a level expansion over the cached `csrFor` tables gives each reached far vertex with its walk
@@ -171115,7 +171115,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7066 / 0; gremli
 
 ## Item 2990: SHIPPED (~30x, TS Gremlin) — `V()[.hasLabel(L)].coalesce(<hops>, …).count()` from per-branch backward walk counts: `hasLabel(Q).coalesce(out.out, in).count()` 76-84 -> 2.6-2.7 ms. The last census-2988 row; that census is DONE
 
-### THE CHANGE (`packages/gremlin/src/executor/coalesce-hop-count.ts`, new; wired after `walkCountReduce`)
+### THE CHANGE (`packages/gremlin/src/executor/branch/coalesce-hop-count.ts`, new; wired after `walkCountReduce`)
 
 Per start, `coalesce` emits the traversers of its FIRST branch that emits anything. So the count is Σ over starts of
 the first NON-ZERO branch walk count.
@@ -171302,7 +171302,7 @@ start, then ONE UNLABELLED hop, with or without a far filter:
 - `in().has(age, gt 30)`;
 - `both().has(age, gt 30)`.
 
-### THE GREMLIN DEFECT (`packages/gremlin/src/executor/count-shortcut.ts`)
+### THE GREMLIN DEFECT (`packages/gremlin/src/executor/routes/count-shortcut.ts`)
 
 `startFilteredHopCount` and `bothFilteredHopCount` sum `degreeOfTypes(byType, hop.labels)` per vertex. With ZERO
 labels that sums EVERY type's bucket, so a two-type edge counts once per type. Their guards read
@@ -171376,7 +171376,7 @@ is a WRONG ANSWER in the TS Gremlin count shortcuts (`startFilteredHopCount` / `
 
 ### THE CHANGE
 
-`existsChainNodeCount` (`packages/gql/src/executor/exists-chain-count.ts`, new) sits beside item 2163's one-hop
+`existsChainNodeCount` (`packages/gql/src/executor/subquery/exists-chain-count.ts`, new) sits beside item 2163's one-hop
 closed form in `bareNodeCount`: `existsHopNodeCount(...) ?? existsChainNodeCount(...) ?? walk`. It has to go THERE.
 This `count(*)` is answered early in the ladder by `bareNodeCount`'s per-row walk, so a late slot would never be
 reached.
@@ -171425,7 +171425,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7001 / 0; gremli
 
 ## Item 2984: SHIPPED (~40x, TS GQL) — a quantified hop of depth <= 2 GROUPED by the far node, from per-length walk counts with the depth-2 self-loop correction under `trail`: `MATCH (a:Q)-[:E]->{1,2}(z:P) RETURN z.k, count(*)` 202-207 -> 4.7-5.3 ms. Census-2982's var-length row
 
-### THE CHANGE (`packages/gql/src/executor/var-length-grouped.ts`, new)
+### THE CHANGE (`packages/gql/src/executor/paths/var-length-grouped.ts`, new)
 
 Per length `1..max`, it steps walk counts forward over the cached `csrFor` table and sums the lengths `>= min` per
 end vertex, masked by the far label. Intermediate nodes of a quantified hop carry no label. `min = 0` counts each
@@ -171481,7 +171481,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6958 / 0; gremli
 
 ## Item 2983: SHIPPED (~8-22x, TS GQL) — a FAR-keyed group over START values is the start-keyed fold of the REVERSED chain: `RETURN z.k, min(a.n)` 470-489 -> 21-23 ms, `RETURN z.k, count(DISTINCT a)` 714-730 -> 82-90. Census-2982 rows two and three
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `reversedChainMatch` writes a plain one-pattern chain backwards: `(a)-[:S]->(b)-[:T]->(z)` becomes
 `(z)<-[:T]-(b)<-[:S]-(a)`. Each hop's direction is flipped, and the nodes are re-paired with their reversed hops.
@@ -171554,7 +171554,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6891 / 0; gremli
     2h min(a.n) grouped by z.k           538.4   TAKEN by item 2983 (22 ms)
 ```
 
-### THE CHANGE (`detectChainDistinctPairCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainDistinctPairCount`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 For each start, a level-by-level frontier over the cached `csrFor` tables, deduped with an epoch stamp (one
 `Int32Array`, an epoch per level). The final frontier is exactly the set of far vertices SOME walk reaches, because
@@ -171597,7 +171597,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6862 / 0; gremli
 
 ## Item 2981: SHIPPED (~11x, TS GQL) — item 2973's edge chain GROUPED by a START key with `count(*)`, from a backward walk recurrence over the edge segments: `MATCH (a)-[r1:E]->(b)-[:E]->(z) WHERE r1.w > 2 RETURN a.k, count(*)` 403-421 -> 37-38 ms. The last census-2975 row; that census is DONE
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `walksLeavingEdgeChain` is `walksFromStart`'s backward recurrence over `EdgeSegment`s. Each vertex's count of walks
 leaving it is the sum, over its kept edges of that segment, of the next position's count at the far end:
@@ -171644,7 +171644,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6848 / 0; gremli
 
 ## Item 2980: SHIPPED (~9x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the START-keyed grouped `count(*)`: 2-hop `WHERE a <> z RETURN a.k, count(*)` 413-432 -> 46-48 ms. Census-2975's start-keyed `a <> z` row
 
-### THE CHANGE (`detectChainStartGroupedFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainStartGroupedFold`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `endpointCompareOf` reads the `WHERE` and skips the key / far gate split. The backward walk counts `walks[s]` (walks
 leaving start `s`) then go through `endpointAdjust`, which gives `walks - closed(s)` for `<>` and `closed(s)` for
@@ -171690,7 +171690,7 @@ owner.
 
 ## Item 2979: SHIPPED (~108x, TS GQL) — `MATCH (a) OPTIONAL MATCH (a)-…->(z) RETURN <key on a>, count(z)` (or `count(*)`) from the start-side walk recurrence: 410-413 -> 3.7-3.8 ms. Census-2975's OPTIONAL row
 
-### THE CHANGE (`detectOptionalChainGroupedCount`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectOptionalChainGroupedCount`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 For each start `a` (the first `MATCH`'s single labelled or unlabelled node), `walksFromStart` gives its number of
 walks `f(a)` along the optional chain, and that count goes to the group of `a`'s key:
@@ -171753,7 +171753,7 @@ native `bun test` 2946 / 0. No Rust change.
 
 ## Item 2978: SHIPPED (~5.3x, TS GQL) — the grouped one-hop count (`detectGroupedHopCount`) takes a NODE as its key (`RETURN a, count(*)`), not only a property of one. With item 2977's WITH prefix this carries the in-degree histogram: `MATCH (a)<-[:E]-(z) WITH a, count(z) AS d RETURN d, count(*)` 155-157 -> 29-31 ms
 
-### THE CHANGE (`packages/gql/src/executor/grouped-hop.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/grouped-hop.ts`)
 
 `hopKeyName` resolves the key's end from a `prop` (as before) or a bare `var` naming an end. `keyOf` reads either
 the property or the vertex itself. Both walks are unchanged: the start-key degree sum and the per-edge far-key
@@ -171865,7 +171865,7 @@ native `bun test` 2946 / 0. No Rust change.
 
 ## Item 2976: SHIPPED (~7.5x, TS GQL) — item 2973's edge-variable chain GROUPED by a far-node key: `MATCH (a)-[:E]->(b)-[r:E]->(z) RETURN z.k, sum(r.w)` 629-644 -> 78-88 ms. Census-2975 row one
 
-### THE CHANGE (`detectChainGroupedEdgeFold`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainGroupedEdgeFold`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Walk counts through every segment but the last (`walkToLastSegment`, extracted from item 2973's rung, which now
 calls it too). Then each kept LAST-segment edge, carrying its source's count, lands in its far vertex's key group.
@@ -171931,7 +171931,7 @@ native `bun test` 2946 / 0. No Rust change.
     2h avg(z.n) grouped by b.k                  23.9
 ```
 
-### THE CHANGE (`detectChainGroupedFoldLevels`, `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`detectChainGroupedFoldLevels`, `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 Item 2972's three parts, as they apply to the far-keyed group:
 
@@ -171961,7 +171961,7 @@ native `bun test` 2910 / 0. No Rust change.
 
 ## Item 2974: SHIPPED (1.7x, TS GQL) — item 2973's edge-variable chain walks an UNFILTERED segment over the cached `csrFor` tables: 2-hop `sum(r.w)` 74-80 -> 43-45 ms. The two-filter `count(*)` it does not touch measured BIMODAL afterwards, with equal medians — recorded, not called flat
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `stepTableSegment` is `levelWalk`'s own step and label mask over `csrFor(graph, !forward, [type])`. A segment with
 no edge filter takes it whenever it needs no edge object: every non-last segment, and the last one under
@@ -171993,7 +171993,7 @@ native `bun test` 2910 / 0. No Rust change.
 
 ## Item 2973: SHIPPED (5-7x, TS GQL) — a chain whose RELATIONSHIP variables are read (edge filters in the `WHERE`, `count(*)` or one aggregate over the LAST relationship), from forward walk counts: 2-hop `sum(r.w)` 515-517 -> 75-76 ms, two edge filters under `count(*)` 530-540 -> 105-108. Census row two of the GQL census (item 2972). Headroom recorded: the Gremlin twin (item 2963) reaches 31 ms
 
-### THE MECHANISM (`detectChainEdgeFold` in `packages/gql/src/executor/chain-fold-levels.ts`)
+### THE MECHANISM (`detectChainEdgeFold` in `packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `edgeChainOf` reads two or more `[r:E]` segments, each one named type, `out` or `in`, and plain nodes. A `WHERE`
 is admitted only if each conjunct reads exactly ONE relationship variable, and that conjunct filters that segment's
@@ -172062,7 +172062,7 @@ native `bun test` 2910 / 0. No Rust change.
     OPTIONAL MATCH count(z)                    0.1     3h max(z.n) (ctl)                 4.0
 ```
 
-### THE MECHANISM (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE MECHANISM (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 A walk's far vertex EQUALS its start exactly when the walk is CLOSED. So after `levelWalk`, `endpointAdjust`
 subtracts each start's closed walks from `u` (`neq`), or keeps only those (`eq`). The comparison is element
@@ -172108,7 +172108,7 @@ native `bun test` 2838 / 0. No Rust change.
 
 ## Item 2971: SHIPPED (~70x, TS Gremlin) — item 2911's fused `coalesce(values…)` projection takes a `constant(c)` option, the default-value spelling: `out()x2.coalesce(values(k), constant(-1)).sum()` 418-423 -> 5.8-6.1 ms, its rows 458-473 -> 18.5-19.5. Census 7 is DONE
 
-### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/traverse/hop-chain-values.ts`)
 
 `coalesce` takes the first option that yields, and a `constant` ALWAYS yields, so the pick stops there with `c`.
 Options are checked IN ORDER: a `constant` first wins over every key, which a mutant checking it last fails on.
@@ -172193,7 +172193,7 @@ native `bun test` 2470 / 0. No Rust change.
 
 ## Item 2969: SHIPPED (~230x, TS Gremlin) — `optional(<single hop>)` segments under `count()` ride item 2963's forward walk count, and an UNFILTERED segment walks the cached slot tables: `out()x2.optional(out()).count()` 729-737 -> 3.2 ms
 
-### THE MECHANISM (`packages/gremlin/src/executor/edge-filtered-chain-count.ts`)
+### THE MECHANISM (`packages/gremlin/src/executor/traverse/edge-filtered-chain-count.ts`)
 
 `optional(hop)` passes a traverser through UNCHANGED when the hop yields nothing. So in the forward recurrence
 each kept edge adds `C(v)` to its far end, and a vertex with NO kept edge adds `C(v)` to ITSELF. An `optional`
@@ -172333,7 +172333,7 @@ native `bun test` 2470 / 0. No Rust change.
 
 ## Item 2966: SHIPPED (~40x, TS Gremlin) — the friends-of-friends `[dedup().]groupCount().by(k)` after `where(neq|eq(tag))`, keyed in the generic pipeline's FIRST-SEEN order: `fof.groupCount().by(k)` 320-334 -> 7.5-9.3 ms. The last open row of census 6
 
-### THE MECHANISM (`orderedGroupCount` in `packages/gremlin/src/executor/tagged-neq-count.ts`)
+### THE MECHANISM (`orderedGroupCount` in `packages/gremlin/src/executor/branch/tagged-neq-count.ts`)
 
 The far-vertex weights are item 2962's. They give every key's TOTAL; only the ORDER needs a walk, because a
 groupCount's Map shows first-seen order and the walk-count rungs reproduce it (items 2943, 2947).
@@ -172411,7 +172411,7 @@ native `bun test` 2470 / 0. No Rust change.
 
 ## Item 2964: SHIPPED (~250x, TS Gremlin) — `V()[.hasLabel].<hops or unions of single hops>.dedup().count()` from a REACHABLE SET: `union(out(E), in(E)).dedup().count()` 101-104 -> 0.4 ms. FOUND: `out()x3.dedup().count()` (72-77 ms) is answered by an EARLIER rung before this one is reached — ~~a precedence item~~ item 2965 (1.1 ms, that rung's loop rewritten, no reorder)
 
-### THE MECHANISM (`packages/gremlin/src/executor/reachable-dedup-count.ts`)
+### THE MECHANISM (`packages/gremlin/src/executor/aggregate/reachable-dedup-count.ts`)
 
 `dedup()` over vertices keeps each reached vertex once, so the answer is the size of the last frontier, and a
 frontier is a SET: `next[w] = 1` for every `w` that one alternative reaches from a member. A segment is one hop,
@@ -172447,7 +172447,7 @@ native `bun test` 2470 / 0. No Rust change.
 
 ## Item 2963: SHIPPED (~6x, TS Gremlin) — an EDGE-FILTERED hop chain under `count()`, `V()[.hasLabel].<segments>.count()` where a segment is `<edge hop>.has(k, p)*.<move>` or a vertex hop and at least one segment filters: `outE.has(w,gt).inV` x2 `count()` 175-184 -> 30-31 ms. Item 1956 had fused only the ONE-hop form
 
-### THE MECHANISM (`packages/gremlin/src/executor/edge-filtered-chain-count.ts`)
+### THE MECHANISM (`packages/gremlin/src/executor/traverse/edge-filtered-chain-count.ts`)
 
 Forward walk counts. `C_0(s) = 1` for a start, and each edge a segment keeps adds its source's count to its far
 end. Segments pair `outE` with `inV`, `inE` with `outV`, and `bothE` with `otherV`. `bothE` reads the out bucket
@@ -172491,7 +172491,7 @@ native `bun test` 2470 / 0. No Rust change.
 
 ## Item 2962: SHIPPED (~60x, TS Gremlin) — the friends-of-friends TAILS: `as(a).<2-4 hops>.where(neq(a) | eq(a))` then `dedup().count()` or `[dedup().]values(k).<sum|mean|min|max>()`, from far-vertex weights: `fof.dedup().count()` 280-292 -> 4.7-4.8 ms, `fof.values(n).sum()` 298-326 -> 5.2-5.7. ~~`groupCount().by(k)` after the `where` (312-335) stays open~~ item 2966 (8 ms, first-seen order kept)
 
-### THE MECHANISM (`farTail` in `packages/gremlin/src/executor/tagged-neq-count.ts`)
+### THE MECHANISM (`farTail` in `packages/gremlin/src/executor/branch/tagged-neq-count.ts`)
 
 A far vertex `z` is reached by `C(z)` traversers that pass the `where`:
 
@@ -172556,7 +172556,7 @@ native `bun test` 2470 / 0. No Rust change.
     as(a) x2 select(a).dedup().count()                 2.8   (item 2949)
 ```
 
-### THE CHANGE (`packages/gremlin/src/executor/tagged-neq-count.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/branch/tagged-neq-count.ts`)
 
 Two to four hops. The total `W_k(s)` comes from the suffix recurrence `f`. A closed walk is enumerated over the
 first `k-1` hops (`closedWalks`), and the last hop's edges back to `s` are counted. That costs d^(k-1) per start,
@@ -172593,7 +172593,7 @@ native `bun test` 2470 / 0. No Rust change.
 
 ## Item 2960: SHIPPED (~150x, TS Gremlin) — the friends-of-friends-but-not-me count, `V()[.hasLabel].as(t).<hop>.<hop>.where(neq(t) | eq(t)).count()`, from the adjacency without walking: 257-294 -> 1.7-2.0 ms. AND the Gremlin emitter now writes the bare `where(eq|neq('<tag>'))`, verified against the native parser, so the fuzzer covers it
 
-### THE MECHANISM (`packages/gremlin/src/executor/tagged-neq-count.ts`)
+### THE MECHANISM (`packages/gremlin/src/executor/branch/tagged-neq-count.ts`)
 
 A two-hop walk from `s` returns to `s` exactly when its second hop leads back. So:
 
@@ -172748,7 +172748,7 @@ native `bun test` 2465 / 0. No Rust change.
 
 ## Item 2957: SHIPPED (~500x, TS Gremlin) — `<vertex hops>.dedup().values(k).<sum|mean|min|max>()` takes item 2951's walk-count rung with each reached vertex weighted ONCE: `out()x3.dedup().values(n).sum()` 946-975 -> 1.8-1.9 ms. AND the Gremlin fuzzer now compares a float `sum` / `mean` to item 2401's precision contract, which it never did
 
-### THE CHANGE (`packages/gremlin/src/executor/walk-count-reduce.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/aggregate/walk-count-reduce.ts`)
 
 A bare `dedup()` (no `by`, no labels) after one or more vertex hops keeps each reached vertex once, so the weight
 `C(v)` becomes 1 wherever it is non-zero. The fold's exactness gate makes that sum's order irrelevant, so the
@@ -172795,7 +172795,7 @@ native `bun test` 2465 / 0. No Rust change.
 
 ## Item 2956: SHIPPED (~240x, TS Gremlin) — the tagged walk-count rung (items 2943-2950) takes a `both` run: `as(a).both().both().select(a).groupCount().by(k)` 799-802 -> 3.1-3.6 ms, with every tail, at start and middle tags
 
-### THE CHANGE (`packages/gremlin/src/executor/tagged-start-group-count.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/branch/tagged-start-group-count.ts`)
 
 A uniform run of `both(L)` hops reads two slot tables, out then in, through all three walks:
 
@@ -172899,7 +172899,7 @@ native `bun test` 2465 / 0. No Rust change.
     hasLabel(Q) x3 values(n).sum()                  50.1
 ```
 
-### THE CHANGE (`packages/gremlin/src/executor/walk-count-reduce.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/aggregate/walk-count-reduce.ts`)
 
 An edge hop last (`outE` / `inE` / `bothE`), after at least one vertex hop: a bare `V().outE()` is the one-hop
 edge walks' shape and stays theirs. Every edge leaving, entering or touching a vertex `v` is reached `C(v)`
@@ -173052,7 +173052,7 @@ FIXED: `taggedStartGroupCount` declines a hop naming other than one label on a g
 The regression test runs every tail of the rung (groupCount, group-count, sum, max, dedup-count, group-sum) at
 start and middle tags, over `out()` and `out('E','F')`, on a graph with a two-label edge.
 
-### THE NEW RUNG (`packages/gremlin/src/executor/walk-count-reduce.ts`)
+### THE NEW RUNG (`packages/gremlin/src/executor/aggregate/walk-count-reduce.ts`)
 
 `V()[.hasLabel(L)].<2+ hops>.values(k).<sum|mean|min|max>()`, where some hop is `both` or names other than one
 label. Those are exactly the chains `hop-chain-values.ts` declines, so this rung, tried before that walk (in
@@ -173182,7 +173182,7 @@ native `bun test` 2465 / 0. No Rust change.
     x3 fold().unfold().count()                            996.6   item 2953 (0.0)
 ```
 
-### THE CHANGE (`packages/gremlin/src/executor/tagged-start-group-count.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/branch/tagged-start-group-count.ts`)
 
 - `min` / `max` (`firstSeenExtreme`): a walk count only repeats a value, and repeating a value cannot move an
   extreme. So the rung reduces each SELECTED vertex once, with `aggregateComparable`'s rules: nulls and absent
@@ -173251,7 +173251,7 @@ Everything else returns `undefined` and the generic pipeline runs:
 It reproduces the generic `aggregateNumber`: an absent key and a stored null contribute nothing, and no numeric
 value answers `null`.
 
-### THE CHANGE (`packages/gremlin/src/executor/tagged-start-group-count.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/branch/tagged-start-group-count.ts`)
 
 `tailOf` parses what follows the `select`: the existing groupCount / `group().by(k).by(count())` tails, or
 `values(k)` + a global `sum` / `mean`. `exactWeightedReduce` folds the weighted pairs the groupCount tally already
@@ -173301,7 +173301,7 @@ lexicographic enumeration (starts by id, neighbours in adjacency order). A depth
 skips a `(vertex, depth)` pair already expanded, because that pair's first expansion was earlier and reached
 every `b` this one would. So the sweep costs `O(pre · E)`, not the walk count.
 
-### THE CHANGE (`packages/gremlin/src/executor/tagged-start-group-count.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/branch/tagged-start-group-count.ts`)
 
 `shapeOf` takes hops before the `as` tag, all the same direction and edge labels as the hops after it.
 `middlePairs` yields `[b.k, P(b)·S(b)]` in first-seen order. Zero pre-hops is item 2943's start loop, unchanged.
@@ -173857,7 +173857,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; native `bun test` 2464 / 0. No 
 
 ## Item 2936: SHIPPED (70-340x, TS GQL) — the far-variable level folds take a `WHERE` conjunct on the START node, as a per-start seed in `levelWalk`: 3-hop `WHERE a.n > 25000 RETURN z.k AS g, sum(z.n)` 1102-1126 -> 7.9-8.8 ms, ungrouped `sum` 1031-1072 -> 3.8-4.3, a start and a far conjunct together 1467-1514 -> 4.3-4.7, item 2920's ordered page 1005-1007 -> 12.7-14.4. A conjunct on a MIDDLE node still declines (782-804, unchanged)
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 - `levelWalk` takes an optional `startKeep`. A start it rejects seeds 0, so none of its walks count. The one-level
   in-degree shortcut is skipped when a keep is present, since it never tests the start.
@@ -173932,7 +173932,7 @@ aggregate in the key position. `bun run fuzz` passed throughout: no generated sh
 Items 2925 and 2928 (the other rungs that take a key item) were not affected: both test `cret.projection.items[i].isAgg`
 before admitting a key.
 
-### THE FIX (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE FIX (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `detectChainGroupedLevels` declines when `hasAggregate(keySource)` (`scalars.ts`), which sees a nested aggregate too
 (`sum(z.n) + 1`).
@@ -174007,7 +174007,7 @@ and `distinctVectors` extracted); gql `bun test` 6355 / 0; gremlin 3205 / 0; `bu
 
 ## Item 2933: SHIPPED (45-100x, TS GQL) — the start / middle-keyed grouped fold takes a `WHERE` whose conjuncts each read the KEY's node or the FAR node: 3-hop `WHERE z.n > 25000 RETURN a.k AS g, sum(z.n)` 2047-2064 -> 16.2-20.1 ms, `WHERE a.n > 25000` 1041-1054 -> 21.9-23.4, both kinds at once 1943-1953 -> 22.6-23.4, a middle key filtered on itself 1375-1403 -> 16.6-17.0, `count(*)` behind a start filter 812-821 -> 8.2-10.7. A conjunct on ANOTHER node still declines (1828-1958, unchanged). AND item 2932's routing trick in item 2888's tests had to move (below)
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`, `detectChainStartGroupedFold`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`, `detectChainStartGroupedFold`)
 
 `keyAndFarGates` splits the match's `WHERE` into AND-conjuncts by the ONE variable each reads. Every walk through a
 key vertex shares a key conjunct's value, and every walk ending at a far vertex shares a far conjunct's, so each can
@@ -174139,7 +174139,7 @@ The key's node, at chain position `at`, splits the chain:
 
 At `at = 0` every one of these reduces to the start-keyed rung, so this is one rung, not two.
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`, `detectChainStartGroupedFold`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`, `detectChainStartGroupedFold`)
 
 The key may read any chain node except the far one (`positionOf`). The closure computes `sufLevels`, `sufLabel` and
 `prefix`, and weights each keyed vertex by `p`. The per-vertex accumulation moved into `accumulateVertex`, because
@@ -174247,7 +174247,7 @@ ONLY PLAIN NUMBERS ARE FOLDED. A string, a NaN or a `-0` hands the whole query b
 
 GQL cannot COMPUTE a NaN (`0.0 / 0.0` raises, `toFloat('NaN')` is null), so only a stored value meets this.
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 - `extremaFromStart`: a separate function, so `walksFromStart`'s hot loop is untouched. It has NO far-label mask:
   seeds exist only on reached vertices, so a mutant dropping that mask was EQUIVALENT, and the mask was removed
@@ -174405,7 +174405,7 @@ native `bun test` 1478 / 0. No Rust change.
 
 ## Item 2926: SHIPPED (120-330x, TS GQL; ⚠️ IT ADMITTED AN AGGREGATE AS THE KEY, a wrong answer FIXED at item 2935) — `chainGroupedLevels` groups by a COMPUTED key reading one chain node, not only a property: 3-hop `RETURN a.n % 10 AS g, count(*)` 857-870 -> 7.0-7.1 ms, a middle-node key 869-918 -> 7.9-8.6, the `LET g = a.n % 10 … GROUP BY g` spelling 2153-2165 -> 6.2-6.7, 2-hop 229-234 -> 5.8-6.2. A key reading TWO nodes (`(a.n + z.n) % 10`) still walks the paths (1086-1135, unchanged)
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`, `detectChainGroupedLevels`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`, `detectChainGroupedLevels`)
 
 The rung resolved its key to `<node>.<prop>` and read it with `propOf`. A key reading exactly ONE chain node's
 variable (`freePredicateVars`) is a function of that vertex alone, so every walk through the vertex lands in the
@@ -174889,7 +174889,7 @@ path multiplicity `u_v` and folds `Σ u_v · x_v` (or a set fold for min / max /
 any `WHERE`, so a filter on `z` alone sent the query to the row sweep (`deepWidthReductions`, 855 ms) or the general
 path (1877 ms).
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 - `detectChainFoldLevels` reads the SHAPE from the clause without its `WHERE` (`withoutWhere`). The shared
   `chainShapeOf` still refuses one for its other callers.
@@ -174951,7 +174951,7 @@ extracting `withoutWhere` / `farGateOf`); gql `bun test` 5886 / 0; gremlin 3205 
 
 ## Item 2917: SHIPPED (33-43x) — `optional(values(key))` is a hop-chain projection: the far vertex's value at `key` when it is in the bag, else the vertex itself. 3-hop `optional(values(zz)).count()` 1583-1700 -> 48 ms, two-hop rows 418-433 -> 10-14. Exact for a stored `undefined` too: this fusion tests `key in props`, not item 2916's `present`
 
-### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/traverse/hop-chain-values.ts`)
 
 `projectionOf` gains `optional` when its plan is exactly one single-key `values`. `optionalStep` yields the sub-plan's
 results, or the traverser when there are none. `values(key)` on a vertex yields exactly when `key in props`. So
@@ -175226,7 +175226,7 @@ as a filename. They were committed by item 2085's commit `26b02ce9` (2026-11-17)
 
 ## Item 2912: SHIPPED (55x) — `choose(has(k, pred), constant(a), constant(b))` is a hop-chain projection: 3-hop `choose(has(k, gt(50)), constant(1), constant(0)).sum()` 1778-1876 -> 32-33 ms, `.groupCount()` with string constants 1739-1836 -> 40, two-hop rows 465-469 -> 10-11. A missing `else` declines
 
-### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/traverse/hop-chain-values.ts`)
 
 `projectionOf` gains `choose` when all of these hold:
 
@@ -175296,7 +175296,7 @@ change.
                   has(k,gt50).values(n).max 50.7, dedupe().count (vertices) 78.6, id().groupCount 99.5
 ```
 
-### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/traverse/hop-chain-values.ts`)
 
 `projectionOf` gains `coalesce` when EVERY option's plan is exactly `[values(oneKey)]`. `coalesceStep` takes the
 first option that yields, and `values(k)` on a vertex yields exactly when `k in props`. So `pick` is the first present
@@ -175452,7 +175452,7 @@ polymorphic sites were INSIDE the shared walk, not in the consumers. The candida
 (`valueAt`) and the `buf[k] = value` store, both in the cursor's hot loop and shared by every projection of every
 type.
 
-### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`, `stackedWalk` and `pairSlotWalk`)
+### THE CHANGE (`packages/gremlin/src/executor/traverse/hop-chain-values.ts`, `stackedWalk` and `pairSlotWalk`)
 
 - Per walk, `emits: Uint8Array` holds `!drops || vals[s] !== undefined`, and `allNumbers` records whether every
   value is a number (or undefined).
@@ -175578,7 +175578,7 @@ OPEN: `valueMap` and `project` (a map per far vertex) are still ~1.2 s on the el
 against `values(k).groupCount` 44. `label()` is the one of the four whose value is ONE scalar per far vertex, so it
 slots into the existing chain walk with no new machinery.
 
-### THE CHANGE (`packages/gremlin/src/executor/hop-chain-values.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/traverse/hop-chain-values.ts`)
 
 `projectionOf` gains `label` as `pick: (far) => labelOf(far) ?? null, drops: false, consumed: 1`. That is the
 generic step's rule for a vertex, and a far end always is one: `labelOf` takes the cached sole label, else the first
@@ -176096,7 +176096,7 @@ where the ONE-hop form read 29.3: more hops, less time. The 2-hop route reads de
 (`chainCsrFor`, `len[slot]`), not from each vertex's map. A profile put `degreeOfTypes` (the `Map.get` + `.size`) at
 73.9% of the one-hop row, and `passesLabels` + `degreeOfTypes` at 84% of the `hasLabel` row.
 
-### THE CHANGE (`packages/gremlin/src/executor/count-shortcut.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/routes/count-shortcut.ts`)
 
 `denseFilteredHopCount` walks the slots of `chainCsrFor(graph, !forward, [T])`. The REVERSE walk's `len[slot]` is
 exactly `degreeOfTypes(adjTo|adjFrom, [T])`. For each slot it:
@@ -176190,7 +176190,7 @@ trail, so every presence filter declined and fell to 3.2M element traversers.
 
 That is item 1140's class a third time: the fix was a shared reader, and a new site still did not call it.
 
-### THE CHANGE (`packages/gremlin/src/executor/count-shortcut.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/routes/count-shortcut.ts`)
 
 `reversedTrailChain` maps its trail through `hasLabel`-or-`asHasFilter` and emits the CONVERTED filters. A multi-key
 `hasKey` still returns `undefined`, because it is ANY-of and cannot be one conjunctive filter.
@@ -176516,7 +176516,7 @@ regression a MIXED workload pays. Ordered queries were run first, then the contr
 
 The sweep's check sat inside `sweepBlock`'s source loop, exactly the shape item 2889 bisected for the 2-hop rung.
 
-### THE CHANGE (`packages/gql/src/executor/chain-projection.ts`)
+### THE CHANGE (`packages/gql/src/executor/match/chain-projection.ts`)
 
 - `sweepBlock` is byte-identical to pre-2887 again: the per-source check and the `Sweep.compact` field are removed.
 - The sweep RUNNER takes the compaction. While compacting it uses `COMPACT_SWEEP_BLOCK` = 256 sources instead of
@@ -176692,7 +176692,7 @@ row into `out`, and only then applies `sortRowsByColumns`, whose heap bounds the
 deliberately admitted windows to this rung (10x faster than the lazy general path); this keeps that win and
 removes its memory cost.
 
-### THE CHANGE (`packages/gql/src/executor/chain-projection.ts`)
+### THE CHANGE (`packages/gql/src/executor/match/chain-projection.ts`)
 
 - For a LITERAL window, `detectChainOrderedProjection` registers a compaction closure (`pendingCompact`) just before
   running the walk, and clears it in a `finally`.
@@ -179405,7 +179405,7 @@ far-filter audit to shapes that return rows. Shapes with a dedicated rung alread
 `path` 22.8 / 22.7 ms, `valueMap` 16.2 / 22.2, `dedupe.values` 17.3 / 20.5, `limit(1)` 3.2 / 3.0. `seedFromIndex`
 (`index-seed.ts`) only seeds a filter that sits directly on `V()`, and a hop in front of it ends that search.
 
-### THE CHANGE (`packages/gremlin/src/executor/index-seed.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/seek/index-seed.ts`)
 
 `seedFromFarIndex` runs when `V()` (no ids) is followed by a run of 1-3 hops (`out` / `in` / `both`), then a run of
 commuting filters holding a worthwhile index seek (`seekWorthTaking`, the cheapest candidate):
@@ -179601,7 +179601,7 @@ filters on each (`vertices` 15% + the rung 13% of the profile).
 Item 661 recorded `V().out().has().count()` as a SHARED FLOOR; that stands for the UNINDEXED predicate it measured
 (`age > 44`), which this change does not touch — `seekWorthTaking` declines without an index, so the scan runs as before.
 
-### THE CHANGE (`packages/gremlin/src/executor/count-shortcut.ts`)
+### THE CHANGE (`packages/gremlin/src/executor/routes/count-shortcut.ts`)
 
 `farSeek(filters, graph)`: the cheapest worthwhile index seek among the far `has` filters (`seekWorthTaking` +
 `seedForStep`, the admission every Gremlin seek uses), or `undefined`. The single-type branch's vertex loop iterates it
@@ -180641,7 +180641,7 @@ Items 733/735/736 profiled the general matcher on it as "three comparable thirds
 and nothing else answered the shape: `hop2Projection` and `chainProjection` both refuse a quantifier (`plainRel`). So the
 lever is not a tweak to the matcher but a route that replaces all three thirds.
 
-### THE RUNG (`packages/gql/src/executor/var-length-projection.ts`)
+### THE RUNG (`packages/gql/src/executor/paths/var-length-projection.ts`)
 
 Admits: one segment; a single edge type, `->` or `<-`; a finite quantifier with `min >= 1`; nothing on the relationship;
 a plain far node (label allowed); TRAIL (the default) or WALK; any start label plus an inline start filter through
@@ -180818,7 +180818,7 @@ aggregate detector); the pair's named `compareCodePoints` at 30% and `walkRows`.
 (a string-keyed `Map.get(x.id)` into a 200,000-entry index plus a nested type lookup — `hasAnyOfTypes`, 68% of that
 fold) made it lose below degree 6. So at degree 5 the pair took the per-EDGE walk and compared two strings per edge.
 
-### THE CHANGE (`packages/gql/src/executor/hop-endpoint-extremum.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/hop-endpoint-extremum.ts`)
 
 When the pattern is a one-level chain by `chainShapeOf(m, 1)` (a plain typed hop, `->` or `<-`, label tests only), the
 fold computes reach with `levelWalk(graph, levels, startLabel)` and folds every vertex whose multiplicity is non-zero.
@@ -181225,7 +181225,7 @@ At the other end wasm is the slow side on `count 2-hop` / `count 3-hop` (a TS re
 projection rows (`project 3 columns`, `traverse 1-hop project`, `project the element`): the wasm boundary renders every
 row, item 289's "carrier" finding — not engine work. Census log: scratchpad `bench2789.log`.
 
-### THE CHANGE (`packages/gql/src/executor/optional-hop.ts`)
+### THE CHANGE (`packages/gql/src/executor/optional/optional-hop.ts`)
 
 The rung's `bump` built `valueKey(key)` — a fresh string — for every anchor (200,000) and, on the far-keyed walk, for
 every EDGE (1,000,000), then hashed it. A `Groups` bucket set now looks a PRIMITIVE key (number, string, boolean,
@@ -181254,7 +181254,7 @@ GATES. `bun test` in `packages/gql` 5833 / 0, native `bun test` 1478 / 0, `bun r
 
 ## Item 2788: SHIPPED (pure TS) — the optional grouped hop rung takes an anchor that ENDS A CHAIN, weighted by its walk multiplicity: `MATCH (a:P)-[:E]->(x:P) OPTIONAL MATCH (x)-[:E]->(z:P) RETURN x.k, count(z)` 299.3 -> 0.92 ms (~325x), `count(*)` 292.2 -> 0.49, far-keyed 310.9 -> 1.08 (20,000 x 6)
 
-### THE CHANGE (`packages/gql/src/executor/optional-hop.ts`; `chain-fold-levels.ts` exports `levelWalk` / `chainShapeOf`)
+### THE CHANGE (`packages/gql/src/executor/optional/optional-hop.ts`; `chain-fold-levels.ts` exports `levelWalk` / `chainShapeOf`)
 
 Item 2123's rung answered `MATCH (a:L) OPTIONAL MATCH (a)-[:T]->(b) RETURN <a or b>.k, count(..)` for a single-node
 first MATCH only. Behind a chain, every walk of the chain that ends at the optional anchor `x` is one incoming row, and
@@ -181320,7 +181320,7 @@ OPTIONAL MATCH" (`gql.rs`), and item 526 recorded native's refusal of a re-label
 That is an error-vs-answer divergence plus an internal TS inconsistency, registered in `cross-engine-divergences-open`
 as an OWNER DECISION (refuse in TS too, or apply the ISO reading in both). This item does not choose.
 
-### THE CHANGE (`packages/gql/src/executor/optional-hop.ts`)
+### THE CHANGE (`packages/gql/src/executor/optional/optional-hop.ts`)
 
 Both detectors now also require the optional anchor to be a BARE re-reference: no label (`hop.start.label ===
 undefined`) and `plainNode` (no inline properties, no inline WHERE). A conditioned anchor declines to the general path,
@@ -181347,7 +181347,7 @@ Pure TS, 20,000 x 6, 14 reps with the first 3 dropped, median: keyed on the STAR
 The rung refused both: "THE KEY MUST BE ON THE START: keyed anywhere else the count is not a per-start quantity and this
 recurrence cannot express it." True of ONE recurrence. Native item 2731 answers the middle key as `prefix(x) * suffix(x)`.
 
-### THE CHANGE (`packages/gql/src/executor/chain-fold-levels.ts`)
+### THE CHANGE (`packages/gql/src/executor/aggregate/chain-fold-levels.ts`)
 
 `keyedWalkCounts(graph, levels, startLabel, at)`: per vertex at chain position `at`, the number of label-satisfying walks
 of the whole chain THROUGH it — the start's own walk count at `at === 0` (unchanged); otherwise `levelWalk` over
@@ -181405,7 +181405,7 @@ half is wrong — the plain grouped count DROPS an anchor with no qualifying edg
 group at `count(b) = 0` — so `count(b)` belonged to NO rung. (The keyless optional counts read 0.00-0.04 ms on TS: a
 result cache served them, so they price nothing.)
 
-### THE CHANGE (`packages/gql/src/executor/optional-hop.ts`)
+### THE CHANGE (`packages/gql/src/executor/optional/optional-hop.ts`)
 
 `hopKeyedCountStar` also accepts `count(b)` of exactly the FAR variable (non-DISTINCT, one bare-variable argument) and
 reports `countsFar`; the walk then adds an anchor's DEGREE where `count(*)` adds `max(1, degree)` — a zero still OPENS

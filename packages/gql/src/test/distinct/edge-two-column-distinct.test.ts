@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { edgeDistinct2RunsForTest } from '../../executor/edge-key-grouped.js';
+import { edgeDistinct2RunsForTest } from '../../executor/aggregate/edge-key-grouped.js';
 import { validPage } from '../../fixtures/validPage.js';
 import { query } from '../../index.js';
 

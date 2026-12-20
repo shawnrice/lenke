@@ -9,8 +9,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { denseWeights } from '../../executor/degree-where-count.js';
-import { edgeFilterWalkCount } from '../../executor/edge-filter-walk-count.js';
+import { denseWeights } from '../../executor/branch/degree-where-count.js';
+import { edgeFilterWalkCount } from '../../executor/traverse/edge-filter-walk-count.js';
 import {
   V,
   bothE,

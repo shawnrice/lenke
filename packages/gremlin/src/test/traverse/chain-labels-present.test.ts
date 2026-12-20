@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { chainLabelsPresent } from '../../executor/hop-chain-values.js';
+import { chainLabelsPresent } from '../../executor/traverse/hop-chain-values.js';
 
 /*
  * Item 2507: THE ONLY GATE THAT CAN CATCH A MUTATION OF THIS CHECK.

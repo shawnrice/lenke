@@ -3,7 +3,7 @@ import { describe, expect, it } from 'bun:test';
 import { Graph } from '@lenke/core';
 import type { Edge, Vertex } from '@lenke/core';
 
-import { cyclicPathShortcut } from '../../executor/cyclic-path-shortcut.js';
+import { cyclicPathShortcut } from '../../executor/routes/cyclic-path-shortcut.js';
 import {
   V,
   count,

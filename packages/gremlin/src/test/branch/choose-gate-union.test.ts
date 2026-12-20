@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeChooseGateAsUnion } from '../../executor/choose-gate-union.js';
+import { normalizeChooseGateAsUnion } from '../../executor/branch/choose-gate-union.js';
 import {
   V,
   as_,

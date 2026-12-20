@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { carriedWhere, loopInvariantWhere } from '../../executor/hop-projection.js';
+import { carriedWhere, loopInvariantWhere } from '../../executor/match/hop-projection.js';
 import { parsePredicate } from '../../parser.js';
 
 /**

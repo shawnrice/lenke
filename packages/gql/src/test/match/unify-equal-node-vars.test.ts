@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { unifyEqualNodeVars } from '../../executor/unify-equal-node-vars.ts';
+import { unifyEqualNodeVars } from '../../executor/match/unify-equal-node-vars.ts';
 import { query } from '../../index.ts';
 import { parse } from '../../parser.ts';
 

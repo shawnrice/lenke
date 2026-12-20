@@ -11,7 +11,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { valuesIsShortcut } from '../../executor/node-values.js';
+import { valuesIsShortcut } from '../../executor/routes/node-values.js';
 import {
   dedupe,
   gt,

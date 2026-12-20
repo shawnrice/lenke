@@ -9,7 +9,10 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { edgeAggRunsForTest, edgeKeyCountRunsForTest } from '../../executor/edge-key-grouped.js';
+import {
+  edgeAggRunsForTest,
+  edgeKeyCountRunsForTest,
+} from '../../executor/aggregate/edge-key-grouped.js';
 import { query } from '../../index.js';
 
 const g = new Graph();

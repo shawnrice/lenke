@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { normalizeSumCoalesceZero } from '../../executor/sum-coalesce-zero.js';
+import { normalizeSumCoalesceZero } from '../../executor/aggregate/sum-coalesce-zero.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

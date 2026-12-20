@@ -7,8 +7,8 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { detectChainExistsFarCount } from '../../executor/chain-exists-far.js';
 import { compileClause, compileLinear } from '../../executor/rewrites.js';
+import { detectChainExistsFarCount } from '../../executor/subquery/chain-exists-far.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

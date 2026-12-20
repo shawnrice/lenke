@@ -17,7 +17,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gql/src/executor/acyclic-count.ts
+SRC=$ROOT/packages/gql/src/executor/paths/acyclic-count.ts
 PRISTINE=$ROOT/crates/lenke-engine/target/acyclic-count.pristine.2002.ts
 
 # **THE PARITY TEST READS THE BUILT DIST, NOT `src`** ([[fuzzers-read-built-dists]]): it lives in

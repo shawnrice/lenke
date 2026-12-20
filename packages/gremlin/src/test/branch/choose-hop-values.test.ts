@@ -24,7 +24,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { chooseHopValues } from '../../executor/choose-hop-values.js';
+import { chooseHopValues } from '../../executor/branch/choose-hop-values.js';
 import {
   both,
   choose,

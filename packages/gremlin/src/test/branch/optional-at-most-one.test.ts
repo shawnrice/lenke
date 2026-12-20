@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeOptionalAtMostOneBeforeCount } from '../../executor/optional-at-most-one.js';
+import { normalizeOptionalAtMostOneBeforeCount } from '../../executor/branch/optional-at-most-one.js';
 import {
   E,
   V,

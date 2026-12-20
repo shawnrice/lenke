@@ -10,9 +10,9 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { hopChainValuesShortcut } from '../../executor/hop-chain-values.js';
 import { toArray } from '../../executor/index.js';
-import { isVertexFilterStep } from '../../executor/start-filtered-hop-values.js';
+import { hopChainValuesShortcut } from '../../executor/traverse/hop-chain-values.js';
+import { isVertexFilterStep } from '../../executor/traverse/start-filtered-hop-values.js';
 import { V, count, has, hasLabel, identity, out, sum, traversal, values } from '../../index.js';
 
 const N = 30;

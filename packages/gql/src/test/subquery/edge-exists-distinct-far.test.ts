@@ -7,11 +7,11 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
+import { compileLinear } from '../../executor/rewrites.js';
 import {
   detectEdgeExistsDistinctFar,
   numericEdgeTest,
-} from '../../executor/edge-exists-distinct.js';
-import { compileLinear } from '../../executor/rewrites.js';
+} from '../../executor/subquery/edge-exists-distinct.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

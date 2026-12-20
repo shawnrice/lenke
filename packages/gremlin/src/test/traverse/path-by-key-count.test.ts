@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizePathByKeyCount } from '../../executor/path-by-key-count.js';
+import { normalizePathByKeyCount } from '../../executor/traverse/path-by-key-count.js';
 import {
   V,
   both,

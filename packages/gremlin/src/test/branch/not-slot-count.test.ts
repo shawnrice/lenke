@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { notSlotRunsForTest } from '../../executor/degree-where-count.js';
+import { notSlotRunsForTest } from '../../executor/branch/degree-where-count.js';
 import {
   count,
   filter,

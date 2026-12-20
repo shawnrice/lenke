@@ -18,7 +18,7 @@ set -u
 # are repo-relative, which is what lets one script drive both the gql suites and the pristine copy
 # under `crates/lenke-engine/target/` (gitignored, and it survives the reboot a runaway mutant can
 # force).
-SRC=packages/gql/src/executor/var-length-count.ts
+SRC=packages/gql/src/executor/paths/var-length-count.ts
 PRISTINE=crates/lenke-engine/target/post-varlen-1979.ts
 # item 1979 put the seek in a SECOND file, so both are restored per mutant.
 SRC2=packages/gql/src/executor/matching.ts

@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { fusableProjectedTail } from '../../executor/aggregation.js';
-import { CURSOR_CHUNK } from '../../executor/walk-cursor.js';
+import { CURSOR_CHUNK } from '../../executor/routes/walk-cursor.js';
 import { V, fold, out, tail, toArray, traversal, values, identity } from '../../index.js';
 
 const build = (m: number, fan: readonly number[]): Graph => {

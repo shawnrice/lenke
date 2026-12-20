@@ -14,7 +14,7 @@
 # VERDICT READS STDOUT+STDERR, NOT THE EXIT CODE ALONE — `bun test` reports to STDERR.
 set -u
 
-SRC=packages/gremlin/src/executor/count-shortcut.ts
+SRC=packages/gremlin/src/executor/routes/count-shortcut.ts
 PRISTINE=crates/lenke-engine/target/post-countshortcut-1983.ts
 STAMP=$(date +%s)
 LOG=/tmp/claude-1000/-home-shawn-projects-pl-graph/d06c85fd-9834-4f74-aceb-aa3f731dd30d/scratchpad/mutants-1983-$STAMP.log

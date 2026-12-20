@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { walkCountReduce } from '../../executor/walk-count-reduce.js';
+import { walkCountReduce } from '../../executor/aggregate/walk-count-reduce.js';
 import {
   V,
   count,

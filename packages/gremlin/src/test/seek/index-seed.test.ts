@@ -2,8 +2,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { seedFromIndex } from '../../executor/index-seed.js';
 import { run } from '../../executor/index.js';
+import { seedFromIndex } from '../../executor/seek/index-seed.js';
 import { createTestTinkerGraph } from '../../fixtures/createTestTinkerGraph.js';
 import { between, eq, gt, inside, startsWith, within } from '../../predicates.js';
 import { E, count, dedupe, group, has, hasLabel, out, sum, tail, V, values } from '../../steps.js';

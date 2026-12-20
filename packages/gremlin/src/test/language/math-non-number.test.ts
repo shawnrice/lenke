@@ -12,7 +12,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { mathValuesReduce } from '../../executor/math-values-reduce.js';
+import { mathValuesReduce } from '../../executor/aggregate/math-values-reduce.js';
 import {
   V,
   as_,

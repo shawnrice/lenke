@@ -4,6 +4,11 @@ There are too many tests here for colocation to help, so they live in one tree s
 they exercise. A file's name is unchanged from when it sat next to the code, so a doc that cites
 `foo.test.ts` by name still finds it.
 
+The executor uses the same folder names. When a test in `test/<area>/` fails, the specialized
+route that answered is most likely in `executor/<area>/`; a file whose name matches the test's
+is the first place to look. The shared machinery (compile, core, rows, predicates and the like)
+stays at the top of `executor/`.
+
 | Folder        | What it covers                                                                              |
 | ------------- | ------------------------------------------------------------------------------------------- |
 | `conformance` | Whole-language suites: the TCK, the fuzzer, reported bugs, invariants, hardening            |

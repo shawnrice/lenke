@@ -5,7 +5,7 @@ import type { Vertex } from '@lenke/core';
 
 import type { Projection } from '../../ast.js';
 import type { CProjection } from '../../executor/core.js';
-import { farPropRow } from '../../executor/hop-projection.js';
+import { farPropRow } from '../../executor/match/hop-projection.js';
 import { query } from '../../index.js';
 
 /**

@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { run } from '../../executor/index.js';
-import { coalesceZeroSumSplit } from '../../executor/skip-count.js';
+import { coalesceZeroSumSplit } from '../../executor/order/skip-count.js';
 import {
   V,
   coalesce,

@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeScanResidualsForTest } from '../../executor/node-values.js';
+import { edgeScanResidualsForTest } from '../../executor/routes/node-values.js';
 import {
   count,
   dedupe,

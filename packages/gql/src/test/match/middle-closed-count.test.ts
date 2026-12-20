@@ -11,7 +11,7 @@ import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
 import type { CClause } from '../../executor/core.js';
-import { detectMiddleClosedCount } from '../../executor/middle-closed-count.js';
+import { detectMiddleClosedCount } from '../../executor/match/middle-closed-count.js';
 import { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

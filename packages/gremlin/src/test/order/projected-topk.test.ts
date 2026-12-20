@@ -12,7 +12,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { fusableProjectedTopK } from '../../executor/aggregation.js';
-import { CURSOR_CHUNK } from '../../executor/walk-cursor.js';
+import { CURSOR_CHUNK } from '../../executor/routes/walk-cursor.js';
 import { V, limit, order, out, toArray, traversal, values, identity } from '../../index.js';
 
 const mixed = (i: number): unknown => {

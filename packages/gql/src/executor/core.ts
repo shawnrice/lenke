@@ -25,7 +25,7 @@ import type {
   TypeTest,
 } from '../ast.js';
 import { labelsMatch, matchesLabel } from '../graph-queries.js';
-import { soleLabelIndex } from './labels-index.js';
+import { soleLabelIndex } from './seek/labels-index.js';
 
 /**
  * The executor turns a parsed `Query` into result rows by *pattern matching*:
@@ -6584,7 +6584,6 @@ import {
   uniformEqChain,
   uniformIdEqChain,
 } from './expr-analysis.js';
-import type { AlwaysRowsFn, RowsFn } from './hop-projection.js';
 // Imported at FUNCTION level like the other detectors — this module and `executor` import
 // each other, which the existing comment on the shortcuts import explains is safe.
 // Count / reachability fast-paths (see executor/shortcuts.ts) — this back-edge and
@@ -6600,11 +6599,12 @@ import {
   twoHopSide,
 } from './hop-sides.js';
 import type { OneHopSide, ThreeHopSide, TwoHopSide } from './hop-sides.js';
+import type { AlwaysRowsFn, RowsFn } from './match/hop-projection.js';
+import { sizeOfLabelsCall } from './match/size-of-labels.js';
 import { compareTruth, valueIsTypedTy } from './predicates.js';
 import { COUNT_FOLD, FOLDED, extremumFold, foldFor } from './projection.js';
 import { columnName, valueKey } from './rows.js';
-import { whereHopExists } from './scratch-hop-exists.js';
 import type { ReachFn } from './shortcuts.js';
-import { sizeOfLabelsCall } from './size-of-labels.js';
+import { whereHopExists } from './subquery/scratch-hop-exists.js';
 import { propOf } from './values.js';
 import { isEdge, isElement, isVertex } from './values.js';

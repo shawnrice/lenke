@@ -17,7 +17,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gremlin/src/executor/node-values.ts
+SRC=$ROOT/packages/gremlin/src/executor/routes/node-values.ts
 LIVE='  if (steps.length <= 2) {'
 DEAD='  if (steps.length <= 2 || true) { // AB-ARM-DEAD-2021'
 # VERIFIED AGAINST THE SCREEN'S OWN SHAPE LIST. My first draft named 'scan: fold' and

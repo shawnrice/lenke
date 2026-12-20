@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { localValueExtremumRunsForTest } from '../../executor/local-value-extremum.js';
+import { localValueExtremumRunsForTest } from '../../executor/aggregate/local-value-extremum.js';
 import {
   V,
   both,

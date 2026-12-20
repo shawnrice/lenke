@@ -23,7 +23,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=${MSRC:-$ROOT/packages/gremlin/src/executor/count-shortcut.ts}
+SRC=${MSRC:-$ROOT/packages/gremlin/src/executor/routes/count-shortcut.ts}
 PRISTINE=$ROOT/crates/lenke-engine/target/cfl.pristine.2087m.ts
 
 run_filter() {

@@ -23,7 +23,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph, type Vertex } from '@lenke/core';
 
-import { hopValuesCsr } from '../../executor/hop-values-csr.js';
+import { hopValuesCsr } from '../../executor/routes/hop-values-csr.js';
 import {
   aggregate,
   cap,

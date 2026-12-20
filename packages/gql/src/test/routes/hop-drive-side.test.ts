@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { hopDrivesFar } from '../../executor/hop-projection.js';
+import { hopDrivesFar } from '../../executor/match/hop-projection.js';
 import { query } from '../../index.js';
 
 // Item 232. `filteredHopWalk` always drove the pattern's START, so a one-hop projection whose

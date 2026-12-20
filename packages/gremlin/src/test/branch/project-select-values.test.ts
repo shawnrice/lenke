@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeProjectSelectValues } from '../../executor/project-select-values.js';
+import { normalizeProjectSelectValues } from '../../executor/branch/project-select-values.js';
 import {
   E,
   T,

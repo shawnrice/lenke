@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { midTagSelectRunsForTest } from '../../executor/mid-tag-select.js';
+import { midTagSelectRunsForTest } from '../../executor/branch/mid-tag-select.js';
 import {
   V,
   as_,

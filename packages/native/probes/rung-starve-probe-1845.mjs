@@ -20,7 +20,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
-const SRC = `${ROOT}/packages/gremlin/src/executor/count-shortcut.ts`;
+const SRC = `${ROOT}/packages/gremlin/src/executor/routes/count-shortcut.ts`;
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1845-cs.ts`;
 
 /** Each candidate: the call site to neutralise, and a marker proving the edit reached the dist. */

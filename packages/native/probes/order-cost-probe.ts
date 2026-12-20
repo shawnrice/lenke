@@ -139,7 +139,7 @@ const ARMS: Record<string, () => number> = {
   // next reader re-derive the mistake.
   //
   // `engineHop` (325 ms) costs NEARLY TWICE `engineValues` (170): adding a step makes the query
-  // 1.9x FASTER, because `executor/hop-values.ts` fuses `out(T).values(k)` into one walk and
+  // 1.9x FASTER, because `executor/traverse/hop-values.ts` fuses `out(T).values(k)` into one walk and
   // nothing fuses the bare hop. So `engineHop` is a pipeline-prefix of `engineValues` and NOT a
   // cost floor for it — a subset in pipeline terms is not a subset in cost terms.
   //

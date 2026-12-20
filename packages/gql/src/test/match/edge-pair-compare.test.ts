@@ -10,7 +10,7 @@ import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
 import type { CClause } from '../../executor/core.js';
-import { detectEdgePairCompareCount } from '../../executor/edge-pair-compare.js';
+import { detectEdgePairCompareCount } from '../../executor/match/edge-pair-compare.js';
 import { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

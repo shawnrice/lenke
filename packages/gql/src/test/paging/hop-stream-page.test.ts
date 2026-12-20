@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { detectHopStreamPage } from '../../executor/hop-stream-page.js';
+import { detectHopStreamPage } from '../../executor/paging/hop-stream-page.js';
 import { compileClause, compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

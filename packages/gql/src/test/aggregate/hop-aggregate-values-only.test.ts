@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { rawValueRows } from '../../executor/rel-bound-values.js';
+import { rawValueRows } from '../../executor/aggregate/rel-bound-values.js';
 import { query } from '../../index.js';
 
 const g = new Graph();

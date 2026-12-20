@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { farDrivenFits } from '../../executor/hop-projection.ts';
+import { farDrivenFits } from '../../executor/match/hop-projection.ts';
 import { farWalkFits, startWalkFits } from '../../executor/shortcuts.ts';
 
 /*

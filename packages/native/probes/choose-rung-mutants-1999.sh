@@ -16,7 +16,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gremlin/src/executor/choose-hop-values.ts
+SRC=$ROOT/packages/gremlin/src/executor/branch/choose-hop-values.ts
 PRISTINE=$ROOT/crates/lenke-engine/target/choose-hop-values.pristine.1999.ts
 TEST=src/executor/choose-hop-values.test.ts
 

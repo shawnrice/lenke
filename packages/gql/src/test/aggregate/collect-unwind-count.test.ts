@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { collectUnwindCount } from '../../executor/collect-unwind-count.js';
+import { collectUnwindCount } from '../../executor/aggregate/collect-unwind-count.js';
 import type { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

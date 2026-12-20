@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { pickedCoalesceReduceRunsForTest } from '../../executor/picked-coalesce-reduce.js';
+import { pickedCoalesceReduceRunsForTest } from '../../executor/branch/picked-coalesce-reduce.js';
 import {
   V,
   coalesce,

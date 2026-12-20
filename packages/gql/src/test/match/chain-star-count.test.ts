@@ -17,7 +17,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { chainLabelsAllVacuous } from '../../executor/chain-fold-levels.js';
+import { chainLabelsAllVacuous } from '../../executor/aggregate/chain-fold-levels.js';
 import { query } from '../../index.js';
 
 /**

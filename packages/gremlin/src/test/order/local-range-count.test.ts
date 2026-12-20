@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { normalizePlanForRun } from '../../executor/index.js';
-import { localRangeCount } from '../../executor/local-range-count.js';
+import { localRangeCount } from '../../executor/order/local-range-count.js';
 import {
   Scope,
   V,

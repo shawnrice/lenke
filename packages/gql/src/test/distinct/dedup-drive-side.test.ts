@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { dedupDrivesFar } from '../../executor/hop-projection.js';
+import { dedupDrivesFar } from '../../executor/match/hop-projection.js';
 import { query } from '../../index.js';
 
 // Item 233. A START-keyed dedup over a one-hop pattern drove the start side, so the reversed

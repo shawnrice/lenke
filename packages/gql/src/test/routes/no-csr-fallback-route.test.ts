@@ -16,8 +16,8 @@
 // three it has to get right.
 import { describe, expect, test } from 'bun:test';
 
-import { edgeDrivenBeatsNoCsrFallback } from '../../executor/hop-projection';
 import { EDGE_DRIVEN_MIN_COVERAGE } from '../../executor/labels';
+import { edgeDrivenBeatsNoCsrFallback } from '../../executor/match/hop-projection';
 
 describe('edgeDrivenBeatsNoCsrFallback', () => {
   test('UNKNOWN coverage declines, because the edge pass cannot be priced without it', () => {

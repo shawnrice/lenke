@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeSelectByKeyCount } from '../../executor/select-by-key-count.js';
+import { normalizeSelectByKeyCount } from '../../executor/branch/select-by-key-count.js';
 import {
   Pop,
   V,

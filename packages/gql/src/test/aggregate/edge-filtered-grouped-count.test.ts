@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { detectEdgeFilteredGroupedCount } from '../../executor/edge-filtered-grouped-count.js';
+import { detectEdgeFilteredGroupedCount } from '../../executor/aggregate/edge-filtered-grouped-count.js';
 import type { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

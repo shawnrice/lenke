@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeOrderPageRunsForTest } from '../../executor/edge-order-page.js';
+import { edgeOrderPageRunsForTest } from '../../executor/order/edge-order-page.js';
 import {
   E,
   has,

@@ -23,7 +23,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=${MSRC:-$ROOT/packages/gql/src/executor/count-shortcut.ts}
+SRC=${MSRC:-$ROOT/packages/gql/src/executor/routes/count-shortcut.ts}
 PRISTINE=$ROOT/crates/lenke-engine/target/cs.pristine.2106m.ts
 
 run_filter() {

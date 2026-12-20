@@ -16,7 +16,10 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Expr, Segment } from '../../ast.js';
-import { interiorConstrained, interiorPredOf } from '../../executor/interior-route-choice.js';
+import {
+  interiorConstrained,
+  interiorPredOf,
+} from '../../executor/routes/interior-route-choice.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

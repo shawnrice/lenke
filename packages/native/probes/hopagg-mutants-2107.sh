@@ -23,7 +23,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=${MSRC:-$ROOT/packages/gql/src/executor/hop-projection.ts}
+SRC=${MSRC:-$ROOT/packages/gql/src/executor/match/hop-projection.ts}
 PRISTINE=$ROOT/crates/lenke-engine/target/hp.pristine.2107m.ts
 
 run_filter() {

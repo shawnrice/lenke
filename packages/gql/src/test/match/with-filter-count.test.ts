@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { inlineWithFilterCount } from '../../executor/with-filter-count.js';
+import { inlineWithFilterCount } from '../../executor/match/with-filter-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

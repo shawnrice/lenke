@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { slicedHopDedupRunsForTest } from '../../executor/sliced-hop-dedup-count.js';
+import { slicedHopDedupRunsForTest } from '../../executor/aggregate/sliced-hop-dedup-count.js';
 import {
   V,
   both,

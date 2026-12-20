@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
-const SRC = `${ROOT}/packages/gremlin/src/executor/count-shortcut.ts`;
+const SRC = `${ROOT}/packages/gremlin/src/executor/routes/count-shortcut.ts`;
 const POST = `${ROOT}/crates/lenke-engine/target/pristine-1855-post.ts`;
 const PRE = `${ROOT}/crates/lenke-engine/target/pristine-1855-pre.ts`;
 
@@ -40,7 +40,7 @@ const claimsTwoHop = () => {
     [
       '--input-type=module',
       '-e',
-      "import { Graph } from '@lenke/core';\nimport { V, count, dedupe, out, traversal } from '../src/index.ts';\nimport { countShortcut } from '../src/executor/count-shortcut.ts';\nconst g = new Graph();\ng.addVertex({ id: 'a', labels: ['T'], properties: {} });\ng.addVertex({ id: 'b', labels: ['T'], properties: {} });\ng.addEdge({ id: 'e0', from: g.getVertexById('a'), to: g.getVertexById('b'), labels: ['E'] });\nconst r = countShortcut(traversal(V(), out('E'), out('E'), dedupe(), count()), g);\nprocess.stdout.write(r === undefined ? 'declined' : 'claimed');",
+      "import { Graph } from '@lenke/core';\nimport { V, count, dedupe, out, traversal } from '../src/index.ts';\nimport { countShortcut } from '../src/executor/routes/count-shortcut.ts';\nconst g = new Graph();\ng.addVertex({ id: 'a', labels: ['T'], properties: {} });\ng.addVertex({ id: 'b', labels: ['T'], properties: {} });\ng.addEdge({ id: 'e0', from: g.getVertexById('a'), to: g.getVertexById('b'), labels: ['E'] });\nconst r = countShortcut(traversal(V(), out('E'), out('E'), dedupe(), count()), g);\nprocess.stdout.write(r === undefined ? 'declined' : 'claimed');",
     ],
     { cwd: `${ROOT}/packages/gremlin`, encoding: 'utf8' },
   );
@@ -110,7 +110,7 @@ const arm = (which) => {
 copyFileSync(SRC, POST);
 writeFileSync(
   PRE,
-  execFileSync('git', ['show', 'HEAD:packages/gremlin/src/executor/count-shortcut.ts'], {
+  execFileSync('git', ['show', 'HEAD:packages/gremlin/src/executor/routes/count-shortcut.ts'], {
     cwd: ROOT,
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,

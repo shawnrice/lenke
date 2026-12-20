@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { existsChainOf } from '../../executor/exists-chain-count.js';
+import { existsChainOf } from '../../executor/subquery/exists-chain-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

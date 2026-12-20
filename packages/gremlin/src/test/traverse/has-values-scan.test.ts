@@ -13,7 +13,7 @@ import {
   pickScanWalk,
   seededNodeValuesShortcut,
   unindexedHasValuesShortcut,
-} from '../../executor/node-values.js';
+} from '../../executor/routes/node-values.js';
 import {
   eq,
   gte,

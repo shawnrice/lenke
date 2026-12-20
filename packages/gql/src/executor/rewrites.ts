@@ -37,9 +37,7 @@ import type {
   SortItem,
 } from '../ast.js';
 import { isSyntheticParam } from '../auto-param.js';
-import { splitAggregateExpressions } from './aggregate-expression-split.js';
-import { boundVarCountAsStar } from './bound-var-count.js';
-import { detectChainExistsFarCount } from './chain-exists-far.js';
+import { splitAggregateExpressions } from './aggregate/aggregate-expression-split.js';
 import {
   openClosedChainClauses,
   detectChainDistinctLevels,
@@ -59,18 +57,41 @@ import {
   detectChainStartGroupedFold,
   detectChainGroupedLevels,
   detectChainStarCount,
-} from './chain-fold-levels.js';
+} from './aggregate/chain-fold-levels.js';
+import { detectClosedChainSum } from './aggregate/closed-chain-sum.js';
+import { collectUnwindCount } from './aggregate/collect-unwind-count.js';
+import { constantSumAsCount } from './aggregate/constant-sum-count.js';
 import {
-  detectChainFoldedAggregate,
-  detectChainGroupedCount,
-  detectChainOrderedProjection,
-  detectChainPagedProjection,
-  detectChainProjection,
-} from './chain-projection.js';
+  detectEdgeFilteredGroupedAggregate,
+  detectEdgeFilteredGroupedCount,
+  groupedHopOrEdgeFiltered,
+} from './aggregate/edge-filtered-grouped-count.js';
+import { detectEdgeHopAggregate } from './aggregate/edge-hop-aggregate.js';
+import {
+  detectEdgeKeyGroupedCount,
+  detectEdgeTwoColumnDistinct,
+  detectEndKeyedEdgeAggregate,
+} from './aggregate/edge-key-grouped.js';
+import { detectEdgeSumDistributed } from './aggregate/edge-sum-distributed.js';
+import { detectChainEndSum } from './aggregate/end-sum-distributed.js';
+import { detectForNodeAggregate } from './aggregate/for-node-aggregate.js';
+import { detectGroupedHopAggregate, detectGroupedHopCount } from './aggregate/grouped-hop.js';
+import { detectHopProductSum } from './aggregate/hop-product-sum.js';
+import {
+  detectChainKeyEqualityCount,
+  keyEqualityOrPairCount,
+} from './aggregate/key-equality-count.js';
+import { detectMiddleAggregateGrouped } from './aggregate/middle-aggregate-grouped.js';
+import { detectMultiKeyNodeGroup } from './aggregate/multi-key-node-group.js';
+import { orientAggregateFar } from './aggregate/orient-aggregate-far.js';
+import { detectStartKeyedCollect } from './aggregate/start-keyed-collect.js';
+import { normalizeSumCoalesceZero } from './aggregate/sum-coalesce-zero.js';
+import { detectTwoKeyGroupedHop } from './aggregate/two-key-grouped-hop.js';
+import { detectTypeGroupCount } from './aggregate/type-group-count.js';
+import { detectUndirectedEdgeAggregate } from './aggregate/undirected-edge-aggregate.js';
+import { unreadWithAggregateAsCount } from './aggregate/unread-with-aggregate.js';
+import { detectWithCount } from './aggregate/with-count-histogram.js';
 import { WRITE_CLAUSES, procedureSpec } from './clauses.js';
-import { detectClosedChainSum } from './closed-chain-sum.js';
-import { collectUnwindCount } from './collect-unwind-count.js';
-import { constantSumAsCount } from './constant-sum-count.js';
 import type {
   CClause,
   CLinear,
@@ -106,30 +127,16 @@ import {
   seedPrefilter,
   withPin,
 } from './core.js';
-import { detectCountShortcut } from './count-shortcut.js';
-import { normalizeCountSubqueryTest } from './count-subquery-exists.js';
-import { detectDistinctKeyPairProjection } from './distinct-key-pair-projection.js';
-import { detectEdgeExistsCount } from './edge-exists-distinct.js';
-import { detectEdgeExistsDistinct, detectEdgeExistsDistinctFar } from './edge-exists-distinct.js';
+import { detectDistinctKeyPairProjection } from './distinct/distinct-key-pair-projection.js';
+import { detectHopDistinctEndCount } from './distinct/hop-distinct-end-count.js';
+import { detectHopValuePairDistinctCount } from './distinct/hop-value-pair-distinct.js';
+import { detectMiddleDistinctGroupedCount } from './distinct/middle-distinct-grouped.js';
+import { detectMiddleDistinctProjection } from './distinct/middle-distinct-projection.js';
 import {
-  detectEdgeFilteredGroupedAggregate,
-  detectEdgeFilteredGroupedCount,
-  groupedHopOrEdgeFiltered,
-} from './edge-filtered-grouped-count.js';
-import { detectEdgeHopAggregate } from './edge-hop-aggregate.js';
-import {
-  detectEdgeKeyGroupedCount,
-  detectEdgeTwoColumnDistinct,
-  detectEndKeyedEdgeAggregate,
-} from './edge-key-grouped.js';
-import { detectEdgePage } from './edge-page.js';
-import { detectEdgePairCompareCount } from './edge-pair-compare.js';
-import { detectEdgeSumDistributed } from './edge-sum-distributed.js';
-import { detectChainEndSum } from './end-sum-distributed.js';
-import { enforceFixedPathMode } from './enforce-fixed-path-mode.js';
-import { detectExistsKeyGroupCount } from './exists-chain-count.js';
-import { normalizeExistsEdgeCount } from './exists-edge-count.js';
-import { expandWalkQuantifier } from './expand-walk-quantifier.js';
+  detectDirectedChainDistinctCount,
+  detectUndirectedDistinctCount,
+} from './distinct/undirected-distinct-count.js';
+import { withDistinctVarCount } from './distinct/with-distinct-var-count.js';
 import {
   andExprOf,
   asLabelTest,
@@ -142,19 +149,18 @@ import {
   substituteVarsDeep,
   hasSubquery,
 } from './expr-analysis.js';
-import { foldFixedPathLength } from './fixed-path-length.js';
-import { detectFixedPathReturn } from './fixed-path-return.js';
-import { flattenNestedExists } from './flatten-nested-exists.js';
-import { inlineForInCount } from './for-in-count.js';
-import { detectForNodeAggregate } from './for-node-aggregate.js';
-import { detectForCount, detectForProjection } from './for-unwind.js';
-import { detectGroupedHopAggregate, detectGroupedHopCount } from './grouped-hop.js';
-import { detectHopCompareCount } from './hop-compare-count.js';
-import { detectHopDistinctEndCount } from './hop-distinct-end-count.js';
-import { detectHopGroupPage } from './hop-group-page.js';
-import { detectHopPageTopK } from './hop-page-topk.js';
-import { detectHopPairMemoCount } from './hop-pair-memo-count.js';
-import { detectHopProductSum } from './hop-product-sum.js';
+import { boundVarCountAsStar } from './match/bound-var-count.js';
+import {
+  detectChainFoldedAggregate,
+  detectChainGroupedCount,
+  detectChainOrderedProjection,
+  detectChainPagedProjection,
+  detectChainProjection,
+} from './match/chain-projection.js';
+import { detectEdgePairCompareCount } from './match/edge-pair-compare.js';
+import { inlineForInCount } from './match/for-in-count.js';
+import { detectForCount, detectForProjection } from './match/for-unwind.js';
+import { detectHopCompareCount } from './match/hop-compare-count.js';
 import {
   detectDistinctCount,
   detectHopDistinctProjection,
@@ -164,26 +170,20 @@ import {
   detectMultiHopAggregate,
   detectOptionalHopProjection,
   detectOptionalOrderedProjection,
-} from './hop-projection.js';
-import type { RowsFn } from './hop-projection.js';
-import { detectChainStreamPage, detectHopStreamPage } from './hop-stream-page.js';
-import { detectHopValuePairDistinctCount } from './hop-value-pair-distinct.js';
-import { detectHop1LevelPage } from './hop1-level-page.js';
+} from './match/hop-projection.js';
+import type { RowsFn } from './match/hop-projection.js';
 import {
   detectHop2FoldedAggregate,
   detectHop2GroupedCount,
   detectHop2OrderedProjection,
   detectHop2PagedProjection,
   detectHop2Projection,
-} from './hop2-projection.js';
-import { detectChainKeyEqualityCount, keyEqualityOrPairCount } from './key-equality-count.js';
-import { detectLastHopPairCount } from './last-hop-pair-count.js';
-import { mergeAdjacentMatches } from './merge-adjacent-matches.js';
-import { detectMiddleAggregateGrouped } from './middle-aggregate-grouped.js';
-import { detectMiddleClosedCount } from './middle-closed-count.js';
-import { detectMiddleDistinctGroupedCount } from './middle-distinct-grouped.js';
-import { detectMiddleDistinctProjection } from './middle-distinct-projection.js';
-import { detectMultiKeyNodeGroup } from './multi-key-node-group.js';
+} from './match/hop2-projection.js';
+import { detectLastHopPairCount } from './match/last-hop-pair-count.js';
+import { detectMiddleClosedCount } from './match/middle-closed-count.js';
+import { detectTriangleCount } from './match/triangle-count.js';
+import { unifyEqualNodeVars } from './match/unify-equal-node-vars.js';
+import { inlineWithFilterCount } from './match/with-filter-count.js';
 import {
   detectGroupedNodeAggregate,
   detectGroupedNodeCount,
@@ -192,11 +192,10 @@ import {
   detectNodeDistinctProjection,
   detectNodeProjection,
 } from './node-scan.js';
-import { dropOneRowPage } from './one-row-page.js';
-import { detectOptionalFarStartFold } from './optional-far-start-fold.js';
-import { detectOptionalGroupedHopCount, detectOptionalHopCount } from './optional-hop.js';
-import { optionalNullAntiJoinCount } from './optional-null-anti-join.js';
-import { optionalGroupedFolds } from './optional-start-grouped-fold.js';
+import { detectOptionalFarStartFold } from './optional/optional-far-start-fold.js';
+import { detectOptionalGroupedHopCount, detectOptionalHopCount } from './optional/optional-hop.js';
+import { optionalNullAntiJoinCount } from './optional/optional-null-anti-join.js';
+import { optionalGroupedFolds } from './optional/optional-start-grouped-fold.js';
 import {
   outputColumnSorts,
   sortableColumn,
@@ -204,35 +203,42 @@ import {
   sortRowsByColumns,
   withoutSortOrWindow,
 } from './ordered-rows.js';
-import { orientAggregateFar } from './orient-aggregate-far.js';
+import { detectEdgePage } from './paging/edge-page.js';
+import { detectHopGroupPage } from './paging/hop-group-page.js';
+import { detectHopPageTopK } from './paging/hop-page-topk.js';
+import { detectChainStreamPage, detectHopStreamPage } from './paging/hop-stream-page.js';
+import { detectHop1LevelPage } from './paging/hop1-level-page.js';
+import { dropOneRowPage } from './paging/one-row-page.js';
+import { dropWithOrderBeforeAggregate } from './paging/with-order-aggregate.js';
+import { enforceFixedPathMode } from './paths/enforce-fixed-path-mode.js';
+import { expandWalkQuantifier } from './paths/expand-walk-quantifier.js';
+import { foldFixedPathLength } from './paths/fixed-path-length.js';
+import { detectFixedPathReturn } from './paths/fixed-path-return.js';
+import { detectReachableShortcut } from './paths/reachability.js';
+import { detectShortestEndpointCount } from './paths/shortest-endpoint-count.js';
+import { laterChainFolds } from './paths/trail-sum.js';
+import { detectVarLengthCount } from './paths/var-length-count.js';
+import { detectVarLengthGroupedCount, detectVarLengthFarPage } from './paths/var-length-grouped.js';
+import { detectVarLengthProjection } from './paths/var-length-projection.js';
 import { predicateCannotRaise } from './predicate-raise.js';
-import { detectReachableShortcut } from './reachability.js';
+import { mergeAdjacentMatches } from './rewrite/merge-adjacent-matches.js';
+import { detectCountShortcut } from './routes/count-shortcut.js';
+import { detectHopPairMemoCount } from './routes/hop-pair-memo-count.js';
 import { columnName } from './rows.js';
 import { collectAggregates, hasAggregate } from './scalars.js';
 import { hopSeek } from './shortcuts.js';
-import { detectShortestEndpointCount } from './shortest-endpoint-count.js';
-import { detectStartKeyedCollect } from './start-keyed-collect.js';
-import { normalizeSumCoalesceZero } from './sum-coalesce-zero.js';
-import { laterChainFolds } from './trail-sum.js';
-import { detectTriangleCount } from './triangle-count.js';
-import { detectTwoKeyGroupedHop } from './two-key-grouped-hop.js';
-import { detectTypeGroupCount } from './type-group-count.js';
+import { detectChainExistsFarCount } from './subquery/chain-exists-far.js';
+import { normalizeCountSubqueryTest } from './subquery/count-subquery-exists.js';
+import { detectEdgeExistsCount } from './subquery/edge-exists-distinct.js';
 import {
-  detectDirectedChainDistinctCount,
-  detectUndirectedDistinctCount,
-} from './undirected-distinct-count.js';
-import { detectUndirectedEdgeAggregate } from './undirected-edge-aggregate.js';
-import { unifyEqualNodeVars } from './unify-equal-node-vars.js';
-import { unreadWithAggregateAsCount } from './unread-with-aggregate.js';
+  detectEdgeExistsDistinct,
+  detectEdgeExistsDistinctFar,
+} from './subquery/edge-exists-distinct.js';
+import { detectExistsKeyGroupCount } from './subquery/exists-chain-count.js';
+import { normalizeExistsEdgeCount } from './subquery/exists-edge-count.js';
+import { flattenNestedExists } from './subquery/flatten-nested-exists.js';
 import { propOf } from './values.js';
-import { detectVarLengthCount } from './var-length-count.js';
-import { detectVarLengthGroupedCount, detectVarLengthFarPage } from './var-length-grouped.js';
-import { detectVarLengthProjection } from './var-length-projection.js';
 import { withColumnParam } from './with-column-param.js';
-import { detectWithCount } from './with-count-histogram.js';
-import { withDistinctVarCount } from './with-distinct-var-count.js';
-import { inlineWithFilterCount } from './with-filter-count.js';
-import { dropWithOrderBeforeAggregate } from './with-order-aggregate.js';
 
 /**
  * Attribute a MULTI-PATTERN clause's `WHERE` conjuncts to the patterns they constrain, so the

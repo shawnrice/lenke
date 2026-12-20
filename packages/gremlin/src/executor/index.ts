@@ -14,9 +14,45 @@ import {
 } from '../ast.js';
 import { tagsObservedFrom, withSteps } from '../ast.js';
 import type { By, Plan, Predicate, Step } from '../ast.js';
-import { absenceSplit } from './absence-split.js';
-import { normalizeAggregateCapCount } from './aggregate-cap-count.js';
-import { normalizeAggregateCapUnfold } from './aggregate-cap-unfold.js';
+import { normalizeAggregateCapCount } from './aggregate/aggregate-cap-count.js';
+import { normalizeAggregateCapUnfold } from './aggregate/aggregate-cap-unfold.js';
+import { normalizeDedupeBeforeValueMap } from './aggregate/dedupe-before-projection.js';
+import { denseNeighbourExtremum } from './aggregate/dense-neighbour-extremum.js';
+import { edgeEndpointsDedupCount } from './aggregate/edge-endpoints-dedup.js';
+import { edgeKeyGroupCount } from './aggregate/edge-key-group-count.js';
+import { edgeLabelGroupCount } from './aggregate/edge-label-group-count.js';
+import { normalizeEdgeSourceDedup } from './aggregate/edge-source-dedup.js';
+import {
+  edgeSourceReduce,
+  edgeSourceTestCount,
+  edgeStepReduce,
+} from './aggregate/edge-step-reduce.js';
+import {
+  denseOrderedArrays,
+  elementGroupCount,
+  hopsOf,
+  walkWeights,
+} from './aggregate/element-group-count.js';
+import { groupEdgeValues } from './aggregate/group-edge-values.js';
+import { hopValuesDedupe } from './aggregate/hop-values-dedupe.js';
+import { localFirstReduce } from './aggregate/local-first-reduce.js';
+import { normalizeLocalSumSum } from './aggregate/local-sum-sum.js';
+// Public API of the gremlin executor.
+//
+// `run(plan, graph)` is the primary entry point — runs a plan and yields the
+// final traverser values. `toArray` and `toSet` are eager terminals.
+//
+// Implementation lives in sibling files: `runtime.ts` for shared types
+// and helpers, `dispatch.ts` for the kind-routing switch + recursive
+// `applyPlanToStream`, and per-category files (`movement.ts`, `filters.ts`,
+// `aggregation.ts`, etc.) for the step-impl generators.
+import { localValueExtremum } from './aggregate/local-value-extremum.js';
+import { normalizeMapOneToLocal } from './aggregate/map-one-to-local.js';
+import { mathValuesReduce } from './aggregate/math-values-reduce.js';
+import { reachableDedupCount } from './aggregate/reachable-dedup-count.js';
+import { slicedHopDedupCount } from './aggregate/sliced-hop-dedup-count.js';
+import { normalizeUniqueStartDedupe } from './aggregate/unique-start-dedupe.js';
+import { bare as bareStep, headOf, walkCountReduce } from './aggregate/walk-count-reduce.js';
 import {
   barrierProjectedBag,
   barrierProjectedStore,
@@ -51,71 +87,67 @@ import {
   fusedValuesTopK,
 } from './aggregation.js';
 import type { GroupReducerKind } from './aggregation.js';
-import { branchValueHop } from './branch-value-hop.js';
-import { normalizeChooseGateAsUnion } from './choose-gate-union.js';
-import { chooseHopValues } from './choose-hop-values.js';
-import { chooseTestValues } from './choose-test-values.js';
-import { chooseWalkCount } from './choose-walk-count.js';
-import { coalesceHopCount } from './coalesce-hop-count.js';
-import { coalesceHopValues } from './coalesce-hop-values.js';
-import { countShortcut, expandRepeats } from './count-shortcut.js';
-import { cyclicPathShortcut } from './cyclic-path-shortcut.js';
-import { normalizeDedupeBeforeValueMap } from './dedupe-before-projection.js';
-import { degreeWhereCount, denseWeights } from './degree-where-count.js';
-import { denseNeighbourExtremum } from './dense-neighbour-extremum.js';
+import { branchValueHop } from './branch/branch-value-hop.js';
+import { normalizeChooseGateAsUnion } from './branch/choose-gate-union.js';
+import { chooseHopValues } from './branch/choose-hop-values.js';
+import { chooseTestValues } from './branch/choose-test-values.js';
+import { chooseWalkCount } from './branch/choose-walk-count.js';
+import { coalesceHopCount } from './branch/coalesce-hop-count.js';
+import { coalesceHopValues } from './branch/coalesce-hop-values.js';
+import { degreeWhereCount, denseWeights } from './branch/degree-where-count.js';
+import { midTagSelect } from './branch/mid-tag-select.js';
+import { normalizeOptionalAtMostOneBeforeCount } from './branch/optional-at-most-one.js';
+import { optionalHopValues } from './branch/optional-hop-values.js';
+import { normalizeOrderBySelectKey } from './branch/order-by-select-key.js';
+import { pickedCoalesceReduce } from './branch/picked-coalesce-reduce.js';
+import { normalizeProjectSelectValues } from './branch/project-select-values.js';
+import { normalizeSelectByKeyCount } from './branch/select-by-key-count.js';
+import { normalizeSelectStartReversed } from './branch/select-start-reversed.js';
+import { taggedHopValues } from './branch/tagged-hop-values.js';
+import { taggedNeqCount } from './branch/tagged-neq-count.js';
+import { groupByCountKey, taggedStartGroupCount } from './branch/tagged-start-group-count.js';
+import { unionCountSplit, unionSumSplit } from './branch/union-count-split.js';
 import { applyStep } from './dispatch.js';
-import { edgeEndpointsDedupCount } from './edge-endpoints-dedup.js';
-import { edgeFilteredChainCount, optionalChainReduce } from './edge-filtered-chain-count.js';
-import { edgeFilteredHopValues } from './edge-filtered-hop-values.js';
-import { edgeKeyGroupCount } from './edge-key-group-count.js';
-import { edgeLabelGroupCount } from './edge-label-group-count.js';
-import { edgeOrderPage } from './edge-order-page.js';
-import { normalizeEdgeSourceDedup } from './edge-source-dedup.js';
-import { edgeSourceReduce, edgeSourceTestCount, edgeStepReduce } from './edge-step-reduce.js';
-import {
-  denseOrderedArrays,
-  elementGroupCount,
-  hopsOf,
-  walkWeights,
-} from './element-group-count.js';
-import { emptyLabelCut } from './empty-label-cut.js';
-import { normalizeFlatMapInline } from './flat-map-inline.js';
-import { gatedNodeValues, gatedValuesResidual } from './gated-node-values.js';
-import { gatedWalkCount } from './gated-walk-count.js';
-import { groupEdgeValues } from './group-edge-values.js';
-import { hopChainValuesShortcut } from './hop-chain-values.js';
-import { hopTail } from './hop-tail.js';
-import { hopValuesCsr } from './hop-values-csr.js';
-import { hopValuesDedupe } from './hop-values-dedupe.js';
-import type { HopValues, HopWalk } from './hop-values.js';
-import { hopValuesShortcut } from './hop-values.js';
-import { seedFromIndex, tailIsOrderFree } from './index-seed.js';
 import { hasAnyLabel } from './label-any.js';
-import {
-  labelAccessorShortcut,
-  labelHasValuesResidual,
-  labelHasValuesShortcut,
-  unindexedHasValuesResidual,
-} from './label-has-values.js';
-import { localFirstReduce } from './local-first-reduce.js';
-import { normalizeLocalLimitOneBeforeCount } from './local-limit-one.js';
-import { localRangeCount } from './local-range-count.js';
-import { normalizeLocalSumSum } from './local-sum-sum.js';
-// Public API of the gremlin executor.
-//
-// `run(plan, graph)` is the primary entry point — runs a plan and yields the
-// final traverser values. `toArray` and `toSet` are eager terminals.
-//
-// Implementation lives in sibling files: `runtime.ts` for shared types
-// and helpers, `dispatch.ts` for the kind-routing switch + recursive
-// `applyPlanToStream`, and per-category files (`movement.ts`, `filters.ts`,
-// `aggregation.ts`, etc.) for the step-impl generators.
-import { localValueExtremum } from './local-value-extremum.js';
-import { normalizeMapOneToLocal } from './map-one-to-local.js';
 import { matchStep } from './match.js';
-import { mathValuesReduce } from './math-values-reduce.js';
-import { midTagSelect } from './mid-tag-select.js';
-import type { NodeValues } from './node-values.js';
+import { edgeOrderPage } from './order/edge-order-page.js';
+import { hopTail } from './order/hop-tail.js';
+import { normalizeLocalLimitOneBeforeCount } from './order/local-limit-one.js';
+import { localRangeCount } from './order/local-range-count.js';
+import { normalizeOrderByKeyThenValues } from './order/order-by-key-values.js';
+import { projectOrderPage } from './order/project-order-page.js';
+import {
+  bothVCountSplit,
+  coalesceZeroSumSplit,
+  constantSumSplit,
+  groupCountTailSplit,
+  labelDedupeCountSplit,
+  localCountSumSplit,
+  reducerIsSplit,
+  skipCountSplit,
+  orderSumSplit,
+  pathCountSumSplit,
+} from './order/skip-count.js';
+import { vertexOrderPage } from './order/vertex-order-page.js';
+import { weightedElementTopK } from './order/weighted-element-top-k.js';
+import { weightedProjectedTopK } from './order/weighted-top-k.js';
+import {
+  fusableProjectedGroupCount,
+  groupCountShortcut,
+  groupFoldOverWalk,
+  groupOverWalk,
+  groupOverWeighted,
+  tallyProjectedGroupCount,
+} from './projection.js';
+import { absenceSplit } from './rewrite/absence-split.js';
+import { emptyLabelCut } from './rewrite/empty-label-cut.js';
+import { normalizeFlatMapInline } from './rewrite/flat-map-inline.js';
+import { countShortcut, expandRepeats } from './routes/count-shortcut.js';
+import { cyclicPathShortcut } from './routes/cyclic-path-shortcut.js';
+import { gatedNodeValues, gatedValuesResidual } from './routes/gated-node-values.js';
+import { gatedWalkCount } from './routes/gated-walk-count.js';
+import { hopValuesCsr } from './routes/hop-values-csr.js';
+import type { NodeValues } from './routes/node-values.js';
 import {
   edgeValuesShortcut,
   idSeededValuesShortcut,
@@ -133,28 +165,8 @@ import {
   seededNodeCountShortcut,
   seededNodeValuesShortcut,
   unindexedHasValuesShortcut,
-} from './node-values.js';
-import { normalizeOptionalAtMostOneBeforeCount } from './optional-at-most-one.js';
-import { optionalHopValues } from './optional-hop-values.js';
-import { normalizeOrderByKeyThenValues } from './order-by-key-values.js';
-import { normalizeOrderBySelectKey } from './order-by-select-key.js';
-import { normalizePathByKeyCount } from './path-by-key-count.js';
-import { pathHopValues } from './path-hop-values.js';
-import { pickedCoalesceReduce } from './picked-coalesce-reduce.js';
-import { projectOrderPage } from './project-order-page.js';
-import { normalizeProjectSelectValues } from './project-select-values.js';
-import {
-  fusableProjectedGroupCount,
-  groupCountShortcut,
-  groupFoldOverWalk,
-  groupOverWalk,
-  groupOverWeighted,
-  tallyProjectedGroupCount,
-} from './projection.js';
-import { normalizePropertiesValue } from './properties-value.js';
-import { normalizePureSideEffect } from './pure-side-effect.js';
-import { reachableDedupCount } from './reachable-dedup-count.js';
-import { repeatEmitCount } from './repeat-emit-count.js';
+} from './routes/node-values.js';
+import { CURSOR_CHUNK } from './routes/walk-cursor.js';
 import type { RunContext } from './runtime.js';
 import {
   evalBy,
@@ -166,35 +178,30 @@ import {
   type Traverser,
   unwrap,
 } from './runtime.js';
-import { normalizeSelectByKeyCount } from './select-by-key-count.js';
-import { normalizeSelectStartReversed } from './select-start-reversed.js';
-import {
-  bothVCountSplit,
-  coalesceZeroSumSplit,
-  constantSumSplit,
-  groupCountTailSplit,
-  labelDedupeCountSplit,
-  localCountSumSplit,
-  reducerIsSplit,
-  skipCountSplit,
-  orderSumSplit,
-  pathCountSumSplit,
-} from './skip-count.js';
-import { slicedHopDedupCount } from './sliced-hop-dedup-count.js';
+import { seedFromIndex, tailIsOrderFree } from './seek/index-seed.js';
 import { applySource } from './sources.js';
-import { startFilteredHopValues } from './start-filtered-hop-values.js';
-import { taggedHopValues } from './tagged-hop-values.js';
-import { taggedNeqCount } from './tagged-neq-count.js';
-import { groupByCountKey, taggedStartGroupCount } from './tagged-start-group-count.js';
-import { twoHopPathCount } from './two-hop-path-count.js';
-import { unionCountSplit, unionSumSplit } from './union-count-split.js';
-import { normalizeUniqueStartDedupe } from './unique-start-dedupe.js';
-import { normalizeValuesIsToHas } from './values-is-has.js';
-import { vertexOrderPage } from './vertex-order-page.js';
-import { bare as bareStep, headOf, walkCountReduce } from './walk-count-reduce.js';
-import { CURSOR_CHUNK } from './walk-cursor.js';
-import { weightedElementTopK } from './weighted-element-top-k.js';
-import { weightedProjectedTopK } from './weighted-top-k.js';
+import {
+  edgeFilteredChainCount,
+  optionalChainReduce,
+} from './traverse/edge-filtered-chain-count.js';
+import { edgeFilteredHopValues } from './traverse/edge-filtered-hop-values.js';
+import { hopChainValuesShortcut } from './traverse/hop-chain-values.js';
+import type { HopValues, HopWalk } from './traverse/hop-values.js';
+import { hopValuesShortcut } from './traverse/hop-values.js';
+import {
+  labelAccessorShortcut,
+  labelHasValuesResidual,
+  labelHasValuesShortcut,
+  unindexedHasValuesResidual,
+} from './traverse/label-has-values.js';
+import { normalizePathByKeyCount } from './traverse/path-by-key-count.js';
+import { pathHopValues } from './traverse/path-hop-values.js';
+import { normalizePropertiesValue } from './traverse/properties-value.js';
+import { normalizePureSideEffect } from './traverse/pure-side-effect.js';
+import { repeatEmitCount } from './traverse/repeat-emit-count.js';
+import { startFilteredHopValues } from './traverse/start-filtered-hop-values.js';
+import { twoHopPathCount } from './traverse/two-hop-path-count.js';
+import { normalizeValuesIsToHas } from './traverse/values-is-has.js';
 
 /**
  * Fault on a plan that is invalid whatever the data.

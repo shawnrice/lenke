@@ -14,7 +14,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { fusableProjectedOrderTail } from '../../executor/aggregation.js';
-import { CURSOR_CHUNK } from '../../executor/walk-cursor.js';
+import { CURSOR_CHUNK } from '../../executor/routes/walk-cursor.js';
 import { V, order, out, tail, toArray, traversal, values, identity } from '../../index.js';
 
 const VALS: readonly unknown[] = [0, -0, 3, -0, 0, 'a', 3, null, 7, -0, 0, 7, 'b', [1, 2]];

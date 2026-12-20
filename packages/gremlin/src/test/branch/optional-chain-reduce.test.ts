@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { optionalChainReduce } from '../../executor/edge-filtered-chain-count.js';
+import { optionalChainReduce } from '../../executor/traverse/edge-filtered-chain-count.js';
 import {
   V,
   both,

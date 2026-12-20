@@ -7,8 +7,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { denseWeights } from '../../executor/dense-weights.js';
-import { tagNeqCount } from '../../executor/tag-neq-count.js';
+import { tagNeqCount } from '../../executor/branch/tag-neq-count.js';
+import { denseWeights } from '../../executor/routes/dense-weights.js';
 import {
   V,
   as_,

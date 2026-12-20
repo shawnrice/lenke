@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { detectChainPairAggregate } from '../../executor/chain-fold-levels.js';
+import { detectChainPairAggregate } from '../../executor/aggregate/chain-fold-levels.js';
 import { compileClause } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

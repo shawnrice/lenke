@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeAggregateCapUnfold } from '../../executor/aggregate-cap-unfold.js';
+import { normalizeAggregateCapUnfold } from '../../executor/aggregate/aggregate-cap-unfold.js';
 import {
   V,
   aggregate,

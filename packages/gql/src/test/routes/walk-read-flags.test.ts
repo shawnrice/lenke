@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { walkReadFlags } from '../../executor/hop-projection.js';
+import { walkReadFlags } from '../../executor/match/hop-projection.js';
 
 /**
  * The walk's endpoint-binding decision, as a pure function (item 1903).

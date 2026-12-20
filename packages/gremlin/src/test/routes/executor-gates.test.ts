@@ -2,9 +2,9 @@ import { describe, expect, it } from 'bun:test';
 
 import { type Plan, type Step, emptyPlan } from '../../ast.ts';
 import { hasRevisit } from '../../executor/filters.ts';
-import { type Hop, csrEligible } from '../../executor/hop-arm.ts';
-import { tailIsOrderFree, tailIsOrderFreeFrom } from '../../executor/index-seed.ts';
+import { type Hop, csrEligible } from '../../executor/routes/hop-arm.ts';
 import { hasAny, isEmptyPlan, isSliceable } from '../../executor/runtime.ts';
+import { tailIsOrderFree, tailIsOrderFreeFrom } from '../../executor/seek/index-seed.ts';
 
 /**
  * Item 2462: six executor gates from item 2460's coverage map, none of them named in any test.

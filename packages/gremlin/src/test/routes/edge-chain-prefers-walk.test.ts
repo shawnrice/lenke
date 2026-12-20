@@ -5,7 +5,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { preferredWalkRunsForTest } from '../../executor/edge-filtered-chain-count.js';
+import { preferredWalkRunsForTest } from '../../executor/traverse/edge-filtered-chain-count.js';
 import {
   V,
   count,

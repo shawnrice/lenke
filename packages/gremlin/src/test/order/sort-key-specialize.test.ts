@@ -25,7 +25,7 @@ import {
   allPlainStringKeys,
   reducedKeyComparator,
   reducedValueComparator,
-} from '../../executor/sort-key-specialize.js';
+} from '../../executor/order/sort-key-specialize.js';
 import { Order, order, out, toArray, traversal, V, values } from '../../index.js';
 
 const ASTRAL = String.fromCodePoint(0x1f600); // D83D DE00

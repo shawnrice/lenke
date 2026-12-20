@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { detectHopProductSum } from '../../executor/hop-product-sum.js';
+import { detectHopProductSum } from '../../executor/aggregate/hop-product-sum.js';
 import { compileClause, type compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

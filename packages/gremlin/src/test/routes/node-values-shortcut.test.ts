@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { run } from '../../executor.js';
-import { nodeValuesShortcut } from '../../executor/node-values.js';
+import { nodeValuesShortcut } from '../../executor/routes/node-values.js';
 import { V, count, hasLabel, out, path, values } from '../../steps.js';
 import { traversal } from '../../traversal.js';
 

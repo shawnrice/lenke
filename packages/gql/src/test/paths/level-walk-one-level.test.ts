@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { levelWalk } from '../../executor/chain-fold-levels.js';
+import { levelWalk } from '../../executor/aggregate/chain-fold-levels.js';
 
 let seed = 0x2811;
 const rnd = (n: number): number => {

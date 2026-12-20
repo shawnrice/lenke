@@ -17,7 +17,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { CPath } from '../../executor/core.js';
-import { shouldDeclineToOrientedMatcher } from '../../executor/hop2-projection.js';
+import { shouldDeclineToOrientedMatcher } from '../../executor/match/hop2-projection.js';
 import { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

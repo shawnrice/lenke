@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { vertexOrderPageRunsForTest } from '../../executor/vertex-order-page.js';
+import { vertexOrderPageRunsForTest } from '../../executor/order/vertex-order-page.js';
 import {
   V,
   hasLabel,

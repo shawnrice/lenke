@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { optionalMultiHopReduce } from '../../executor/optional-multi-hop-reduce.js';
+import { optionalMultiHopReduce } from '../../executor/branch/optional-multi-hop-reduce.js';
 import {
   V,
   both,

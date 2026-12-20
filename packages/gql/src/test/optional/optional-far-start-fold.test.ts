@@ -12,7 +12,7 @@ import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
 import type { CClause } from '../../executor/core.js';
-import { detectOptionalFarStartFold } from '../../executor/optional-far-start-fold.js';
+import { detectOptionalFarStartFold } from '../../executor/optional/optional-far-start-fold.js';
 import { compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

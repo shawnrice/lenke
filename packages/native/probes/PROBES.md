@@ -1284,7 +1284,7 @@ neither `stride` nor `rowCount`. Both are emitted now (along with `multilabel`/`
 **assert the fixture fields off every reading** rather than trusting the environment you set.
 
 **WHEN A FILE PERTURBS MORE THAN THE EFFECT, MEASURE OUTSIDE THE FILE** (item 1441).
-`packages/gremlin/src/executor/hop-values.ts` moves unrelated branches **~16%, in an arbitrary
+`packages/gremlin/src/executor/traverse/hop-values.ts` moves unrelated branches **~16%, in an arbitrary
 direction**, on any edit: item 1413 saw two controls REGRESS 3.5% and 5.8%, item 1440 saw one
 "improve" 16.3% at 4/4 while no target cleared 8%. That is not statistical noise — more rounds do not
 average it out, because it is a repeatable consequence of the edit. `gremlin-multitype-floor-probe.mjs`

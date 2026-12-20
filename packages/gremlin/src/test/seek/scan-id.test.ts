@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { nodeValuesDedupeShortcut, nodeValuesShortcut } from '../../executor/node-values.js';
+import { nodeValuesDedupeShortcut, nodeValuesShortcut } from '../../executor/routes/node-values.js';
 import { dedupe, hasLabel, id, label, order, toArray, traversal, V, values } from '../../index.js';
 
 const build = (): Graph => {

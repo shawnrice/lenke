@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { detectChainStreamPage } from '../../executor/hop-stream-page.js';
+import { detectChainStreamPage } from '../../executor/paging/hop-stream-page.js';
 import { compileClause } from '../../executor/rewrites.js';
 import { validPage } from '../../fixtures/validPage.js';
 import { query } from '../../index.js';

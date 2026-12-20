@@ -20,7 +20,7 @@ import { Graph } from '@lenke/core';
 
 import type { Plan } from '../../ast.js';
 import { run, toArray } from '../../executor.js';
-import { idSeededValuesShortcut } from '../../executor/node-values.js';
+import { idSeededValuesShortcut } from '../../executor/routes/node-values.js';
 import { E, V, count, hasLabel, identity, traversal, values } from '../../index.js';
 
 const g = new Graph();

@@ -20,7 +20,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gql/src/executor/hop-projection.ts
+SRC=$ROOT/packages/gql/src/executor/match/hop-projection.ts
 PRISTINE=$ROOT/crates/lenke-engine/target/pristine-1738/hop-projection.ts
 DIST=$ROOT/packages/gql/dist/esm/index.mjs
 

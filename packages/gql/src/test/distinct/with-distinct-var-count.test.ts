@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { withDistinctVarCount } from '../../executor/with-distinct-var-count.js';
+import { withDistinctVarCount } from '../../executor/distinct/with-distinct-var-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

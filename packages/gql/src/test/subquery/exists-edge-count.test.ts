@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { normalizeExistsEdgeCount } from '../../executor/exists-edge-count.js';
+import { normalizeExistsEdgeCount } from '../../executor/subquery/exists-edge-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

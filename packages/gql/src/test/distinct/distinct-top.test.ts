@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { distinctTop } from '../../executor/distinct-top.js';
+import { distinctTop } from '../../executor/distinct/distinct-top.js';
 import { query } from '../../index.js';
 
 const VALUES: unknown[] = [

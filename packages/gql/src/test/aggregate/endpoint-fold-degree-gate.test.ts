@@ -14,7 +14,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { endpointFoldBeatsRowWalk } from '../../executor/hop-endpoint-extremum.js';
+import { endpointFoldBeatsRowWalk } from '../../executor/aggregate/hop-endpoint-extremum.js';
 import { query } from '../../index.js';
 
 describe('endpointFoldBeatsRowWalk — the gate arithmetic', () => {

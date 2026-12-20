@@ -7,7 +7,7 @@ import {
   quantifierServed,
   reachQuantifierIsExact,
   trailMinAdmissible,
-} from '../../executor/reachability.ts';
+} from '../../executor/paths/reachability.ts';
 
 /**
  * Item 2461: the var-length ADMISSION gates, which item 2460's coverage map put at the top of the

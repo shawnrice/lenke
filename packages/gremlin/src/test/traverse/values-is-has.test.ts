@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeValuesIsToHas } from '../../executor/values-is-has.js';
+import { normalizeValuesIsToHas } from '../../executor/traverse/values-is-has.js';
 import {
   V,
   count,

@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import { normalizePlanForRun } from '../../executor/index.js';
-import { repeatEmitCount } from '../../executor/repeat-emit-count.js';
+import { repeatEmitCount } from '../../executor/traverse/repeat-emit-count.js';
 import {
   V,
   both,

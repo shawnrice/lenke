@@ -19,7 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
-const SRC = `${ROOT}/packages/gremlin/src/executor/optional-hop-values.ts`;
+const SRC = `${ROOT}/packages/gremlin/src/executor/branch/optional-hop-values.ts`;
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1884-edge-filtered.ts`;
 const TEST = 'src/executor/optional-hop-values.test.ts';
 

@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { multiKeyNodeGroupRunsForTest } from '../../executor/multi-key-node-group.js';
+import { multiKeyNodeGroupRunsForTest } from '../../executor/aggregate/multi-key-node-group.js';
 import { validPage } from '../../fixtures/validPage.js';
 import { query } from '../../index.js';
 

@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { mathValuesReduceRunsForTest } from '../../executor/math-values-reduce.js';
+import { mathValuesReduceRunsForTest } from '../../executor/aggregate/math-values-reduce.js';
 import {
   V,
   has,

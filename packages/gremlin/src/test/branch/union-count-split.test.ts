@@ -7,8 +7,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
+import { unionCountSplit } from '../../executor/branch/union-count-split.js';
 import { run } from '../../executor/index.js';
-import { unionCountSplit } from '../../executor/union-count-split.js';
 import {
   V,
   aggregate,

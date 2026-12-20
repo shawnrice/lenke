@@ -17,7 +17,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gremlin/src/executor/optional-hop-values.ts
+SRC=$ROOT/packages/gremlin/src/executor/branch/optional-hop-values.ts
 LIVE="  return proj.kind === 'count' ?"
 # A BLOCK COMMENT, NOT `//`. The line being replaced is a SINGLE-LINE ternary, so a `//` marker
 # swallows the rest of it — the ternary loses its branches, the build fails, and the round prints

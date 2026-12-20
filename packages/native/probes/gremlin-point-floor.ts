@@ -34,10 +34,12 @@ import { V, count, hasId, out, values } from '@lenke/gremlin';
 import type { Plan, Step } from '@lenke/gremlin';
 import { traversal } from '@lenke/gremlin';
 
-// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung, read pre-build (item 1660)
-import { countShortcut } from '../../gremlin/src/executor/count-shortcut.js';
 // eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal executor entry point, read pre-build
 import { effectivePlan, toArray } from '../../gremlin/src/executor/index.js';
+// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung, read pre-build (item 1660)
+import { groupCountShortcut } from '../../gremlin/src/executor/projection.js';
+// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung, read pre-build (item 1660)
+import { countShortcut } from '../../gremlin/src/executor/routes/count-shortcut.js';
 // THE DIRECTIVE SITS INSIDE THE BRACES, which looks odd and is the only placement that works:
 // the rule reports a WRAPPED import on its `} from '…'` line, so a directive above the `import`
 // keyword misses it — and keeping the import on one line instead fails `fmt:check` (item 1660).
@@ -46,9 +48,7 @@ import {
   nodeValuesShortcut,
   seededIdWalk,
   // eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung, read pre-build (item 1660)
-} from '../../gremlin/src/executor/node-values.js';
-// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung, read pre-build (item 1660)
-import { groupCountShortcut } from '../../gremlin/src/executor/projection.js';
+} from '../../gremlin/src/executor/routes/node-values.js';
 // eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal prologue, read pre-build (item 1660)
 import { newContext, planReadsPath } from '../../gremlin/src/executor/runtime.js';
 // eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung, read pre-build (item 1660)

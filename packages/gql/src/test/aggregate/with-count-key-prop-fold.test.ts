@@ -10,8 +10,8 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
+import { detectWithCountFold } from '../../executor/aggregate/with-count-fold.js';
 import { compileClause } from '../../executor/rewrites.js';
-import { detectWithCountFold } from '../../executor/with-count-fold.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

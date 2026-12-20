@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { narrowerSeed } from '../../executor/hop-projection.js';
+import { narrowerSeed } from '../../executor/match/hop-projection.js';
 import { query } from '../../index.js';
 
 // Item 1038: the PROJECTION form of a rel-key hop now drives from the seeded EDGES

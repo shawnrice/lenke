@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { scanWhereValuesDedupe } from '../../executor/node-values.js';
+import { scanWhereValuesDedupe } from '../../executor/routes/node-values.js';
 import {
   dedupe,
   limit,

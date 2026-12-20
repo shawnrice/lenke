@@ -8,8 +8,8 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
+import { detectDirectedChainDistinctCount } from '../../executor/distinct/undirected-distinct-count.js';
 import { compileClause, type compileLinear } from '../../executor/rewrites.js';
-import { detectDirectedChainDistinctCount } from '../../executor/undirected-distinct-count.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

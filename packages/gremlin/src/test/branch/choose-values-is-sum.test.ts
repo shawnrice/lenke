@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { chooseArmSum } from '../../executor/choose-arm-sum.js';
+import { chooseArmSum } from '../../executor/branch/choose-arm-sum.js';
 import {
   V,
   choose,

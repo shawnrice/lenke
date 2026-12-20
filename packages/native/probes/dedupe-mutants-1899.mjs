@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const ROOT = '/home/shawn/projects/pl-graph';
-const SRCS = { ded: `${ROOT}/packages/gremlin/src/executor/hop-values-dedupe.ts` };
+const SRCS = { ded: `${ROOT}/packages/gremlin/src/executor/aggregate/hop-values-dedupe.ts` };
 const PRISTINE = `${ROOT}/crates/lenke-engine/target/pristine-1899`;
 const TESTS = ['src/executor/hop-values-dedupe.test.ts'];
 

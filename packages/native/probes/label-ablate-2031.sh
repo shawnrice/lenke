@@ -22,7 +22,7 @@
 set -u
 
 ROOT=/home/shawn/projects/pl-graph
-SRC=$ROOT/packages/gql/src/executor/two-hop-filtered-csr.ts
+SRC=$ROOT/packages/gql/src/executor/routes/two-hop-filtered-csr.ts
 SCRATCH=/tmp/claude-1000/-home-shawn-projects-pl-graph/d06c85fd-9834-4f74-aceb-aa3f731dd30d/scratchpad
 PRISTINE=$ROOT/crates/lenke-engine/target/two-hop-filtered-csr.pristine.2031.ts
 SHAPES=(join hopfilter hopall point)

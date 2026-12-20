@@ -42,16 +42,16 @@ import {
 } from '@lenke/gremlin';
 import type { Plan } from '@lenke/gremlin';
 
-// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung entry point, read pre-build
-import { countShortcut } from '../../gremlin/src/executor/count-shortcut.js';
-// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung entry point, read pre-build
-import { hopChainValuesShortcut } from '../../gremlin/src/executor/hop-chain-values.js';
-// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung entry point, read pre-build
-import { hopValuesShortcut } from '../../gremlin/src/executor/hop-values.js';
 // eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal planner entry point, read pre-build
 import { effectivePlan } from '../../gremlin/src/executor/index.js';
 // eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung entry point, read pre-build
-import { startFilteredHopValues } from '../../gremlin/src/executor/start-filtered-hop-values.js';
+import { countShortcut } from '../../gremlin/src/executor/routes/count-shortcut.js';
+// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung entry point, read pre-build
+import { hopChainValuesShortcut } from '../../gremlin/src/executor/traverse/hop-chain-values.js';
+// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung entry point, read pre-build
+import { hopValuesShortcut } from '../../gremlin/src/executor/traverse/hop-values.js';
+// eslint-disable-next-line boundaries/no-cross-package-relative-import -- internal rung entry point, read pre-build
+import { startFilteredHopValues } from '../../gremlin/src/executor/traverse/start-filtered-hop-values.js';
 
 const NODES = Number(process.env.NODES ?? 20_000);
 const FANOUT = Number(process.env.FANOUT ?? 4);

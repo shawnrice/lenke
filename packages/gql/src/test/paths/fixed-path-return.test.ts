@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import type { Path } from '@lenke/core';
 import { Graph } from '@lenke/core';
 
-import { detectFixedPathReturn } from '../../executor/fixed-path-return.js';
+import { detectFixedPathReturn } from '../../executor/paths/fixed-path-return.js';
 import { compileClause, type compileLinear } from '../../executor/rewrites.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';

@@ -39,12 +39,8 @@ import {
 import type { AggFold, CClause, CNode, CompiledExpr, EvalEnv, Params, Row } from './core.js';
 import { freePredicateVars, hasSubquery, SUBQUERY_KINDS } from './expr-analysis.js';
 import { plainNode } from './hop-sides.js';
-import { topPositions } from './indexed-page.js';
-import type { InlineGate, InlinePred } from './inline-gate.js';
-import { composeInlineGate, inlineOf, predFor } from './inline-gate.js';
-import { labelExprSource, requiredLabels } from './label-expr-count.js';
-import { labelSetInterner } from './labels-index.js';
 import { effectiveLabel } from './labels.js';
+import { labelExprSource, requiredLabels } from './match/label-expr-count.js';
 import {
   boundedTopKeyed,
   outputColumnSorts,
@@ -54,10 +50,14 @@ import {
   withoutDistinct,
 } from './ordered-rows.js';
 import type { SortPlan } from './ordered-rows.js';
+import { topPositions } from './paging/indexed-page.js';
 import { envFor } from './predicates.js';
 import { foldFor } from './projection.js';
+import type { InlineGate, InlinePred } from './routes/inline-gate.js';
+import { composeInlineGate, inlineOf, predFor } from './routes/inline-gate.js';
 import { columnName, objectKeyInterner, resolveCount } from './rows.js';
 import { AGGREGATES, collectAggregates, hasAggregate } from './scalars.js';
+import { labelSetInterner } from './seek/labels-index.js';
 import type { ReachFn } from './shortcuts.js';
 import {
   groupedAccs,

@@ -20,7 +20,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dir, '../../..');
-const SRC = resolve(ROOT, 'packages/gql/src/executor/chain-fold-levels.ts');
+const SRC = resolve(ROOT, 'packages/gql/src/executor/aggregate/chain-fold-levels.ts');
 // UNDER `target/`, which is gitignored AND survives the reboot a runaway mutant may force. The
 // scratchpad does not: CLAUDE.md records a pristine copy lost to exactly that and reconstructed by
 // hand from `git diff`.

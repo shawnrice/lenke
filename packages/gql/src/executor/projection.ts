@@ -28,6 +28,7 @@ import type { Graph } from '@lenke/core';
 import { ErrorCode, LenkeError } from '@lenke/errors';
 import { filter, map, skip, take, toArray } from '@lenke/fp';
 
+import { groupsOrDedupes, zeroGroupKeyBindings } from './aggregate/zero-group-keys.js';
 import type {
   AggFold,
   Binding,
@@ -39,12 +40,11 @@ import type {
   Params,
   Row,
 } from './core.js';
-import { isReservedName } from './enforce-fixed-path-mode.js';
+import { isReservedName } from './paths/enforce-fixed-path-mode.js';
 import { mapToRow } from './rows.js';
 import { mapToArray, projectRow, resolveCount, valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { compareSort, compareValues, isNullish } from './values.js';
-import { groupsOrDedupes, zeroGroupKeyBindings } from './zero-group-keys.js';
 
 /** `*`'s copy of a binding, without the reserved variables of an enforced fixed path mode (item 3700). */
 const starBinding = (b: Binding): Binding => {

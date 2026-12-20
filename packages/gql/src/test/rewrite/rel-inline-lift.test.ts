@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { relHopPred } from '../../executor/rel-hop-pred.js';
+import { relHopPred } from '../../executor/match/rel-hop-pred.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

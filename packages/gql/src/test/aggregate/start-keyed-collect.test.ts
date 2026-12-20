@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
  */
 import { Graph } from '@lenke/core';
 
-import { startKeyedCollectRunsForTest } from '../../executor/start-keyed-collect.js';
+import { startKeyedCollectRunsForTest } from '../../executor/aggregate/start-keyed-collect.js';
 import { query } from '../../index.js';
 
 const build = (): Graph => {

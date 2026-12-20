@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { normalizeOrderBySelectKey } from '../../executor/order-by-select-key.js';
+import { normalizeOrderBySelectKey } from '../../executor/branch/order-by-select-key.js';
 import {
   as_,
   count,

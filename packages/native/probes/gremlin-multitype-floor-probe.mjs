@@ -3,7 +3,7 @@
  * OUTSIDE the engine file, because editing that file is what defeated the last attempt (item 1441).
  *
  * Item 1440 measured the gap and then failed to price it: an isolated two-arm A/B inside
- * `packages/gremlin/src/executor/hop-values.ts` reported 0.3-7.8% on every target while
+ * `packages/gremlin/src/executor/traverse/hop-values.ts` reported 0.3-7.8% on every target while
  * `hopyieldsingle` — the `oneType` branch, which the change does not touch — moved **16.3% at 4/4
  * concordance**. Item 1413 hit the same effect in the same file in the opposite direction (controls
  * REGRESSING 3.5% and 5.8%). So that file carries a ~16% arbitrarily-signed perturbation term, and

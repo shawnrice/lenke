@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { Graph } from '@lenke/core';
 
 import type { Clause } from '../../ast.js';
-import { unreadWithAggregateAsCount } from '../../executor/unread-with-aggregate.js';
+import { unreadWithAggregateAsCount } from '../../executor/aggregate/unread-with-aggregate.js';
 import { query } from '../../index.js';
 import { parse } from '../../parser.js';
 

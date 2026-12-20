@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
 
-import { edgeFlatIsBuilt } from '../../executor/edge-flat.js';
+import { edgeFlatIsBuilt } from '../../executor/traverse/edge-flat.js';
 import {
   fold,
   gt,
