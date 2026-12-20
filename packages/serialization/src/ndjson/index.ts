@@ -175,7 +175,7 @@ const apply = (graph: Graph, record: NodeRecord | EdgeRecord): void => {
  *
  * PERFORMANCE — the phase split, and one lever measured and DECLINED (item 1731).
  *
- * `bun run` `packages/native/ndjson-phase-probe.mjs` at 200,000 nodes / 1,000,000
+ * `bun run` `packages/native/probes/ndjson-phase-probe.mjs` at 200,000 nodes / 1,000,000
  * edges, min of 5: split 50.9 ms, split+parse 944.9 ms, full `decode` 3693.1 ms.
  * So **parse is 25.6% of an NDJSON decode and apply 74.4%** — NOT the "parse is
  * 78 ms of 3385, apply 97.7%" that item 1730 carried here from item 1259, which

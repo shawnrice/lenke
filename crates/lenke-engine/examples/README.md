@@ -123,24 +123,24 @@ question in its module header — read the header before touching it.
 - `parseplan_883` — the native half of "what does a parse+plan cache MISS cost?". A FRESH query
   text per iteration so no cache can serve it, with `textOnly` as the control that `format!` is not
   what is being measured. Native: parse **0.653 us/op**, parse+optimize **0.734**. The TS twin
-  (`packages/native/parseplan-cost-probe.ts`) reads 2.962 and 3.979 on the same statement — so the
+  (`packages/native/probes/parseplan-cost-probe.ts`) reads 2.962 and 3.979 on the same statement — so the
   TS PARSER is 4.5x native's and the TS PLANNER adds ~1.02 us against native's 0.08, 12.6x. Read
   the pair together; either alone says nothing about whether a number is large.
-- **TS-side companion, no Rust twin:** `packages/native/lexer-census-probe.ts` — WHICH of the
+- **TS-side companion, no Rust twin:** `packages/native/probes/lexer-census-probe.ts` — WHICH of the
   tokenizer's scanners carries the characters? A static census, not a timing, for choosing a target
   before changing one: identifier characters are **46-60%** of a realistic query, whitespace 11-18%,
   punctuation 6-20%, and string literals **3-12% of the benchmark fixtures but 49.7% of ordinary
   string-heavy application query text**. Every row re-sums to its own length, so no class is dropped
   or double-counted. It is what told item 886 to change the identifier scanner AND the string
   scanner, and to measure them on separate arms.
-- **TS-side companion, no Rust twin:** `packages/native/lexer-split-probe.ts` — of the TS parser's
+- **TS-side companion, no Rust twin:** `packages/native/probes/lexer-split-probe.ts` — of the TS parser's
   cost, how much is the TOKENIZER and how much the recursive descent above it? Items 885 and 886
   both changed the tokenizer without knowing its share. Answer: **28% on a 7-token statement rising
   to 54% on a 60-token one**, so the descent is the larger half on most shapes and "keep going in
   the tokenizer" was an assumption. It reaches into `packages/gql/src` deliberately (`tokenize` is
   not public, and both halves must come from ONE compilation), so its absolute figures are NOT
   comparable with `parseplan-cost-probe.ts` — only its two arms with each other.
-- **TS-side companion, no Rust twin:** `packages/native/nested-read-ladder-probe.ts` — where do the
+- **TS-side companion, no Rust twin:** `packages/native/probes/nested-read-ladder-probe.ts` — where do the
   ~75 ns a row go that make a TS nested read 3.4x a flat one? A ladder of QUERIES (no engine change,
   no deliberately-wrong arm), each rung reading one stage more than the one below. Answer: reading a
   RECORD-valued property costs the SAME as a scalar one (−0.8 ns/row), so the whole gap is the FIELD
@@ -148,7 +148,7 @@ question in its module header — read the header before touching it.
   is 17.5 ns against a plain one's 17.7), and `has+get` costs no more than `get` alone — but a
   `Map.get` is **4-7x a plain-object property read** (17.7 against 4.3 ns), which prices the
   representation at ~13 of the 75.8 and leaves ~63 as expression plumbing.
-- **TS-side companion, no Rust twin:** `packages/native/compile-spelling-probe.ts` — do equivalent
+- **TS-side companion, no Rust twin:** `packages/native/probes/compile-spelling-probe.ts` — do equivalent
   spellings cost the same TO PLAN? `bun run spelling` only checks RUNTIME. They do not: against a
   shared no-predicate control, one predicate on one node costs **+0.409 us as an inline `{k: 1}`,
   +1.021 as an inline `WHERE`, and +1.793 as a clause `WHERE`** — a 4.4x spread for one question,
@@ -244,7 +244,7 @@ question in its module header — read the header before touching it.
   widening what the cache admits.
 - `alloc_count_probe` — **also covers the QUERY EXECUTION path as of item 2417**, which is where
   the engine's hottest allocation question lives and which this binary did not ask for 2000 items.
-  Item 2416 built the TS counterpart (`packages/native/allocprof-2416.mjs`) and found the TS one-hop
+  Item 2416 built the TS counterpart (`packages/native/tools/allocprof-2416.mjs`) and found the TS one-hop
   aggregate rung materialising a synthetic one-column ROW PER ELEMENT to return one scalar. The same
   question here, at 20,000 then 80,000 elements walked (`ALLOC_NODES`):
 

@@ -432,7 +432,7 @@ query over the same graph answers the same way run to run, byte-identically at a
 count (`parallelism-stance`).
 
 Any change to storage, values or codecs needs the fuzzers, not just the unit tests. Run them
-through the unified runner (`packages/native/fuzz.ts`), which rebuilds exactly the
+through the unified runner (`packages/native/tools/fuzz.ts`), which rebuilds exactly the
 artifacts the selected fuzzers need before running — so you cannot fuzz a stale
 build:
 

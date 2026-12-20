@@ -346,7 +346,7 @@ const emitNestedStep = (step: Step): string | null => {
     //
     // ITEM 2960 VERIFIED ONE OF THEM: the bare `where(eq('a'))` / `where(neq('a'))` with a TAG operand, probed
     // against the native parser on 2-cycles, a self-loop, parallel edges, `both` and `out.in`, at one and two hops,
-    // every answer equal (`packages/native/where-pred-2960.ts`). The `startKey` form and every other op stay a gap.
+    // every answer equal (`packages/native/probes/where-pred-2960.ts`). The `startKey` form and every other op stay a gap.
     case 'where':
       if ('plan' in step) {
         return `where(__.${emitSubPlan(step.plan)})`;

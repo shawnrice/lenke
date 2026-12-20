@@ -293,7 +293,7 @@ export class Vertex {
     // REPLACE the box's bag rather than the map entry, so every instance holding this box —
     // there can be more than one for an id — sees the write. The bag itself stays frozen.
     // PERFORMANCE — this freeze is THIRTY PERCENT of a property write, measured in situ by
-    // ablation (item 1733, `packages/native/commit-ablate-probe.mjs`), ns/write at k=4, median of
+    // ablation (item 1733, `packages/native/probes/commit-ablate-probe.mjs`), ns/write at k=4, median of
     // 9, three alternated rounds: base 115.7/110.6/112.1 against nofreeze 100.1/78.7/74.1, with a
     // null control (removing the `??` below, whose right side never evaluates) flat at
     // 111.8/120.9/110.0. The other parts of this method are NOT measurable: dropping

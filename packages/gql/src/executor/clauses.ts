@@ -1374,7 +1374,7 @@ export const runCallInline = (
    * identifies it as plumbing rather than body cost: holding the outer count at 20,000 and making
    * the body cheaper (`MATCH (a:P) RETURN count(*)`) moved it only 12.01 -> 10.71 ms, while holding
    * the body fixed and cutting the outer rows to 207 gave 0.99 ms. See
-   * `packages/native/uncorrelated-call-reuse-probe.mjs`, which exists because a TOTAL cannot tell
+   * `packages/native/probes/uncorrelated-call-reuse-probe.mjs`, which exists because a TOTAL cannot tell
    * "body ran once, plumbing is expensive" from "body ran per row behind a fast rung", and neither
    * can the profile — a body run once still shows `matchPattern` and `seedVertices` frames, just
    * with a small share of a large total.

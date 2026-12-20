@@ -83,7 +83,7 @@ const ALLOWED = new Map<string, string>([
 const sources = (): [string, string][] => {
   const out: [string, string][] = [];
 
-  for (const dir of [ROOT, join(ROOT, 'src')]) {
+  for (const dir of [ROOT, join(ROOT, 'src'), join(ROOT, 'tools'), join(ROOT, 'probes')]) {
     for (const name of readdirSync(dir)) {
       if (!/\.(ts|mjs)$/.test(name) || name.endsWith('.test.ts')) {
         continue;

@@ -5,7 +5,7 @@
 // both ways (audit item 499). The parser now lowers the VALUE spelling to the same node.
 //
 // This file pins what the lowering may and may NOT swallow. The perf claim itself lives in
-// `packages/native/spelling-probe.ts`, which flagged this group at 7.3x before the change and is
+// `packages/native/tools/spelling-probe.ts`, which flagged this group at 7.3x before the change and is
 // silent after it.
 import { describe, expect, test } from 'bun:test';
 

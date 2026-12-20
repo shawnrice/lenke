@@ -46,7 +46,7 @@ export const HAS_SURROGATE = /[\uD800-\uDBFF]/;
  * REJECTED, with numbers — two cheaper GUARDS and one hoist (item 921). A CPU profile of a
  * sorted-page query put the regex below at 6.9% of the profile and this function at another 8.0%,
  * and the guard scans BOTH WHOLE STRINGS on EVERY comparison, re-establishing a per-string fact
- * O(log N) times during a sort. Three arms, measured in `packages/native/codepoint-guard-probe.mjs`
+ * O(log N) times during a sort. Three arms, measured in `packages/native/probes/codepoint-guard-probe.mjs`
  * (floor = the bare native compare, which no guard can beat):
  *
  *     data        floor      ref     scan    ref/scan

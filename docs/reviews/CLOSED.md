@@ -2010,7 +2010,7 @@ inlined / GQL param` = 1.00x** (varying the TEXT costs GQL nothing) and **`GRM f
   `shortcuts`' `side`/`bucketSize`/`edgesOfTypes`). Its whole motivation was halving the inner
   allocations, and **removing ALL of them measures at the noise floor**. Priced at ~free, refuted
   before it was built. **Price the mechanism before paying for the representation.**
-  **NEW PERMANENT INSTRUMENT — `bun run addedge:cost`** (`packages/native/addedge-cost-probe.ts`).
+  **NEW PERMANENT INSTRUMENT — `bun run addedge:cost`** (`packages/native/tools/addedge-cost-probe.ts`).
   The bench's decode rows cannot answer this: they include `JSON.parse` (19%) and they reach
   `@lenke/core` through `@lenke/serialization`, **which resolves to core's built DIST**, so an A/B of
   core's SOURCE is not in effect at all and every edit costs a full build first. It reads source,
@@ -2670,7 +2670,7 @@ labels, and property removals too` exists, yet a rolled-back edge REMOVAL never 
   there as "flat" are not evidence of flatness. The harness does not say this about itself.
   **1.3-1.9x on DELETE, with an in-table control.** The removed copy is O(WIDTH) and every fixture
   in the repo gives a node 3-4 properties, so the claim needed a fixture that varies width — new
-  permanent probe `packages/native/delete-width-probe.ts` (`bun run delete:width`), 20k nodes, min
+  permanent probe `packages/native/tools/delete-width-probe.ts` (`bun run delete:width`), 20k nodes, min
   of 7, `del_ns/node`: width 4 **362 -> 273 (1.33x)**, 16 **518 -> 391 (1.32x)**, 64
   **1334 -> 1031 (1.29x)**, 256 **12,095 -> 6,251 (1.93x)**. **The in-transaction column is a
   control inside the same binary and is flat at every width** (310/327, 670/640, 1798/1512,
@@ -3308,7 +3308,7 @@ RETURN p.k LIMIT 1` costs **2519.6 us** against the uncapped join's 2738.2 — t
   **And the mechanism is a wash there:** Rust's `frontier_counts` dedupes into a dense id-indexed
   array, while TS must pay a `Set` insert per PATH to save a property read per path. **The gate
   transferred and the DATA STRUCTURE did not** — a third category beside item 1176's
-  representation-gated one. Instrument: `packages/native/hop-extremum-ts-probe.ts`.
+  representation-gated one. Instrument: `packages/native/probes/hop-extremum-ts-probe.ts`.
 - **In TS, `count(*)` over a hop is NOT a floor for anything that walks (1183).** It is answered
   by a closed form — `shortcuts.ts`'s bare DEGREE SUM, which adds `v.adjFrom.get(type).size` and
   never enumerates an edge — so it measured **0.0 ms for a 250,000-edge hop** and made the probe
@@ -3536,7 +3536,7 @@ RETURN p.k LIMIT 1` costs **2519.6 us** against the uncapped join's 2738.2 — t
   run's whole downward drift (3.4ms -> 2.1ms, 0.61x) while the table is internally consistent. The
   control must live INSIDE the round — the same key measured first and last within it, which reads
   0.97x and is what makes the table above believable.
-  Instrument: `packages/native/property-position-ts-probe.ts`.
+  Instrument: `packages/native/probes/property-position-ts-probe.ts`.
 - **REFUTED for TS: items 1206-1210's branchiness finding does NOT transfer — and the reason is a
   NEW INSTRUMENT RULE for this repo (1211). IN THE TS ENGINE, WHICH PROPERTY KEY A QUERY READS IS
   WORTH UP TO 1.66x WITH IDENTICAL DATA**, so any TS A/B that compares two different property keys
@@ -3554,7 +3554,7 @@ RETURN p.k LIMIT 1` costs **2519.6 us** against the uncapped join's 2738.2 — t
   On the rows that ARE valid (filtered counts): single bound 1.28x — below the 1.3x threshold —
   string bound 1.01x, and dict 0.30x and boolean 0.66x, i.e. **random FASTER**, which is not branch
   prediction and is not interpreted here. So there is no TS branchiness target.
-  Instrument: `packages/native/branchy-path-census-ts-probe.ts` (read the two controls first; it
+  Instrument: `packages/native/probes/branchy-path-census-ts-probe.ts` (read the two controls first; it
   carries all three failed designs in its header).
 - **CLOSED by 1210 — the keep-list build, which was the cause behind BOTH remaining census rows:
   `sum` under a filter 931.9 -> 240.0 us (3.88x) and a projection 1126.6 -> 437.2 (2.58x) on
@@ -3901,7 +3901,7 @@ BINDINGS. That is the identical cost item 465 removed for`sum`/`avg`(priced ther
 43.7-48.0ms against 9.4-10.2), applied then only to the bare spelling. The function's own comment
 names the missing work: the folded value has to be substituted back into a one-row group view.
 **Trust the multiple, not the digits**: the cheap rows drift (the identical bare`collect`measured 7.2 and 4.7ms in one process), so 6.7-8x is the finding and the second decimal is not.
-Probes:`packages/native/collect-egress-ts-probe.ts`, `size-over-aggregate-ts-probe.ts`.
+Probes:`packages/native/probes/collect-egress-ts-probe.ts`, `size-over-aggregate-ts-probe.ts`.
 - **CLOSED by 1195 (partly), and the headroom was RE-PRICED down on the way: the container egress
   gate ships at 1.25x num/bool, 1.04-1.11x str/dict/date, neutral on `Gen`.** Item 1194's 842us
   "egress gap" was measured against `size(collect(k))`, and `evaluator.rs:2130` gives `size`/
@@ -3938,7 +3938,7 @@ collect(a.s)` over four nodes — one string, one STORED `Value::Null`, one stri
   semantics question to settle against ISO, NOT against Cypher, and `collect` vs ISO's
   `COLLECT_LIST` is the first thing to check. Pre-dates 1195 (the unchanged binary drops it
   identically). `exec/tests.rs` pins the two arms to EACH OTHER so settling one without the other
-  fails loudly. Probe: `packages/native/collect-null-divergence-probe.ts`.
+  fails loudly. Probe: `packages/native/probes/collect-null-divergence-probe.ts`.
 - ~~**OPEN, PRICED at 3.6x (200k) rising to 4.6x (400k)**~~ — superseded by 1195 above, which
   re-priced the floor; kept for the AggFn census that justified the build.
   **Ungrouped `collect` pays a PER-ROW cost above the floor of producing its own output (1194).** A new enum census — `AggFn`, eleven
@@ -3978,7 +3978,7 @@ collect(a.s)` over four nodes — one string, one STORED `Value::Null`, one stri
   against native's ~24ns. That points at Map/boxed adjacency access per vertex per level versus
   native's dense arrays — meaning the fix is a DATA-STRUCTURE change (a dense per-edge-type degree
   array, with write invalidation) and not a new detector. Largest open TS target found this session;
-  not built. Instrument: `packages/native/hopcount-degree-ts-probe.ts`.
+  not built. Instrument: `packages/native/probes/hopcount-degree-ts-probe.ts`.
   Also discard `query: top-k by boolean` at 2560x from any such shortlist: `ffi` is **0.0ms**
   there (item 1175's short circuit), so the ratio is division by ~zero and TS's own 5.2ms is
   unremarkable. **A ts/ffi ratio is meaningless when the denominator is at the timer's floor.**
@@ -3988,7 +3988,7 @@ collect(a.s)` over four nodes — one string, one STORED `Value::Null`, one stri
   has no column representations). Measured against the only floor that matters, TWICE a single
   aggregate: **num 1.05x, str 0.93x, dict 0.87x, bool 0.88x** — at or BELOW the floor, because the
   two folds share one walk. **This CONFIRMS item 1183's prediction** that TS's extremum fold is
-  already free relative to its walk. Instrument: `packages/native/pair-agg-ts-probe.ts`.
+  already free relative to its walk. Instrument: `packages/native/probes/pair-agg-ts-probe.ts`.
 - **THE `Dir` AXIS WAS NEVER A SEAM, and a text census said otherwise (1192).** `CLOSED.md`'s own
   note that the flat partition exists only for out-edges suggested an `Out`-served / `In`-unserved
   asymmetry worth censusing. Counting `Dir::` occurrences per function flagged exactly one
@@ -11922,7 +11922,7 @@ for (const t of stream) { for (const plan of plans) { [...applyPlanToStream(plan
 — against `unionStep`'s whole-stream `applyPlanToStream(plan, all, …)`. The obvious next move
 was the TS twin of 624. **It is not worth making, and the probe says so.**
 
-`packages/native/branch-cost-probe.ts`, 50,000 vertices / 50,000 edges, min of 9, confirmed at
+`packages/native/probes/branch-cost-probe.ts`, 50,000 vertices / 50,000 edges, min of 9, confirmed at
 20,000 as well:
 
 | case                                                  | ns/row     | out rows |
@@ -20847,7 +20847,7 @@ on a tree I had just confirmed clean.
 
 Those two blocks are **adjacent**. The file asserted the row did not exist, immediately below the
 row. It entered at `069e3707` (item 736's commit) and was present in `fa75ecb8` (737),
-`466c8755` (743) and HEAD — verified by `git show <sha>:packages/native/bench.ts | grep -c`.
+`466c8755` (743) and HEAD — verified by `git show <sha>:packages/native/tools/bench.ts | grep -c`.
 
 ### The cost, and what it probably explains
 
@@ -22931,7 +22931,7 @@ worth 18-25 ns _for those two names_, and `split` is the one real outlier.
 ## 790 — TS: committed scalar survey + the 1-arg trim family 1.67x. ITEM 783'S REFUTATION DOES NOT TRANSFER, and `btrim/2` is 265.6 ns with its cause located
 
 **DONE (TypeScript).** `bun run probe:scalar`
-(`packages/native/scalarfn-probe.ts`) — the TS twin of `examples/scalarfn_bench`, **one shape per
+(`packages/native/tools/scalarfn-probe.ts`) — the TS twin of `examples/scalarfn_bench`, **one shape per
 PROCESS** (item 762: a multi-shape in-process run makes every dispatch site megamorphic). Items 760,
 761, 763, 769, 773 and 788 each rebuilt this ad hoc.
 
@@ -23369,7 +23369,7 @@ The gap it named is real; the TS side still cannot catch a cross-language diverg
 ## 801 — `probe:surface` (one spelling per PROCESS): item 797's cross-surface gap CONFIRMED, RE-PRICED to ~1.71-1.85x at item 929 (recorded here as ~2.1x), and a SECOND gap found running the other way
 
 **DONE (instrument).** Item 797 named the gap, item 800 built the fix in the wrong place and
-specified the right one — **one shape per process**. `packages/native/surface-probe.ts`,
+specified the right one — **one shape per process**. `packages/native/tools/surface-probe.ts`,
 `bun run probe:surface`: the parent re-executes itself once per SPELLING, so each child times one
 query in a process that has run no other (item 762's rule, `scalarfn-probe.ts`'s design).
 
@@ -23577,7 +23577,7 @@ of the ~24 ns a vertex.
 
 ## 805 — `probe:elemread`: item 802's ladder MIS-ATTRIBUTED its biggest line. The walk is 2 ns, the read is 2 ns, together they are 10
 
-**DONE (instrument), no engine change.** `packages/native/elemread-probe.ts`,
+**DONE (instrument), no engine change.** `packages/native/tools/elemread-probe.ts`,
 `bun run probe:elemread`.
 
 **Item 802's "property read and compare at 9.6-11.1 ns a vertex" is wrong**, and item 804 repeated
@@ -23694,7 +23694,7 @@ to item 617's family (TS layout), not to 342.
 
 ## 807 — `probe:adjlayout`: the widest bench gap finally has a layout number. Flat interned index **3.4-3.7x** on the lookup; the concat half-measure is **2.0-2.5x WORSE**
 
-**DONE (instrument), no engine change.** `packages/native/adjlayout-probe.ts`,
+**DONE (instrument), no engine change.** `packages/native/tools/adjlayout-probe.ts`,
 `bun run probe:adjlayout`.
 
 TS multi-hop counts are the widest real gap in the bench (`count 4-hop` **84.58x** native, 3-hop
@@ -27840,7 +27840,7 @@ p.flag` 4.51x (item 872).** Only the comparison spelling had one: `= true` lower
   (`textOnly`) flat at 1.00x. Slope refits **42.4 → 35.9 ns/char**; cumulative since 884 **64.2 →
   35.9**, `parseBig` 1.69x, and the gap to native's 22.4 is now **1.6x** from 2.9x.
 - **METHOD — census the characters by consuming scanner BEFORE picking a tokenizer target (item
-  886).** `packages/native/lexer-census-probe.ts`: identifier characters are 46-60% of a realistic
+  886).** `packages/native/probes/lexer-census-probe.ts`: identifier characters are 46-60% of a realistic
   query, but string-literal characters are **3-12% of the benchmark fixtures and 49.7% of ordinary
   string-heavy application query text**. The existing arms would have priced the string path at
   near zero — and it was the only one doing per-character concatenation. Each target then got the
@@ -28287,7 +28287,7 @@ undefined`). None of these is discoverable from the list's definition. (Those ga
   **2.653 us** where a 47-char INSERT plans in **0.531** — **18x**, and the big MATCH 9.500. So item
   883's "the TS planner adds ~1.02 us", measured on a single INSERT, understated the MATCH case by
   that factor. Same single-shape trap item 902 had just recorded, two items later.
-- **NEW PROBE — `packages/native/compile-spelling-probe.ts` (item 905).** The compile-time twin of
+- **NEW PROBE — `packages/native/probes/compile-spelling-probe.ts` (item 905).** The compile-time twin of
   `spelling-probe.ts`: plans each spelling from FRESH ASTs so no cache can serve them, asserts each
   arm actually compiled, and prints the planner by shape as well as by spelling. A PROBE, not a test
   (time is the only signal). Run it when touching `pushWhereIntoNode`, `directEqProps` or the clause
@@ -34849,7 +34849,7 @@ Fixed as `hasKey(...)`, NOT a chain of `has(k)`: the multi-key form is **ANY-of 
 wrong. Verified in both rather than inferred from the name. Also note `has('age', 30)` emits
 `has('age', eq(30))` — the implicit equality is rendered explicitly.
 
-`packages/native/present-spelling-probe.ts` (new), 200k nodes / 200k edges, median of 9 dropping 3,
+`packages/native/probes/present-spelling-probe.ts` (new), 200k nodes / 200k edges, median of 9 dropping 3,
 3 runs, both spellings asserted to return the same answer and TS asserted equal to native:
 
 ```text
@@ -35548,7 +35548,7 @@ Suite 1284+13+725; `rewrite_fuzz` 10; 7/7 byte-identity fuzzers.
 The "grep the pattern elsewhere" step on items 1153-1155, which closed a four-spelling direction
 family natively where three of four took no shortcut.
 
-`packages/native/direction-spelling-probe.ts`, 200k nodes / 200k KNOWS edges, median of 9 dropping 3:
+`packages/native/probes/direction-spelling-probe.ts`, 200k nodes / 200k KNOWS edges, median of 9 dropping 3:
 
 ```text
   T1 -[:KNOWS]->  (directed)    0.0 ms   200000
@@ -35645,7 +35645,7 @@ measurement** — don't chase these.
 
 ## 1159 — ~~PRICED at **106-110 ms vs 0.0**~~ **CLOSED by item 1160 (`types &&` is a truthiness test and "every type" is falsy); 106-115 ms -> 0.0** — a CROSS-LANGUAGE gap: one engine answers an untyped hop count instantly through Gremlin and not at all through GQL. My first fix was in the WRONG FUNCTION, caught by a trace
 
-The TS follow-up to items 1157-1158. `packages/native/label-arity-probe.ts`, 200k nodes / degree 4
+The TS follow-up to items 1157-1158. `packages/native/probes/label-arity-probe.ts`, 200k nodes / degree 4
 over TWO types, every row asserting ts === native:
 
 ```text
@@ -36879,7 +36879,7 @@ precedent, where `repeat().times(k)` was settled that way and lenke's reading wa
 moved). Changing either engine before that measurement is how a conformance guess ships.
 
 **What the next tick has:** a deterministic repro command, a two-step minimal case, the mechanism,
-and `packages/native/order-union-static-probe.ts` — which prints all ten rows of the reduction and
+and `packages/native/probes/order-union-static-probe.ts` — which prints all ten rows of the reduction and
 agrees/diverges per row, so a TinkerPop answer can be dropped straight against it.
 
 ## 1174 — TINKERPOP GROUND TRUTH settles item 1173, and the answer is bigger than the divergence: **`order()` over ELEMENTS is unsupported in BOTH engines** while TinkerPop orders them. The fuzzer cannot see it, by construction
@@ -36933,7 +36933,7 @@ admitting the step in both engines and pinning the order — not inventing one.
 Deliberately not started at tick end: it is a surface change across two engines with byte-identity
 consequences, and this tick's budget went on the console run that made it a known quantity.
 
-`packages/native/order-union-static-probe.ts` now carries all ten reduction rows plus the three
+`packages/native/probes/order-union-static-probe.ts` now carries all ten reduction rows plus the three
 TinkerPop cases with the console's answers in a comment, so the next attempt has the oracle inline.
 
 ## 1175 — SHIPPED **~5851x**: `ORDER BY <bool> LIMIT k`. The same `Column::Bool` hole item 1172 found in the extremum dispatch, one function over — and the gate's own comment named the qualifier
@@ -42560,7 +42560,7 @@ Every existing instrument is structurally blind to this shape:
 - And `bench-usage.ts` says what is needed in as many words: "use a standalone probe at ~1000
   matches a seek to resolve the gap itself."
 
-`packages/native/seek-match-probe.ts` is that probe (`bun run seek`). 200,000 vertices, 1000 matches
+`packages/native/tools/seek-match-probe.ts` is that probe (`bun run seek`). 200,000 vertices, 1000 matches
 a seek, one shape per process, min of three order-alternated rounds, every arm answering 1000:
 
 ```text
@@ -43622,7 +43622,7 @@ Gates as separate commands, each exit code read unpiped: `bun run typecheck` 0, 
 `bun run fmt` 0 AND verified idempotent by hashing `git diff` before and after a second run, `bun
 run check --skip-nx-cache` 0.
 
-Instruments added: `packages/native/label-test-floor-probe.ts` (13 arms — the hand-written floors,
+Instruments added: `packages/native/probes/label-test-floor-probe.ts` (13 arms — the hand-written floors,
 the scan/hop pairs, the start-label vacuity 2x2, and `PRED_MLEDGE` as a fixture knob so the
 multi-label suspect could be varied on its own).
 
@@ -47065,7 +47065,7 @@ without it a "cold" arm that skipped warmup would read as a penalty that is real
 - **The three `hop min+max ... [wide multi-agg]` bench rows are NATIVE watchers (1184) and their
   TS column has no floor beside it.** Read as a TS target the 37-49x is unreadable; the
   single-aggregate hop row the ratio needs is not in the bench. Instrument:
-  `packages/native/hop-multi-agg-floor-probe.ts`.
+  `packages/native/probes/hop-multi-agg-floor-probe.ts`.
 - **A hop `min`/`max` in TS is FLAT IN EDGE COUNT — only a DEGREE sweep shows it.** At fixed
   N=200,000, 200k edges reads 89.98 ms and 2M edges reads 109.36, non-monotonic; marginal per-edge
   cost ~11 ns. The N sweep looks linear and proves nothing, because at DEG=5 it moves vertices and
@@ -47282,7 +47282,7 @@ values)`, a named function taking the value as a PARAMETER. A/B: **within(1) 8.7
   priced: `has(age,44).count()` **33.3153 against 33.1988 (1.00x)**, `values(age).count()` **36.8457
   against 36.6535 (0.99x)**, and `count()` sub-millisecond in BOTH spellings (0.0131/0.0174 — a
   shortcut, not a walk, so not readable as a ratio). Answers identical throughout. Instrument:
-  `packages/native/edge-spelling-probe.ts`.
+  `packages/native/probes/edge-spelling-probe.ts`.
 - **Structural reason it does not transfer:** item 1146's gap was a PLAN-WIDTH gate — a stray
   `bind_edge: true` kept the chain three slots wide so `try_scan_count` declined. TS has no
   plan-width notion, and its count shortcut already serves the edge spelling.
@@ -47441,7 +47441,7 @@ It was the obvious instrument and it is unusable here. Between two builds differ
 field it moved `read: point lookup` **+26%** and `write: 100 updates in one statement` **-34%** —
 rows the change cannot reach by anything like that much. Its write rows are ops/sec over 250 ms
 batches, best of 3, and that variance swamps a 2% effect. A per-row question needs a per-row
-instrument: `packages/native/vertex-ordinal-write-probe.ts`.
+instrument: `packages/native/probes/vertex-ordinal-write-probe.ts`.
 
 ### TWO harness faults, and the second nearly produced a confidently wrong answer
 
@@ -62588,7 +62588,7 @@ An invariant nobody checks is one that can regress silently, and both ways it re
 invisible to a correctness test: a lookup that becomes a scan returns the right element in O(N), and
 a lookup that stays O(1) but gains a constant taxes every query that resolves an id.
 
-`packages/native/by-id-scaling-probe.mjs` closes that. It measures three surfaces — the core map,
+`packages/native/probes/by-id-scaling-probe.mjs` closes that. It measures three surfaces — the core map,
 Gremlin's `V(id)`, and the edge map — across four graph sizes, and prints ns/lookup **and the ratio
 against the smallest size**, so the shape is the signal rather than any single number.
 
@@ -63319,7 +63319,7 @@ agrees — and `bun run fuzz` read **20/0 three times**.
 serialization 144/0, `bun run fuzz` 20/0 three times. Mutants run under `timeout 1800 systemd-run
 --user --scope -p MemoryMax=16G -p MemorySwapMax=0`, restoring before each, pristine copy under
 `crates/lenke-engine/target/`; tree verified identical after. The probe is
-`packages/native/conjunct-lift-order-probe.mjs`, which carries the table.
+`packages/native/probes/conjunct-lift-order-probe.mjs`, which carries the table.
 
 ### Item 1545 — SHIPPED, **1.46x and 2.52x**: ordering comparisons now lift beside a residual, so `cmp` costs what `eq` costs for the same selectivity. **AND THE GUARD'S STATED REASON TURNED OUT TO BE FALSE** — "an ordering comparison throws on a cross-type pair" is not true of this engine, so the trade I warned the owner about does not exist. `truth`/`notTruth` stay held back, and that half IS real
 
@@ -63525,7 +63525,7 @@ than from making hot loops faster. This tick took that advice and it paid immedi
 #### The screen, and why it was the right instrument
 
 `count-shortcut.ts` is 2,771 lines with ~50 guard-level declines. Reading fifty guards is the wrong
-tool; `packages/native/count-decline-screen.mjs` times fifteen count shapes in one process and looks
+tool; `packages/native/probes/count-decline-screen.mjs` times fifteen count shapes in one process and looks
 for **order-of-magnitude** outliers against structural twins. A closed-form count is sub-millisecond
 and a materialised one is tens to hundreds, so the signal is 1000x, not 10% — which is why many arms
 in one process is acceptable here where item 762 forbids it for a 10% claim.
@@ -63750,7 +63750,7 @@ keeps catching it: **assert on the shape the measurement used.**
 `bun run check` 0 read unpiped. core 431/0, gql **3871**/0, gremlin 1500/0, native 963/0,
 serialization 144/0, `bun run fuzz` 20/0. Mutants run one at a time in the FOREGROUND with the
 output redirected to a file, restoring before each — item 1548's three process findings applied, and
-no mutant was left in the tree. The probe is `packages/native/gql-vacuous-label-probe.mjs`.
+no mutant was left in the tree. The probe is `packages/native/probes/gql-vacuous-label-probe.mjs`.
 
 #### Also measured this tick and DECLINED: `limit(n).count()`
 
@@ -63851,7 +63851,7 @@ reaches for it.
 `bun run check` 0 read unpiped. core 431/0, gql **3874**/0, gremlin 1500/0, native 963/0,
 serialization 144/0, `bun run fuzz` 20/0. Mutants one at a time in the foreground, output
 redirected, restoring before each; tree verified identical to the intended code afterwards. Probe:
-`packages/native/gql-vacuous-label-probe.mjs`, which now carries both the node and rel arms.
+`packages/native/probes/gql-vacuous-label-probe.mjs`, which now carries both the node and rel arms.
 
 ### Item 1551 — the `:!X` complement (202,000x) is **DECLINED for a better reason than "it needs a graph": `compile(stmt)` is CACHED in `planCache`, so any graph-derived compile-time substitution is baked in permanently.** And the same question asked of items 1549/1550 — **verified NOT stale**, empirically, across a mutation that changes the vacuity
 
@@ -64163,7 +64163,7 @@ default and `INDEXED=0` reproduces the mistake.
 
 Probe only; no engine or core change. `bun run check` 0 read unpiped. The suites stand at item
 1553's: core 431/0, gql 3879/0, gremlin 1500/0, native 963/0, serialization 144/0,
-`bun run fuzz` 20/0. The probe is `packages/native/gql-write-probe.mjs`.
+`bun run fuzz` 20/0. The probe is `packages/native/probes/gql-write-probe.mjs`.
 
 ### Item 1556 (absorbing 1555, which was the sweep run itself — there is no separate 1555 entry) — **A REGRESSION, found by the repo's own spelling probe: auto-parameterization (item 1502) silently switched OFF item 778's `liftStartProps` rewrite for every inline-literal query.** `MATCH (a:P {k: 5})-[:E]->(b)` 51.44 → 8.63 ms, **5.96x**, converged with its clause twin. The fix is three lines; the lesson is that both features were individually correct
 
@@ -64419,7 +64419,7 @@ other two, and item 1558 found that one of those dismissals was wrong. So **two 
 were real and the triage rule caught only one of them** — the inverse of the ~1-in-3 survival rate
 item 1557 recorded as "the useful output".
 
-The probe is `packages/native/dispatch-pollution-probe.mjs`, which gained an `ONLY=<arm>` knob for
+The probe is `packages/native/probes/dispatch-pollution-probe.mjs`, which gained an `ONLY=<arm>` knob for
 exactly this reason; its header now carries the artifact as a worked example.
 
 ### Item 1559 — **ITS HEADLINE NUMBER IS WRONG AND ITEM 1560 CORRECTS IT: the 5.68x was a PRUNED SEARCH, not removed copies.** The ablation skipped the copy by sharing one map and never undoing it, so a sibling branch found its label already bound and short-circuited — **2004 solutions instead of 10000**, i.e. 4.99x less WORK against a measured 5.68x. The real win is **1.16-1.23x** (item 1560). ~~Gremlin's `match()` spends 82% of its time copying the tag map (ablation: 14781 → 2604 ms, 5.68x)~~, and the obvious fix — defer the copy to the leaf — is **REFUTED, flat on two shapes**, because in a branching search the leaves outnumber the internal nodes. The reachable lever is a `tracksTags` context flag, and `tracksPath` is already the precedent. Two further ablations null, both recorded
@@ -64876,7 +64876,7 @@ Deliberately NOT added to `divergence-registry.ts` — registering it would sile
 not generating the shape anyway, and it should fail loudly if the generator is ever widened to cover
 set-operation degree, which is now a known gap in its coverage.
 
-The probe is `packages/native/setop-arity-probe.mjs` (run with **bun**, not node — it imports the
+The probe is `packages/native/probes/setop-arity-probe.mjs` (run with **bun**, not node — it imports the
 test-support harness from `src`, which is not published to `dist`).
 
 #### Gates
@@ -69999,7 +69999,7 @@ Ported from the throwaway script to `lazy-emission-screen.mjs`, the GQL half rea
 - `packages/gremlin/src/test/routes/lazy-walk-coverage.test.ts` — 8 tests. Three-or-more-types walk under a residual (including a short `limit`, so the generator is abandoned part way), the `both(T)` walk with **two different limits** because one cannot reach both of its yield sites, and `optional`'s scalar passthrough against the general path.
 - `packages/gql/src/test/paths/bare-any-walk.test.ts` — 7 tests, `src`-level. Includes the control that makes the assertion mean something: the all-trails spelling of the same walk answers **six** where `ANY` answers three, so a fixture where every endpoint has one path could not pass it. That is item 614's recorded fixture defect for this very selector, where both counts were 6 and could not be told apart.
 - `packages/native/src/bare-any-walk-parity.test.ts` — 10 tests, TS vs native byte-identity, including the reducible twin as a control.
-- `packages/native/lazy-emission-screen.mjs` — the screen. Run it after adding a `HopWalk`, a selector driver, or any generator in those twelve files.
+- `packages/native/probes/lazy-emission-screen.mjs` — the screen. Run it after adding a `HopWalk`, a selector driver, or any generator in those twelve files.
 
 Every literal was derived before the files were written, and all 25 passed first run — which after five eyeballed errors in this session is worth noting as the method working rather than as luck.
 
@@ -78195,7 +78195,7 @@ something that phase attribution had ruled out:
 #### The correction, measured with the real codec rather than read off a profile
 
 `parseLine` does a full `JSON.parse` per line (`ndjson/index.ts:89`) from inside `decode`'s first
-loop. **NEW PERMANENT INSTRUMENT — `packages/native/ndjson-phase-probe.mjs`**, min of 5:
+loop. **NEW PERMANENT INSTRUMENT — `packages/native/probes/ndjson-phase-probe.mjs`**, min of 5:
 
 ```text
   split('\n')         50.9 ms     1.4%
@@ -78354,13 +78354,13 @@ split~~ **SPLIT AT ITEM 1733: it is the `Object.freeze`, worth 30% of a write; t
 is not measurable** — its freeze, its box-vs-map resolution and its `keys = undefined` invalidation are separate
 costs and nobody has ablated them. That is the next question on this path.
 
-**NEW PERMANENT INSTRUMENT — `packages/native/set-constant-profile.mjs`**, carrying the table and
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/set-constant-profile.mjs`**, carrying the table and
 the `DRAIN` caveat.
 
 #### Gates
 
 `bun run check` 0 read through `${pipestatus[1]}`. One source change, to a profiling helper used
-only by probes (`packages/native/windowed-profile.mjs`); no engine code touched.
+only by probes (`packages/native/probes/windowed-profile.mjs`); no engine code touched.
 
 ### Item 1733 — **`Object.freeze` IS 30% OF A PROPERTY WRITE, and item 861's isolated microbench understated it by 2.6x.** Ablated in the real source with a null control that behaved as predicted. The rest of `#commitNormalized` is NOT measurable. The lazy-freeze alternative is priced and **does not work as a drop-in** — and the reason is the interesting part
 
@@ -78430,8 +78430,8 @@ answer reached through the public API (a stale index trusted by one path and not
 another). **So it is priced and left to the owner, not taken** — a 30% write lever is worth the
 decision being made deliberately rather than as a side effect of an optimization loop.
 
-**NEW PERMANENT INSTRUMENTS — `packages/native/commit-ablate-probe.mjs`** (the per-arm timing probe,
-carrying the table) and **`packages/native/commit-ablate-driver.sh`** (restore → mutate → build →
+**NEW PERMANENT INSTRUMENTS — `packages/native/probes/commit-ablate-probe.mjs`** (the per-arm timing probe,
+carrying the table) and **`packages/native/probes/commit-ablate-driver.sh`** (restore → mutate → build →
 **assert the arm is in the dist** → run, three alternated rounds; a worked example of the
 dist-assertion pattern for any TS-source ablation).
 
@@ -78499,8 +78499,8 @@ checking it cost one probe and two rounds.** A plausible mechanism in a comment 
 admitted gap, because the next reader builds on it — `check-the-blocker-still-holds` is the same
 lesson from the other direction.
 
-**NEW PERMANENT INSTRUMENTS — `packages/native/frozen-read-probe.mjs`** (three read shapes, with the
-`bagIsFrozen` self-assertion) and **`packages/native/frozen-read-driver.sh`**.
+**NEW PERMANENT INSTRUMENTS — `packages/native/probes/frozen-read-probe.mjs`** (three read shapes, with the
+`bagIsFrozen` self-assertion) and **`packages/native/probes/frozen-read-driver.sh`**.
 
 #### Gates
 
@@ -78668,8 +78668,8 @@ that matters is genuinely arguable, which is exactly why it is not mine to decid
 **Priced at 1.26-2.40x and left at the decision.** The three paths are: accept the symbol exposure,
 drop symbols at ingest and then take it, or keep the loop.
 
-**NEW PERMANENT INSTRUMENTS — `packages/native/valuemap-copy-probe.mjs`** (three widths, two
-controls, per-shape answer assertions) and **`packages/native/valuemap-copy-driver.sh`** (the
+**NEW PERMANENT INSTRUMENTS — `packages/native/probes/valuemap-copy-probe.mjs`** (three widths, two
+controls, per-shape answer assertions) and **`packages/native/probes/valuemap-copy-driver.sh`** (the
 `packages/gremlin` twin of item 1733's driver; its mutation is an exact multi-line replacement with
 an asserted match count, so a drifted loop body fails to match rather than being half-rewritten).
 
@@ -78745,9 +78745,9 @@ three arms of a null result that was really one arm measured three times, which 
 **a dist assertion must key on the DECLARATION, not on the symbol name** — in a bundle the name also
 appears in call sites and in the source comments that were carried through.
 
-**NEW PERMANENT INSTRUMENTS — `packages/native/byid-constant-probe.mjs`** (engine vs raw `Map` in one
+**NEW PERMANENT INSTRUMENTS — `packages/native/probes/byid-constant-probe.mjs`** (engine vs raw `Map` in one
 process, scrambled order, alternated row order, and it throws unless every lookup hits) and
-**`packages/native/byid-constant-driver.sh`** (three arms, with the working classifier).
+**`packages/native/probes/byid-constant-driver.sh`** (three arms, with the working classifier).
 
 #### Gates
 
@@ -78821,7 +78821,7 @@ and a guess about where it sits.**
    double-quoted shell string** — every run printed `take: command not found`. Same class as this
    repo's no-backticks-in-`commit -m` rule.
 
-**NEW PERMANENT INSTRUMENT — `packages/native/distinct-take-driver.sh`**, carrying all four lessons
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/distinct-take-driver.sh`**, carrying all four lessons
 and the working assertion form.
 
 #### Gates
@@ -79036,7 +79036,7 @@ because this changes how a projected value is read, and byte-identity is the har
 
 **NEW PROBE SHAPES — `wide2` and `narrow1`**, the width ladder, kept because any future per-column
 lever in this loop needs the axis that separates per-column from per-row.
-**NEW PERMANENT INSTRUMENT — `packages/native/nodeproj-bag-driver.sh`**.
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/nodeproj-bag-driver.sh`**.
 
 Four of this driver's anchors had to be counted before use: `const labelName = label?.name;`
 occurs **4** times in `node-scan.ts`, `const allDirect = …` **2**, `const width = cols.length;` **3**
@@ -79290,7 +79290,7 @@ Gremlin suite **2109 pass, 0 fail**. **All seven byte-identity fuzzers green** (
 run because `extend` builds every traverser in the engine. `bun run check` 0 read through
 `${pipestatus[1]}`.
 
-**NEW PERMANENT INSTRUMENT — `packages/native/extend-shape-driver.sh`.**
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/extend-shape-driver.sh`.**
 
 **AND IT INTRODUCED A POLYMORPHISM WITHOUT NOTICING — see item 1746.** Giving `extend` a
 plain `sack` field made it 5 fields while `startTraverser` stayed at 4, so source and extended
@@ -79348,7 +79348,7 @@ the disagreeing row was re-measured on its own.
 Gremlin suite **2109 pass, 0 fail**. **All seven byte-identity fuzzers green** (20 pass, 0 fail).
 `bun run check` 0 read through `${pipestatus[1]}`.
 
-**NEW PERMANENT INSTRUMENT — `packages/native/traverser-shape-driver.sh`**, whose dist assertion
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/traverser-shape-driver.sh`**, whose dist assertion
 checks **both** signals (the added `sack: void 0` and the removed spread) so a half-applied edit
 reports `HALF` rather than a number. Its first `incLoops` detector tested
 `loopCount: t.loopCount + 1`, which is present in BOTH arms, so base reported `HALF` for three full
@@ -79410,9 +79410,9 @@ the other two are inside the same two-reading unreliability.
 
 #### Two new permanent instruments
 
-- **`packages/native/gremlin-sweep-driver.sh`** — the two-arm corpus sweep, carrying the
+- **`packages/native/probes/gremlin-sweep-driver.sh`** — the two-arm corpus sweep, carrying the
   nominates-but-does-not-price warning and this item's numbers as the reason for it.
-- **`packages/native/sweep-compare.mjs`** — reads the sweep log and reports **DISJOINTNESS, not a
+- **`packages/native/probes/sweep-compare.mjs`** — reads the sweep log and reports **DISJOINTNESS, not a
   ratio**: a row whose arm ranges overlap prints `flat` whatever its medians say, because a ratio of
   medians over few rounds is what produced item 1746's phantom 5%.
 
@@ -79844,7 +79844,7 @@ needs locating before one can be written.
 Every item in this stretch picked its target from a screen that measures only unindexed scans. That
 is not wrong — an unindexed scan is a real workload — but it is **half the surface**, and the half it
 omits has a different bottleneck (planning) and at least one regression (above). **NEW PERMANENT
-INSTRUMENT — `packages/native/indexed-screen-probe.mjs`**, with `INDEXED=0|k|1`, per-shape row-count
+INSTRUMENT — `packages/native/probes/indexed-screen-probe.mjs`**, with `INDEXED=0|k|1`, per-shape row-count
 assertions, and the selectivity ladder.
 
 #### Gates
@@ -79983,7 +79983,7 @@ passed the mutant.
 core **453 pass**, gql **4424 pass**, **all seven byte-identity fuzzers green**, new test **5 pass**,
 `bun run check` 0 read through `${pipestatus[1]}`.
 
-**NEW PERMANENT INSTRUMENT — `packages/native/range-count-cap-ab.sh`.**
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/range-count-cap-ab.sh`.**
 
 ### Item 1757 — **THE GREMLIN TWIN IS WORSE: a hash index makes a wide high-cardinality range 5.07x SLOWER** (GQL's was 1.9x before item 1756 fixed it). **And `seedForStep`'s doc licenses the cost: "the `count` … is an O(1) estimate … so asking costs nothing" is FALSE for a range candidate.** Cap design derived; NOT built, because it changes an exported signature with external callers
 
@@ -80042,7 +80042,7 @@ design settled and the regression priced.**
 #### Gates
 
 `bun run check` 0 read through `${pipestatus[1]}`. The only source change is the corrected comment;
-**NEW PERMANENT INSTRUMENT — `packages/native/gremlin-range-count-probe.mjs`**, with the
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/gremlin-range-count-probe.mjs`**, with the
 cardinality control and an asserted answer.
 
 ### Item 1758 — **SHIPPED: the Gremlin twin of item 1756's capped range count — 2.39x on the 5.07x regression item 1757 priced, both controls flat.** The cap is `sourceSize`-based, not the gate's threshold, and **that difference is the whole correctness argument**
@@ -80109,7 +80109,7 @@ which seed it picks), too high and a graph at exactly 4,096 elements keeps the r
 gremlin **2113 pass, 0 fail** (including `seek-gate.test.ts`), **all seven byte-identity fuzzers
 green**, new test **4 pass**, `bun run check` 0 read through `${pipestatus[1]}`.
 
-**NEW PERMANENT INSTRUMENT — `packages/native/gremlin-range-cap-ab.sh`.**
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/gremlin-range-cap-ab.sh`.**
 
 **Both engines are now capped**, and `seedForStep`'s corrected doc (item 1757) no longer claims a
 range count is free.
@@ -80337,7 +80337,7 @@ one comparison and one multiply per filter step per query. The GQL side does not
 exactly the kind of thing a reasoned argument gets wrong, which is why it was measured rather than
 argued, and at ~1 ns it is invisible as the sweep shows.
 
-**NEW PERMANENT INSTRUMENT — `packages/native/family-regression-sweep.sh`**, parameterised
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/family-regression-sweep.sh`**, parameterised
 (`GQLSHAPES`, `QREPS`, `GREPS`) and carrying the nominates-but-does-not-price warning. It swaps FOUR
 files across three packages, which the single-file drivers could not do.
 
@@ -80392,7 +80392,7 @@ index maintenance. That is the largest unexplained per-operation gap this stretc
 is OPEN: the cost is spread (as item 1761's flat mix was), so it needs an ablation ladder rather than
 a profile to attribute.
 
-**NEW PERMANENT INSTRUMENT — `packages/native/gql-write-probe.mjs`**: six shapes (three literal,
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/gql-write-probe.mjs`**: six shapes (three literal,
 three parameterised), `INDEXED=0|1`, a per-round element-count assertion so a write that silently
 did nothing cannot be the fastest arm, and a fixture rebuilt per batch because **a write probe cannot
 reuse its fixture** — every rep mutates, which no read probe has to handle.
@@ -80457,7 +80457,7 @@ numbers I would decline it, and the earlier framing overstated the case.
 #### Gates
 
 `bun run check` 0 read through `${pipestatus[1]}`. `Vertex.ts` verified identical to HEAD after the
-ablation; no source changed. **NEW PERMANENT INSTRUMENT — `packages/native/insert-freeze-ab.sh`.**
+ablation; no source changed. **NEW PERMANENT INSTRUMENT — `packages/native/probes/insert-freeze-ab.sh`.**
 
 ### Item 1765 — **MEMORY RETENTION, NOT SPEED: `elementProperties` and `elementLabels` are never deleted from, so every removed element's box survives — ~478 bytes per removed vertex, growing linearly with churn.** An empty graph holds **33.7 MB** after three 20k add/remove cycles. **Reported, not fixed: the removal site's comment makes the box's survival part of a correctness proof**
 
@@ -80509,7 +80509,7 @@ change a settled invariant. So:
 - **it is the owner's call**, because the downside if my reading is wrong is a silently wrong
   rollback, not a slow one.
 
-**NEW PERMANENT INSTRUMENT — `packages/native/box-retention-probe.mjs`**, reporting counts _and_
+**NEW PERMANENT INSTRUMENT — `packages/native/probes/box-retention-probe.mjs`**, reporting counts _and_
 heap, with `--expose-gc` detection so a reading that includes uncollected garbage says so instead of
 overstating retention.
 
@@ -80633,7 +80633,7 @@ on the direct-API side of the floor and therefore reachable without touching GQL
 
 `bun run check` 0 read through `${pipestatus[1]}`; `matching.ts` confirmed byte-restored from the
 pristine copy (`git diff` empty) before the gate ran. No source changed — the probe gained the
-`insertedgedirect` arm and the A/B driver is kept as `packages/native/eqcand-collapse-ab.sh`.
+`insertedgedirect` arm and the A/B driver is kept as `packages/native/probes/eqcand-collapse-ab.sh`.
 
 ### Item 1768 — **omitting an edge id costs 1.21x of a direct edge insert, and the key's LENGTH is free.** `rando` is `crypto.randomUUID()` at 181 ns, an equal-entropy base-36 is 1.38x faster and hand-rolled hex **5.0x worse** — so **NOT TAKEN: the id format is a collision-safety contract, for ~2% of a write.** **And my own micro's uniqueness assertion, inside the timed loop, compressed that 1.38x to 1.06x**
 
@@ -80715,7 +80715,7 @@ assertion as a separate unmeasured pass and leave a one-char sink in the loop. S
 
 `bun run check` 0 read through `${pipestatus[1]}` — and it caught a `prefer-const` in the new micro
 first, which is why it is run unpiped. No engine source changed: the probe gained two arms and
-`packages/native/rando-micro.mjs` is kept.
+`packages/native/probes/rando-micro.mjs` is kept.
 
 ### Item 1769 — **THE GREMLIN BENCH'S `V().out().id()` ROW IS NOT A MISSING FUSION: isolated, the one-hop is 40.2-45.7 ms against the two-hop's 147.2-163.6, i.e. 3.5x FASTER, where the sweep reports 208.4 against 132.1.** And the row next to it, `V().out().values(age)`, is **BIMODAL ACROSS PROCESSES (77.9-138.0 ms, 1.77x)** — so no claim under ~1.8x can rest on it (~~which is new~~ **IT IS NOT NEW — item 1367 established that this row's noise is PROCESS-level and no within-process estimator removes it, and `PROBES.md` says so prominently; see item 1774**)
 
@@ -80775,7 +80775,7 @@ and 1M. Add the 1.77x process mode on top and this comparison cannot carry a 2x 
 #### Gates
 
 `bun run check` 0 read through `${pipestatus[1]}`. No engine source changed;
-`packages/native/hop-proj-isolated-probe.mjs` is kept as the per-process instrument.
+`packages/native/probes/hop-proj-isolated-probe.mjs` is kept as the per-process instrument.
 
 ### Item 1770 — **A 4.0x CEILING ON THE BIGGEST TS GREMLIN ROW, AND THE CAUSE OF ITEM 1769'S PROCESS BIMODALITY: `far.properties[valueKey]` is 60 of the 80 ns/row of `V().out(T).values(k)`, and ablating it collapses the 1.77x mode lottery to a 1.11x spread.** **FIVE candidate mechanisms REFUTED — not the freeze, not the variable key, not locality, not a stale box, not deopts or GC (**the freeze and bag-shape refutations were ALREADY CLOSED at items 1363/1364 via `prop-bag-regime-probe.mjs`; see item 1774**). The mechanism is OPEN; do not build against a guess** (~~chase depth~~ **REFUTED at item 1771: depth saturates at 18.87 ns, ~31% of it; with a prototype accessor 25.43 ns, ~42%**)
 
@@ -80849,8 +80849,8 @@ prototype accessor reaches 25.43 ns, ~42%. The residual is still open; see item 
 
 `bun run check` 0 read through `${pipestatus[1]}`; `hop-values.ts` confirmed byte-restored from its
 pristine copy (`git diff` empty, ablation marker absent from the rebuilt dist) before the gate ran.
-No engine source changed. New instruments kept: `packages/native/keyed-load-micro.mjs` (freeze ×
-key-constancy × order × bag count) and `packages/native/far-identity-probe.mjs`.
+No engine source changed. New instruments kept: `packages/native/probes/keyed-load-micro.mjs` (freeze ×
+key-constancy × order × bag count) and `packages/native/probes/far-identity-probe.mjs`.
 
 ### Item 1771 — **ITEM 1770'S CHASE-DEPTH HYPOTHESIS IS REFUTED: depth SATURATES — four dependent loads cost 18.87 ns, not 60.** But the experiment found something reusable: **a getter on a SHARED PROTOTYPE costs ~6.6 ns while the same getter written per-object costs 141 — 6.2x the entire chain.** **And my own first arm was that mistake; the tell was that the model came out WORSE than the engine it modelled.** Searched: the engine has none of it
 
@@ -80909,7 +80909,7 @@ the next person does not re-derive the search.**
 #### Gates
 
 `bun run check` 0 read through `${pipestatus[1]}`. No engine source changed;
-`packages/native/chase-depth-micro.mjs` is kept. Item 1770's heading and body amended in this same
+`packages/native/probes/chase-depth-micro.mjs` is kept. Item 1770's heading and body amended in this same
 commit, per the rule that a corrected entry must correct the HEADING a reader scans.
 
 ### Item 1772 — **item 1770's 60 ns/row DECOMPOSED on real vertices: the `properties` getter is +13.1 ns and the KEYED LOAD +27.0 over a plain field read.** **DICTIONARY MODE REFUTED by V8 itself — an engine bag has fast properties AND the SAME HIDDEN CLASS as a synthetic one.** **And I RETRACT an intermediate reading of my own from this item: "the keyed load is free" was me over-reading a bimodal shape**
@@ -80991,7 +80991,7 @@ is present by construction. And whatever it measures, it must not be adjudicated
 `bun run check` 0 read through `${pipestatus[1]}` — it caught the `%natives` syntax first, which is
 why the probe is embedded above rather than committed. `hop-values.ts` confirmed byte-restored from
 its pristine copy (`git diff` empty) with the real arm rebuilt into the dist. Kept:
-`packages/native/properties-getter-probe.mjs`.
+`packages/native/probes/properties-getter-probe.mjs`.
 
 ### Item 1773 — **THE MECHANISM, FOUND: item 1770's 4.0x is a WORKING-SET effect, and the 8-18x micro-vs-engine discrepancy three items chased is entirely SCALE.** Measured in the real engine across six graph sizes: `v.properties[k]` is **13.65 ns at 12,500 nodes and 73.28 at 200,000** — and a PLAIN FIELD READ triples at the same point. **One prediction test came back INCONCLUSIVE because the control did not exhibit the phenomenon**
 
@@ -81086,7 +81086,7 @@ confirm it still executes. No engine source changed.
 ### Item 1774 — **ITEMS 1770-1773 LARGELY RE-DERIVED ITEMS 1066, 1363/1364, 1367 AND 1392, and the preventive check cost one command.** Four items concluded "the cost is the cold pointer chase, not the accessor's code, and there is no per-row lever" — which **item 1392 had measured better, with a `FANIN` sweep and a flat control.** The genuinely new content is TWO facts, not four items. `PROBES.md` indexed and five headings corrected
 
 I went to look for a fresh surface, read `runtime-profile-probe.mjs`'s header — which names items
-1358-1362 — and followed it into `CLOSED.md` and then `packages/native/PROBES.md`. That is where the
+1358-1362 — and followed it into `CLOSED.md` and then `packages/native/probes/PROBES.md`. That is where the
 last four items already were.
 
 #### What was already closed, and where
@@ -81140,7 +81140,7 @@ to chase a property-read number should see what that costs.
 #### The rule, which is CLAUDE.md's own with one addition
 
 CLAUDE.md says to match the store to the kind of fact: `CLOSED.md` for "has this lever been tried".
-**Add: `packages/native/PROBES.md` for "does an instrument for this already exist" — and read it
+**Add: `packages/native/probes/PROBES.md` for "does an instrument for this already exist" — and read it
 BEFORE building one, not after.** A new probe is the most expensive way to discover that a question is
 closed, because it answers the question and tells you nothing about whether it needed answering.
 
@@ -83372,7 +83372,7 @@ calibrated for the default `NODES=20000` (207 solutions), and at 200,000 the cor
 `bun run check` 0 read unpiped. `nx run-many -t test --skip-nx-cache` **21 projects green** (3 tests
 in `match-binding-semantics.test.ts` failed first and were CORRECTED rather than deleted — they
 encoded the old semantics). `bun run fuzz` **20 pass / 0 fail, `FUZZ_EXIT=0`**. The three-way check
-is kept as `packages/native/match-parallel-edges-1793.mjs`; `bun run build` is load-bearing for it,
+is kept as `packages/native/probes/match-parallel-edges-1793.mjs`; `bun run build` is load-bearing for it,
 since it reads `@lenke/gremlin`'s DIST and the first run after the fix still printed the old answer.
 
 ### Item 1794 — **BUILDING THE GUARD FOR ITEM 1793 FOUND A SECOND WRONG ANSWER IN THE SAME FUNCTION, in the arm nothing had asked about: a cycle closing onto an ALREADY-BOUND tag returned `KEEP` on the first match, so two parallel edges were one solution.** TinkerPop 3.7.3 says 13, native said 13, TS said 9 — now 13. **And the fuzzer could not have covered `match()` for a THIRD reason neither item saw: `planToGremlin` had no `match` arm, so the step could not even be fed to the Rust engine.** 11 cases over a multigraph corpus, both bugs re-introduced and caught
@@ -83464,7 +83464,7 @@ step in neither the generator's pool nor the emitter produces no plan, no skip a
 simply has no differential coverage, and nothing says so. That is exactly how `match()` carried two
 wrong answers (items 1793/1794) through 20,000 queries a run.
 
-`packages/native/emitter-gap-census.mjs` asks three questions per step and answers each **by
+`packages/native/probes/emitter-gap-census.mjs` asks three questions per step and answers each **by
 running**:
 
 |                |                                                                                                              |
@@ -95345,7 +95345,7 @@ fan-out at all — it is CLAUDE.md's generator trap in its benign form (harmless
 degree 1 cannot branch) but it means the row cannot see a fan-out regression. Recorded, not fixed:
 raising its fanout would move every figure above and the gap found here does not depend on it.
 
-INSTRUMENT. `packages/native/countsubq-1977.mjs`, with `GRAPH` / `OPS` / `ROUNDS`, `NOINDEX=1` for
+INSTRUMENT. `packages/native/probes/countsubq-1977.mjs`, with `GRAPH` / `OPS` / `ROUNDS`, `NOINDEX=1` for
 the starving test and `MIXED=1` for the non-vacuous arm. It prints the vacuity guard and the ANSWER
 beside every time, which is what kept A-D comparable.
 
@@ -95468,7 +95468,7 @@ PRE came from `git show HEAD:`. Both the timeout and the cgroup cap were proved 
 an allocator bomb, 124 on a bare loop) — load-bearing here because the trail route is RECURSIVE with
 a budget a mutant can delete.
 
-INSTRUMENTS. `packages/native/varlen-per-source-mutants-1978.sh` (13 mutants, both suites per mutant,
+INSTRUMENTS. `packages/native/probes/varlen-per-source-mutants-1978.sh` (13 mutants, both suites per mutant,
 anchor-match asserted, restore-before-apply, verdict read from stdout+stderr then the exit code);
 `countsubq-1977.mjs` gains shapes H and I.
 
@@ -95706,7 +95706,7 @@ source — so the pair differ in SOURCES, not in route quality. A per-cell ratio
 readable at `SEED=unique`, which is the arm the scale flag requires anyway.
 
 NO ENGINE BEHAVIOUR CHANGED — this is an instrument item. Verified: the only modified file is
-`packages/native/rung-gap-screen.mjs`.
+`packages/native/probes/rung-gap-screen.mjs`.
 
 GATES. `bun run fmt` 0; `bun run check` 0. The default `SEED=none` grid re-run and unchanged.
 
@@ -95789,7 +95789,7 @@ depth-based flags are suppressed and **the scale flag is the only one still vali
 cell to itself at another size, so `rows = F^k` does not disturb it.
 
 NO ENGINE BEHAVIOUR CHANGED — instrument only; the single modified file is
-`packages/native/rung-gap-screen.mjs`. The default `SEED=none` grid was re-run on both engines and
+`packages/native/probes/rung-gap-screen.mjs`. The default `SEED=none` grid was re-run on both engines and
 is unchanged.
 
 GATES. `bun run fmt` 0; `bun run check` 0.
@@ -95998,8 +95998,8 @@ applied, `twohop-coldask-1983.mjs` in `repeat` mode reads **32.18 ms against the
 2.16x move, loud. So the probe catches what the suite cannot, and that is now a demonstrated
 property of this item rather than an assertion in a comment.
 
-INSTRUMENTS. `packages/native/twohop-coldask-1983.mjs` (one-shot / write-every-read / repeated, one
-arm per process); `packages/native/twohop-dense-mutants-1983.sh` (8 mutants, both suites per mutant,
+INSTRUMENTS. `packages/native/probes/twohop-coldask-1983.mjs` (one-shot / write-every-read / repeated, one
+arm per process); `packages/native/probes/twohop-dense-mutants-1983.sh` (8 mutants, both suites per mutant,
 anchor-match asserted, restore-before-apply, verdict from stdout+stderr then the exit code).
 
 GATES. `bun run fmt` 0; `bun run check` 0; `bun run test -- --skip-nx-cache` 0 across 21 projects;
@@ -96286,7 +96286,7 @@ test pass against the wrong arm (items 1982, 1983):
 The `both` decline is checked by answer too: it returns 6 rows on the 3-vertex fixture against the
 directed form's 3, so a gate that admitted it would be wrong rather than slow.
 
-INSTRUMENT. `packages/native/cyclicpath-ceiling-1986.mjs` — the engine against two hand ceilings,
+INSTRUMENT. `packages/native/probes/cyclicpath-ceiling-1986.mjs` — the engine against two hand ceilings,
 comparing ANSWERS before ratios, with a parallel self-loop in the fixture and `NODES`/`FANOUT`/`REPS`
 knobs.
 
@@ -96586,7 +96586,7 @@ own risk, and `applyPlanToStream` is where nested plans are handled. `choose` an
 touched — they are the other two reconverging kinds the screen does not carry, and neither has an
 `optional`-shaped twin to normalize into, so each needs its own pricing.
 
-INSTRUMENT. `packages/native/coalesce-vs-optional-1990.mjs` — the three arms, one per process via
+INSTRUMENT. `packages/native/probes/coalesce-vs-optional-1990.mjs` — the three arms, one per process via
 `ARM=`, comparing a POSITIONAL prefix+suffix digest rather than a checksum (an order change is
 exactly what a checksum cannot see, item 1955) and carrying a no-edge vertex so the fallback arm
 actually runs.
@@ -96657,7 +96657,7 @@ to measure it: the test-per-vertex and the direction choice are real work. The a
 - Minor API note, because it cost a throw: the builder's default arm is **`.none(plan)`**, not
   `.default(plan)`.
 
-INSTRUMENT. `packages/native/coalesce-vs-optional-1990.mjs` grew the `choose`/`branch`/hand-ceiling
+INSTRUMENT. `packages/native/probes/coalesce-vs-optional-1990.mjs` grew the `choose`/`branch`/hand-ceiling
 arms and its header now says so — the filename is kept so item 1990's citation still resolves.
 
 NO ENGINE BEHAVIOUR CHANGED — probe arms and this entry.
@@ -110226,7 +110226,7 @@ structural: `native-ref-screen-2161` varies the projection and predicate over ON
 screen varies one step chain. **Neither can reach a second `MATCH`, `OPTIONAL MATCH`, a scoped `CALL`, a
 nested `EXISTS`, `NEXT`, `LET` or `FILTER`** — so this repo has never measured them.
 
-`packages/native/multiclause-probe-2202.ts` fixes that, with **each shape paired to its own single-clause
+`packages/native/probes/multiclause-probe-2202.ts` fixes that, with **each shape paired to its own single-clause
 floor** (the discipline items 2168, 2170, 2175 and 2199 each paid for — a mismatched floor has now produced
 a false nomination five times).
 
@@ -110916,7 +110916,7 @@ GATES. `bun run fmt` 0, `bun run check` 0. No production change.
 ## Item 2215 — **DIAGNOSED, BUILD HANDED OFF: the AS-OF _rows_ shape is 2.6x its HONEST floor — 19.0 ms against 7.5 ms, reproducible across separate-process rounds — and ONE frame is two thirds of the gap: `relBoundFilteredHopWalk` at +8.28 ms/rep**
 
 Item 2214 left one row unexplained: the as-of shape returning rows (29 ms for 22,401 rows) rather than a
-count. `packages/native/asof-rows-2215.ts` floors it, with **one arm per PROCESS** (`ARM=`) because item
+count. `packages/native/probes/asof-rows-2215.ts` floors it, with **one arm per PROCESS** (`ARM=`) because item
 2214's in-process table manufactured a 2.6x that did not exist.
 
 ### THE FLOOR BUILDS THE SAME ROWS, AND THE DECOMPOSITION LOCALIZES THE COST
@@ -111209,7 +111209,7 @@ accessor, but **a row count invariant to the varied parameter cannot validate th
 **NEXT: ladder then ablate (items 2216/2217) before any arm.** The question is whether the mid-filter's
 ~22 ms fixed term is the closed causes (binding, property reads) or a genuine missing prune.
 
-GATES. `bun run fmt` 0, `bun run check` 0. New probe `packages/native/midfilter-2220.ts`; no engine change.
+GATES. `bun run fmt` 0, `bun run check` 0. New probe `packages/native/probes/midfilter-2220.ts`; no engine change.
 
 ## Item 2221 — **ITEM 2220's NOMINATION IS REAL BUT ALREADY KNOWN AND DELIBERATELY DEFERRED: `hop2-projection.ts` carries a MEASURED TABLE for exactly my three queries, the mid filter is ALREADY 7.02x better than the general matcher, and the push-down is "a separate item" blocked on raise parity. `cannotRaise` (item 2173) is the answer to that blocker**
 
@@ -111364,7 +111364,7 @@ GATES. `bun run fmt` 0, `bun run check` 0. No production change.
 ## Item 2224 — **THE SIZE SWEEP IS NOW AN INSTRUMENT, AND IT IMMEDIATELY CORRECTS ITEM 2222's SCOPE: `hop2/rows + mid where` RISES to 5.31x at 80k nodes, where 2222 built and measured it at 20k. GREMLIN has no rising shape at all**
 
 Single-size ratios overstated three verdicts in one session (items 2200, 2205, 2223), so the sweep moved
-into `packages/native/finder-sweep-2224.ts` rather than staying a habit. It spawns a finder **one process
+into `packages/native/probes/finder-sweep-2224.ts` rather than staying a habit. It spawns a finder **one process
 per size** (items 762/2172-2175) and reports the DIRECTION of each floored row's `vs floor` ratio.
 
 **THE VERDICT IS THE DIRECTION, NOT THE MAGNITUDE:** a ratio that FALLS is the floor losing its cache
@@ -111559,7 +111559,7 @@ constructor, and `no-runtime-codegen` is FIRM.
 ladder doing its job for the third time (items 2216/2217, 2222, 2227) — and the second time it has retired a
 nomination in one tick rather than a build.
 
-GATES. `bun run fmt` 0, `bun run check` 0. New probe `packages/native/noderows-2227.ts`; no engine change.
+GATES. `bun run fmt` 0, `bun run check` 0. New probe `packages/native/probes/noderows-2227.ts`; no engine change.
 
 ## Item 2228 — **THE TWO DILUTED PROBES ARE FIXED, AND THE TRUE A/B CONFIRMS ITEM 2225 AT 3.23-3.61x (reported 3.17x). AND A NUANCE THAT MATTERS: DILUTION BITES HARDEST WHEN THE MEASURED WORK IS SMALL — it cost item 2227 a 2x, and item 2225 almost nothing**
 
@@ -111731,7 +111731,7 @@ constraint never benefited from it.
 before building (items 2216/2217), and remember `createUniqueConstraint(label, key)` is POSITIONAL, not an
 options object.
 
-GATES. `bun run fmt` 0, `bun run check` 0. New probe `packages/native/txwrite-2231.ts`; no engine change.
+GATES. `bun run fmt` 0, `bun run check` 0. New probe `packages/native/probes/txwrite-2231.ts`; no engine change.
 
 ## Item 2232 — **CLOSED IN ONE TICK BY ITS OWN FLOOR: the engine's index maintenance is WITHIN 2-4% of a hand-rolled bucketed insert. Item 2231's nomination is what a bucketed index COSTS, not overhead — and the write path now has a COMPLETE floored account with nothing open**
 
@@ -111827,7 +111827,7 @@ does — by-id, by-label, and both adjacency directions — and **cascades**, be
 applied to diffuse costs — so it is recorded as an honest open question with its floor, not promoted to a
 target. **A profile of the engine's vertex-delete arm against the floor is the next step if it is pursued.**
 
-GATES. `bun run fmt` 0, `bun run check` 0. New probe `packages/native/delete-2233.ts`
+GATES. `bun run fmt` 0, `bun run check` 0. New probe `packages/native/probes/delete-2233.ts`
 (`ARM=build|floorbuild|floor|vertices|edges`); no engine change.
 
 ## Item 2234 — **BUILT, MEASURED FLAT, REVERTED — AND THE REFUTATION GENERALIZES: collapsing redundant map lookups is neutral on the DELETE side exactly as `indexEdgeLabel`'s note records for the INSERT side. The 1,017 ns IS the work**
@@ -111944,7 +111944,7 @@ table is evidence the two engines did the same work; a large one is as consisten
 as with a real gap. OPTIONAL is a known divergence area (the 15th registered divergence is
 `OPTIONAL MATCH` + a raising inline predicate), which makes this the first thing to rule out, not the last.
 
-**BUILT `packages/native/parity-2236.ts`**: loads the same ndjson into both engines and compares ROW
+**BUILT `packages/native/probes/parity-2236.ts`**: loads the same ndjson into both engines and compares ROW
 COUNT, the TOTAL of `count(*)`, and a hash of the sorted `group=count` multiset. Row ORDER is
 deliberately NOT compared — unordered order is unspecified and comparing it would be a false alarm.
 **Result: 4 shapes, 0 divergences, hashes identical.** The work is real.
@@ -112051,7 +112051,7 @@ warm private-field load is ~3 ns), so the leading hypothesis is that **`edge.to`
 next measurement**, and it decides whether the fix is local or is the recorded boxed-vs-columnar ceiling.
 
 GATES. `bun run fmt` 0, `bun run check` 0; tree restored to LIVE and verified. New probe
-`packages/native/deltest-2237.ts`; no production change.
+`packages/native/probes/deltest-2237.ts`; no production change.
 
 ## Item 2238 — **MY OWN FLOOR ARM WAS DEAD-CODE ELIDED, SO ITEM 2237's 2.25x IS INFLATED. Corrected: the property read is ~73 ns (~1.2x); the bigger term is MATERIALIZING the far vertex — and `Edge.ts` documents the accessor that would skip it**
 
@@ -115826,7 +115826,7 @@ percent, so the trade can be decided on evidence instead of on a precautionary e
 **This item does NOT build the rung.** It establishes the baseline, in a separate item, before any code
 is touched — which is what item 2180 asked for (_"that trade needs its own item's measurement
 discipline"_). The four medians above ARE that baseline, re-runnable with
-`SHAPE=<row> bun run packages/native/rungnoise-2314.mjs`.
+`SHAPE=<row> bun run packages/native/probes/rungnoise-2314.mjs`.
 
 **And the general lesson is larger than this target**: a noise floor is a property of the INSTRUMENT, not
 of the row. Three of this session's "cannot tell" verdicts (items 2299, 2304, and 2313's deferral) were
@@ -126552,7 +126552,7 @@ premise ("no existing probe separated them"); the retention NUMBERS stand, becau
 the hop walks stream is still true.
 
 **I checked `CLOSED.md` for the LEVER and nothing at all for the INSTRUMENT.** That is the gap:
-`CLOSED.md` indexes refuted levers, and a probe is not a lever. `packages/native/PROBES.md` is the
+`CLOSED.md` indexes refuted levers, and a probe is not a lever. `packages/native/probes/PROBES.md` is the
 instrument index — 3,049 lines, "indexed by question", opening with the rule that reading three file
 headers beats writing a fourth probe — and it **ends at item 1925**. Every memory instrument built
 since (2416 churn/retained, 2418 count/site, 2419 peak, 2425's wasm blindness, 2432 the write path,
@@ -127912,7 +127912,7 @@ Each level's ENTIRE output is collected before the next level runs, so the live 
 LEVEL — `b^depth`. That is the mechanism behind item 2474's 37.41 MiB at degree 3, depth 3, 20,000
 vertices.
 
-### THE MICRO (`packages/native/frontier-mech-2476.mjs`), NOT THE ENGINE
+### THE MICRO (`packages/native/probes/frontier-mech-2476.mjs`), NOT THE ENGINE
 
 Priced over a plain adjacency array with no engine in the way — the approach that convicted item
 2456's `length = 0` + `push` in one run after two ticks of fruitless source reading:
@@ -147162,7 +147162,7 @@ It is unbuilt. Its risk is the general one: other `count(DISTINCT x)` shapes the
 | bV2  | 3457 | 555 -> 10                  |
 | bV20 | —    | ~1.5x lever recorded above |
 
-Census rows live in `packages/native/gql-census-3234.ts` (`ONLY=bV`).
+Census rows live in `packages/native/probes/gql-census-3234.ts` (`ONLY=bV`).
 
 GATES. Not run: nothing shipped (documentation only).
 
@@ -152615,7 +152615,7 @@ inside the step body.
     AS10 property(z, constant(3)) traversal (ctl) 15.7/29.9  14.8/30.4    15.2/37.0  15.1/31.1
 ```
 
-### CENSUS AS (`packages/native/gremlin-write-census-3355.ts`, new; a row may carry an untimed reset)
+### CENSUS AS (`packages/native/probes/gremlin-write-census-3355.ts`, new; a row may carry an untimed reset)
 
 ```text
     AS4 outE(E).property(w2, 2) over 533k edges 220 · AS3 91 -> 22 (here) · AS6 addE(G).from(a).to(a) x20k 54
@@ -152903,7 +152903,7 @@ heuristic of its kind in `packages/` or the Rust engine.
     ctl all-pass a.n >= 0, 1 hop E                139.6  132.5    134.0  133.7
 ```
 
-### CENSUS AR (`packages/native/gql-write-census-3349.ts`, new: GQL WRITE throughput, warm median of 3)
+### CENSUS AR (`packages/native/probes/gql-write-census-3349.ts`, new: GQL WRITE throughput, warm median of 3)
 
 ```text
     AR12 SET over a filtered 2-hop reach 1023 -> 40 (here) · AR4 SET r.w2 = r.w * 2 over Q-[E]-> (400k edges) 632
@@ -154434,7 +154434,7 @@ Each fallback mutant now fails 1 test.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 10107 / 0; gremlin 9173 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3318: PROBE (MEMORY) — the first ALLOCATION census, `packages/native/memprobe-3318.mjs`: twelve Gremlin and GQL result-producing shapes, measured as MB allocated per run and BYTES PER OUTPUT ROW, with the allocating frames attributed. Two targets: Gremlin `as/select` allocates 13x what GQL does for the same pairs, with `asStep` + `selectStep` 45% of it; and GQL's general matcher allocates ~2 KB per walked row, which is item-closed territory (binding allocation)
+## Item 3318: PROBE (MEMORY) — the first ALLOCATION census, `packages/native/probes/memprobe-3318.mjs`: twelve Gremlin and GQL result-producing shapes, measured as MB allocated per run and BYTES PER OUTPUT ROW, with the allocating frames attributed. Two targets: Gremlin `as/select` allocates 13x what GQL does for the same pairs, with `asStep` + `selectStep` 45% of it; and GQL's general matcher allocates ~2 KB per walked row, which is item-closed territory (binding allocation)
 
 ### THE INSTRUMENT
 
@@ -154544,7 +154544,7 @@ shape whose edges are read in order.
 
 No code change. G9's probe-table line is corrected to point here.
 
-## Item 3316: REFUTED (TS Gremlin) — a second-ask CSR policy for Gremlin's walk-weight routes, priced for item 3312's slower COLD row. Under the workload such a policy protects (a topology write before EVERY query), AN17 pays only ~+15% in steady state, and the same policy would DOUBLE AN18. Probe `packages/native/churn-3316.ts`
+## Item 3316: REFUTED (TS Gremlin) — a second-ask CSR policy for Gremlin's walk-weight routes, priced for item 3312's slower COLD row. Under the workload such a policy protects (a topology write before EVERY query), AN17 pays only ~+15% in steady state, and the same policy would DOUBLE AN18. Probe `packages/native/probes/churn-3316.ts`
 
 ### WHAT WAS PRICED
 
@@ -159094,7 +159094,7 @@ G1 reaches the plain hop count.
 | a computed key admitted    | 1        |
 | a RETURN ORDER BY admitted | 1        |
 
-### THE NEW GQL CENSUS (`packages/native/gql-census-3234.ts`, each row alone, warm ms)
+### THE NEW GQL CENSUS (`packages/native/probes/gql-census-3234.ts`, each row alone, warm ms)
 
 ```text
     1839.3  WITH b.n AS n ORDER BY n RETURN max(n)                  TAKEN here (16)
@@ -159875,7 +159875,7 @@ load. It is a cache over labels, and labels can change through the public setter
 the cache rulings.
 
 GATES. No engine change; `element-group-count.ts` restored to HEAD (`cmp` against the saved copy). Census rows G1-G4
-kept in `packages/native/gremlin-census-3214.ts`. `bun run fmt:check` 0.
+kept in `packages/native/probes/gremlin-census-3214.ts`. `bun run fmt:check` 0.
 
 ## Item 3217: ALREADY TAKEN (item 3172), PRICED AT THE PROPERTY-READ FLOOR — census 3214's `local(out().values(n).sum()).max()` row (62-66 ms) is item 3172's dense neighbour sum, level with its `max` twin; the census row was written without checking CLOSED.md first
 
@@ -159900,7 +159900,7 @@ runs into two standing rulings:
 
 It is a design question, not a rung, and is left OPEN on those terms.
 
-GATES. No engine change. Census rows M1-M3 kept in `packages/native/gremlin-census-3214.ts`. `bun run fmt:check` 0.
+GATES. No engine change. Census rows M1-M3 kept in `packages/native/probes/gremlin-census-3214.ts`. `bun run fmt:check` 0.
 
 ## Item 3216: PRICED, NOT TAKEN — census 3214's two edge-filter counts are AT the edge-property read floor: `E().has(w, 3).count()` 67-69 ms and `outE().has(w, gt(2)).count()` 54-57 against `E().values(w).max()` 64-83 on the same fixture
 
@@ -159917,7 +159917,7 @@ floor first, and items 3189 / 3191 measured its parts (iterating the sets, then 
 algorithmic lever left: a count cannot skip an edge whose `w` it has not read. An index on an edge property is the
 only way under it, and that is a schema feature, not a rung.
 
-GATES. No code change (census row F1 kept in `packages/native/gremlin-census-3214.ts`). `bun run fmt:check` 0.
+GATES. No code change (census row F1 kept in `packages/native/probes/gremlin-census-3214.ts`). `bun run fmt:check` 0.
 
 ## Item 3215: SHIPPED (~5.5x / ~12x warm, TS Gremlin; COLD trade recorded) — `hasLabel(…)` after the hops is a walk-count fold GATE (item 3155's `vertexGateOf`, which took `has` / `hasKey` / `hasNot`); gates now take the VERTEX, not just its properties: `V().hasLabel(Q).out(E).hasLabel(Q).values(n).sum()` 130-133 ms -> 23-24 warm, `out().hasLabel(Q).values(n).sum()` 276-292 -> 22-24, at 200,000 vertices / fanout 8; identical answers. Census 3214's row
 
@@ -159965,7 +159965,7 @@ The fixture has zero to three labels per vertex.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9290 / 0; gremlin 8748 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3214: SHIPPED (>1000x, TS Gremlin) + a NEW Gremlin census — `<pure prefix>.constant(c).sum()` is `c` times the prefix's count, and `[null]` for an empty prefix (`constantSumSplit`, `skip-count.ts`, in `wholePlanShortcut` beside item 3170's `skipCountSplit`): `V().out(E).constant(1).sum()` 193-200 ms -> 0.1 warm (184-186 -> 1.7 cold), at 200,000 vertices / fanout 8; identical sums. Top row of census `packages/native/gremlin-census-3214.ts`
+## Item 3214: SHIPPED (>1000x, TS Gremlin) + a NEW Gremlin census — `<pure prefix>.constant(c).sum()` is `c` times the prefix's count, and `[null]` for an empty prefix (`constantSumSplit`, `skip-count.ts`, in `wholePlanShortcut` beside item 3170's `skipCountSplit`): `V().out(E).constant(1).sum()` 193-200 ms -> 0.1 warm (184-186 -> 1.7 cold), at 200,000 vertices / fanout 8; identical sums. Top row of census `packages/native/probes/gremlin-census-3214.ts`
 
 ### THE CHANGE
 
@@ -160055,7 +160055,7 @@ hop, priced at ~3.3x against the far-only arm.
 
 Census 3206 is now exhausted: every OPEN row is taken, priced at its floor, or deferred here.
 
-GATES. No code change (census rows Q1-Q4 kept in `packages/native/gql-census-3206.ts`). `bun run fmt:check` 0.
+GATES. No code change (census rows Q1-Q4 kept in `packages/native/probes/gql-census-3206.ts`). `bun run fmt:check` 0.
 
 ## Item 3212: SHIPPED (~1.15x warm, ~1.4x cold, TS GQL) — item 2992's edge-key grouped count (`detectEdgeKeyGroupedCount`) reads a plain `r.p` key straight off the edge and, under a live START label, walks that label's bucket's typed edges instead of every edge of the type: `MATCH (a:Q)-[e:E]->(b) RETURN e.w AS w, count(*)` 72-74 ms -> 58-66 warm (101-119 -> 76-81 cold), at 200,000 vertices / fanout 8; identical rows. Census 3206's E1 row (route reader: `chainGroupedFoldLevels`, item 2992's rung). A third lever was REFUTED
 
@@ -160341,7 +160341,7 @@ its floor.
 
 GATES. No code change; `bun run fmt:check` 0.
 
-## Item 3206: SHIPPED (~8.4x warm, TS GQL) + a NEW GQL census — item 3138 / 3194's one-hop cross-compare count takes `AND`ed conjuncts reading ONE end, as per-vertex GATES (`gatedCompareOf` / `applyGates`, `hop-compare-count.ts`): `MATCH (a:P)-[:E]->(b) WHERE a.n < b.n AND b.k = 1 RETURN count(*)` 211-213 ms -> 25-26 warm (cold 288-299 -> 268-275: the first ask declines by the CSR second-ask policy), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/gql-census-3206.ts`
+## Item 3206: SHIPPED (~8.4x warm, TS GQL) + a NEW GQL census — item 3138 / 3194's one-hop cross-compare count takes `AND`ed conjuncts reading ONE end, as per-vertex GATES (`gatedCompareOf` / `applyGates`, `hop-compare-count.ts`): `MATCH (a:P)-[:E]->(b) WHERE a.n < b.n AND b.k = 1 RETURN count(*)` 211-213 ms -> 25-26 warm (cold 288-299 -> 268-275: the first ask declines by the CSR second-ask policy), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/probes/gql-census-3206.ts`
 
 ### THE CHANGE
 
@@ -160711,7 +160711,7 @@ outer sub-plan held a `flatMap` the allowlist refused; the first test run caught
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9247 / 0; gremlin 8719 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3199: SHIPPED (~180x warm, ~2.4x cold, TS Gremlin) + a NEW Gremlin census — item 3088's distinct-values set rung takes a `union` of single vertex hops as one segment's ALTERNATIVES (`unionOfHops`, `count-shortcut.ts`): `V().union(out(E), in(E)).values(k).dedup().count()` 1074-1104 ms -> 5.7-6.2 warm (1052-1140 -> 428-456 cold, now the two CSR table builds), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/gremlin-census-3199.ts`
+## Item 3199: SHIPPED (~180x warm, ~2.4x cold, TS Gremlin) + a NEW Gremlin census — item 3088's distinct-values set rung takes a `union` of single vertex hops as one segment's ALTERNATIVES (`unionOfHops`, `count-shortcut.ts`): `V().union(out(E), in(E)).values(k).dedup().count()` 1074-1104 ms -> 5.7-6.2 warm (1052-1140 -> 428-456 cold, now the two CSR table builds), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/probes/gremlin-census-3199.ts`
 
 ### THE CHANGE
 
@@ -160797,7 +160797,7 @@ Census 3190 is now exhausted. Two leads remain open:
   starts-minus-hits complement through a rung that runs AHEAD of the node-only EXISTS rung);
 - a fresh census.
 
-GATES. No code change (census rows C1 / K1-K3 kept in `packages/native/gql-census-3190.ts`). `bun run fmt:check` 0.
+GATES. No code change (census rows C1 / K1-K3 kept in `packages/native/probes/gql-census-3190.ts`). `bun run fmt:check` 0.
 
 ## Item 3197: REFUTED x2, NO CODE — census 3190's E3 row `MATCH (a:Q)-[r:F]->(z) RETURN z.k AS k, min(r.w) AS m` (~45-58 ms) is ALREADY item 3014's rung (`detectEndKeyedEdgeAggregate`, edge-bucket walk), and neither lever on it pays: a direct `r.p` read is NEUTRAL, and walking the start bucket instead of the edge bucket is SLOWER (63 against 47)
 
@@ -160832,7 +160832,7 @@ The first A/B of lever 2 used a path relative to the wrong directory. Every `cp`
 The arm assertion caught it on the re-run. The identical-code arms spread 40-59 ms for M1, which is itself this row's
 noise floor.
 
-GATES. No code change (census rows M1-M5 kept in `packages/native/gql-census-3190.ts`). `bun run fmt:check` 0.
+GATES. No code change (census rows M1-M5 kept in `packages/native/probes/gql-census-3190.ts`). `bun run fmt:check` 0.
 
 ## Item 3196: SHIPPED (~5-10x warm, TS GQL) — an UNCONSTRAINED `count(*)` of a label EXPRESSION is counted by `matchesLabel` over the smallest bucket the expression requires (or every vertex), where `buildNodeCount` declined every non-plain label to the general path (`labelExprCount`, new `label-expr-count.ts`): `MATCH (a:P) WHERE NOT a:Q RETURN count(*)` 51-58 ms -> 7-14 warm (118-123 -> 65-73 cold), `(a:P&!Q)` 52-53 -> 9-13, `(a:P&Q)` 38-41 -> 4, at 200,000 vertices; identical counts. Census 3190's N1 row
 
@@ -161182,7 +161182,7 @@ So ~140 of the ~190 is reading what the question needs. The residual lever is a 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9198 / 0; gremlin 8705 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3190: SHIPPED (~10.5x warm, ~2.6x cold, TS GQL) + a NEW GQL census — `MATCH (a…)-[:T]->{lo,hi}(b[:L]) RETURN sum(b.k)` with `hi <= 2`, from per-vertex LEVEL SUMS with the trail correction (`detectTrailSum`, new `trail-sum.ts`): `MATCH (a:Q)-[:F]->{1,2}(z) RETURN sum(z.n)` 357-360 ms -> 34 warm (438-444 -> 169-170 cold), at 200,000 vertices / fanout 8; identical sums. Top row of census `packages/native/gql-census-3190.ts`
+## Item 3190: SHIPPED (~10.5x warm, ~2.6x cold, TS GQL) + a NEW GQL census — `MATCH (a…)-[:T]->{lo,hi}(b[:L]) RETURN sum(b.k)` with `hi <= 2`, from per-vertex LEVEL SUMS with the trail correction (`detectTrailSum`, new `trail-sum.ts`): `MATCH (a:Q)-[:F]->{1,2}(z) RETURN sum(z.n)` 357-360 ms -> 34 warm (438-444 -> 169-170 cold), at 200,000 vertices / fanout 8; identical sums. Top row of census `packages/native/probes/gql-census-3190.ts`
 
 ### THE SEMANTICS, PROBED BEFORE THE CHANGE
 
@@ -161536,7 +161536,7 @@ The remaining ~89 ms is reading edge properties through `Edge` objects, the floo
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9179 / 0; gremlin 8676 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3183: SHIPPED (>1000x, TS Gremlin) + a NEW Gremlin census — item 3078's `local(P).count()` drop admits EDGE steps in `P`, by a FRONTIER WALK in place of an unordered allowlist (`oneToOneBody`): `V().local(outE(E).values(w).fold()).count()` 377-380 ms -> < 0.05 warm (387-407 -> 1.5 cold), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/gremlin-census-3183.ts`
+## Item 3183: SHIPPED (>1000x, TS Gremlin) + a NEW Gremlin census — item 3078's `local(P).count()` drop admits EDGE steps in `P`, by a FRONTIER WALK in place of an unordered allowlist (`oneToOneBody`): `V().local(outE(E).values(w).fold()).count()` 377-380 ms -> < 0.05 warm (387-407 -> 1.5 cold), at 200,000 vertices / fanout 8; identical counts. Top row of census `packages/native/probes/gremlin-census-3183.ts`
 
 ### THE CHANGE (`index.ts`)
 
@@ -161740,7 +161740,7 @@ not claimed flat.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9152 / 0; gremlin 8661 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3179: SHIPPED (~8.5x, TS GQL) + a NEW GQL census — the quantified-hop rung (`runReach`) answers `min` / `max` of an expression over the REACHED SET: `MATCH (a:Q)-[:F]->{1,2}(z) RETURN min(z.n)` 350-351 ms -> 39.5-42.4 warm (422 -> 184-186 cold), at 200,000 vertices; identical answers. Top row of census `packages/native/gql-census-3179.ts`
+## Item 3179: SHIPPED (~8.5x, TS GQL) + a NEW GQL census — the quantified-hop rung (`runReach`) answers `min` / `max` of an expression over the REACHED SET: `MATCH (a:Q)-[:F]->{1,2}(z) RETURN min(z.n)` 350-351 ms -> 39.5-42.4 warm (422 -> 184-186 cold), at 200,000 vertices; identical answers. Top row of census `packages/native/probes/gql-census-3179.ts`
 
 ### THE IDENTITY
 
@@ -161985,7 +161985,7 @@ The Gremlin spelling probe gained the pair; it reads 36.7 against 35.8 ms, with 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8637 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3174: SHIPPED (~85x, TS Gremlin) + a NEW Gremlin census — item 3120's union sum split admits a PURE per-traverser TAIL between the union and the `sum`: `V().union(out(E), in(E)).values(n).sum()` 850-908 ms -> 10 warm (916-926 -> 387-395 cold), at 200,000 vertices / fanout 8; identical answers. Top row of census `packages/native/gremlin-census-3174.ts`
+## Item 3174: SHIPPED (~85x, TS Gremlin) + a NEW Gremlin census — item 3120's union sum split admits a PURE per-traverser TAIL between the union and the `sum`: `V().union(out(E), in(E)).values(n).sum()` 850-908 ms -> 10 warm (916-926 -> 387-395 cold), at 200,000 vertices / fanout 8; identical answers. Top row of census `packages/native/probes/gremlin-census-3174.ts`
 
 ### THE IDENTITY
 
@@ -162289,7 +162289,7 @@ The Gremlin spelling probe gained the pair; it reads 62.6 against 62.8 ms, with 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9136 / 0; gremlin 8573 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3168: SHIPPED (~115x, TS Gremlin; an equivalent-spelling gap) + a NEW Gremlin census — `properties(k…).value()` is normalized to `values(k…)` (new pass `normalizePropertiesValue`, first in `normalizePlanForRun`): `out().properties(n).value().sum()` 617-644 ms -> 5.2-5.3 warm (611-615 -> 191-214 cold), the `values(n)` spelling's own cost, at 200,000 vertices / fanout 8; identical answers. Top row of census `packages/native/gremlin-census-3168.ts`
+## Item 3168: SHIPPED (~115x, TS Gremlin; an equivalent-spelling gap) + a NEW Gremlin census — `properties(k…).value()` is normalized to `values(k…)` (new pass `normalizePropertiesValue`, first in `normalizePlanForRun`): `out().properties(n).value().sum()` 617-644 ms -> 5.2-5.3 warm (611-615 -> 191-214 cold), the `values(n)` spelling's own cost, at 200,000 vertices / fanout 8; identical answers. Top row of census `packages/native/probes/gremlin-census-3168.ts`
 
 ### THE IDENTITY (probed, not assumed)
 
@@ -162902,13 +162902,13 @@ That is 10x for the START element. The census's "top-k then expand" row (`WITH a
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 9018 / 0; gremlin 8557 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3157: SHIPPED (~10-13x warm, TS GQL) + a NEW GQL census — item 3105's one-hop level page gets its OWN start-label coverage threshold, swept (0.75%), instead of the borrowed `EDGE_DRIVEN_MIN_COVERAGE` (0.4), behind a second-ask CSR gate in the newly admitted band: `MATCH (a:Q)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 5` 387-406 ms -> 30-39 warm, `… RETURN z.n AS n ORDER BY n LIMIT 5` 122-124 -> 31-32, at 200,000 nodes / fanout 8, where `Q` covers a third of the vertices; identical rows. Top row of census `packages/native/gql-census-3156.ts`
+## Item 3157: SHIPPED (~10-13x warm, TS GQL) + a NEW GQL census — item 3105's one-hop level page gets its OWN start-label coverage threshold, swept (0.75%), instead of the borrowed `EDGE_DRIVEN_MIN_COVERAGE` (0.4), behind a second-ask CSR gate in the newly admitted band: `MATCH (a:Q)-[:E]->(z) RETURN z ORDER BY z.n LIMIT 5` 387-406 ms -> 30-39 warm, `… RETURN z.n AS n ORDER BY n LIMIT 5` 122-124 -> 31-32, at 200,000 nodes / fanout 8, where `Q` covers a third of the vertices; identical rows. Top row of census `packages/native/probes/gql-census-3156.ts`
 
 ### THE CAUSE: A BORROWED CONSTANT
 
 `detectHop1LevelPage` declined any start label under 40% coverage, to "the old rung, which walks only the label's
 bucket", on the evidence of an EMPTY bucket (0.0 ms there against 8.8 for the page). 0.4 is the crossover of two
-OTHER walks (items 1940 / 1941). A sweep of this one (`packages/native/gql-hop1-page-coverage-3157.ts`):
+OTHER walks (items 1940 / 1941). A sweep of this one (`packages/native/probes/gql-hop1-page-coverage-3157.ts`):
 
 ```text
     start coverage   0     0.1%   1%     5%     10%    33%    50%
@@ -163196,7 +163196,7 @@ The control's 18.3 is a single round-1 reading against 10-11 in every other roun
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8981 / 0; gremlin 8518 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3150: SHIPPED (~15-18x warm, ~2.5x cold, TS Gremlin) + a NEW Gremlin census — a one-hop-and-up `groupCount` keyed by the reached vertex's LABEL takes item 3011 / 3077's element tally: `out().label().groupCount()` 539-597 ms -> 38 warm (644-646 -> 258-292 cold), `out().groupCount().by(T.label)` 650-682 -> 37-38 (731-734 -> 258-272), at 200,000 vertices / fanout 8; identical Maps, keys in the same first-seen order. Census `packages/native/gremlin-census-3150.ts` (20 families the 3077 / 3130 censuses never covered)
+## Item 3150: SHIPPED (~15-18x warm, ~2.5x cold, TS Gremlin) + a NEW Gremlin census — a one-hop-and-up `groupCount` keyed by the reached vertex's LABEL takes item 3011 / 3077's element tally: `out().label().groupCount()` 539-597 ms -> 38 warm (644-646 -> 258-292 cold), `out().groupCount().by(T.label)` 650-682 -> 37-38 (731-734 -> 258-272), at 200,000 vertices / fanout 8; identical Maps, keys in the same first-seen order. Census `packages/native/probes/gremlin-census-3150.ts` (20 families the 3077 / 3130 censuses never covered)
 
 ### THE CHANGE (`element-group-count.ts`)
 
@@ -163508,7 +163508,7 @@ shape now admitted. It now asserts that one is admitted, and that a middle-node 
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8930 / 0 (after the pin update); gremlin 8498 / 0;
 `bun run fuzz` 57 / 0 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3144: CENSUS (TS GQL; MIXED schema) — a fourth GQL census, `packages/native/gql-census-3144.ts` (item 3124's fixture plus a string property `s`), over 20 families the 3089 / 3124 / 3136 censuses never covered; and census 3136's last open row PRICED, not taken
+## Item 3144: CENSUS (TS GQL; MIXED schema) — a fourth GQL census, `packages/native/probes/gql-census-3144.ts` (item 3124's fixture plus a string property `s`), over 20 families the 3089 / 3124 / 3136 censuses never covered; and census 3136's last open row PRICED, not taken
 
 ### PRICED: `MATCH (a:P)-[:E]->(z) RETURN z.n AS n ORDER BY n DESC LIMIT 10` (~52 ms)
 
@@ -163898,7 +163898,7 @@ Census 3136 gained `COLD=1`, as the Gremlin census has.
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8880 / 0; gremlin 8497 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3136: SHIPPED (~2.7x, TS GQL; MIXED schema) — item 3014's edge-bucket rung takes its MIRROR shape, an END aggregate grouped by the RELATIONSHIP: `MATCH (a:P)-[r:E]->(z) RETURN r.w AS w, sum(z.n) AS s` 796-813 ms -> 267-309 at 200,000 nodes / fanout 8; identical rows as a multiset (this rung's group order is unspecified). Top row of a NEW GQL census (`packages/native/gql-census-3136.ts`, 20 shapes the 3089 / 3124 censuses never covered)
+## Item 3136: SHIPPED (~2.7x, TS GQL; MIXED schema) — item 3014's edge-bucket rung takes its MIRROR shape, an END aggregate grouped by the RELATIONSHIP: `MATCH (a:P)-[r:E]->(z) RETURN r.w AS w, sum(z.n) AS s` 796-813 ms -> 267-309 at 200,000 nodes / fanout 8; identical rows as a multiset (this rung's group order is unspecified). Top row of a NEW GQL census (`packages/native/probes/gql-census-3136.ts`, 20 shapes the 3089 / 3124 censuses never covered)
 
 ### THE CHANGE (`edge-key-grouped.ts`, `detectEndKeyedEdgeAggregate`)
 
@@ -164174,7 +164174,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8847 / 0; gremli
 `E_INVALID_VALUE`. It is the evaluation-order class of seed 1942101681 (item 3123), awaiting the same owner decision,
 and is unrelated to this Gremlin-only change. No Rust change.
 
-## Item 3130: SHIPPED (~13x, TS Gremlin; MIXED schema) — an edge reduction with NO vertex hop, `V()[.hasLabel(L)].<outE|inE|bothE>(T).values(k).<sum|mean|min|max>()`, from one pass over the type's edge bucket: `V().bothE(E).values(w).mean()` 789-801 ms -> 56-62 at 200,000 vertices / 1.6M edges; identical answers. Found by a NEW census of families the item 3077 census never covered (`packages/native/gremlin-census-3130.ts`)
+## Item 3130: SHIPPED (~13x, TS Gremlin; MIXED schema) — an edge reduction with NO vertex hop, `V()[.hasLabel(L)].<outE|inE|bothE>(T).values(k).<sum|mean|min|max>()`, from one pass over the type's edge bucket: `V().bothE(E).values(w).mean()` 789-801 ms -> 56-62 at 200,000 vertices / 1.6M edges; identical answers. Found by a NEW census of families the item 3077 census never covered (`packages/native/probes/gremlin-census-3130.ts`)
 
 ### THE CHANGE (`edge-step-reduce.ts`, new; tried right after `walkCountReduce` in `run`)
 
@@ -164475,7 +164475,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8829 / 0; gremli
 
 ## Item 3124: SHIPPED (~165x, TS GQL; MIXED schema) + a NEW GQL CENSUS — a chain level may carry an edge TYPE SET, so every level-walk rung admits multi-type hops: `MATCH (a:P)-[:E|F]->(b)-[:E|F]->(z:Q) RETURN z.k, count(*)` 3,260-3,293 ms -> 19-22, at 200,000 nodes / fanout 8; identical rows as a multiset
 
-### THE NEW CENSUS (`packages/native/gql-census-3124.ts`, MIXED, 20 shapes the 3089 census never covered, each row alone, ms)
+### THE NEW CENSUS (`packages/native/probes/gql-census-3124.ts`, MIXED, 20 shapes the 3089 census never covered, each row alone, ms)
 
 ```text
    3310.9  multi-type 2h z.k grouped            TAKEN here (20)
@@ -164923,7 +164923,7 @@ walks must return `null` from the rung, asked directly (a decline is answer-equi
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8784 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3114: MEASURED, NOT TAKEN — a heap-retention audit across GQL, Gremlin and the core algorithms (`packages/native/heap-audit-3114.ts`, 15 shapes, one per process) found NO further per-element materialization after items 3112/3113: every query and traversal retains 0.0-1.0 MB after one run on 200,000 nodes / 1.6M edges, and four algorithms 7.8-8.4 MB, their live 200,000-row result
+## Item 3114: MEASURED, NOT TAKEN — a heap-retention audit across GQL, Gremlin and the core algorithms (`packages/native/probes/heap-audit-3114.ts`, 15 shapes, one per process) found NO further per-element materialization after items 3112/3113: every query and traversal retains 0.0-1.0 MB after one run on 200,000 nodes / 1.6M edges, and four algorithms 7.8-8.4 MB, their live 200,000-row result
 
 ### THE ROWS (heap retained after one run, post-GC, settled baseline)
 
@@ -165649,7 +165649,7 @@ Mutants, 16G cap:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8676 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3100: MEASURED, NOT TAKEN — a vacuous-label spelling audit (`packages/native/gql-vacuous-label-3100.ts`, 16 pairs, each one question spelled with the every-vertex label `P` and without it). Four gaps of 3.7-5.6x, 10-20 ms absolute, ALL on the VACUOUS arm that no real schema reaches. Item 3099's win is the same arm, and its entry is caveated accordingly
+## Item 3100: MEASURED, NOT TAKEN — a vacuous-label spelling audit (`packages/native/probes/gql-vacuous-label-3100.ts`, 16 pairs, each one question spelled with the every-vertex label `P` and without it). Four gaps of 3.7-5.6x, 10-20 ms absolute, ALL on the VACUOUS arm that no real schema reaches. Item 3099's win is the same arm, and its entry is caveated accordingly
 
 ### THE PAIRS (median of 3, ms; ratio = labelled / bare; at 200,000 nodes / fanout 8, every vertex `P`)
 
@@ -166173,7 +166173,7 @@ Mutants, 16G cap:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8473 / 0; gremlin 8336 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3089: SHIPPED (35-160x, TS GQL) — `MATCH <plain chain> RETURN sum(a.p ± z.q)` DISTRIBUTES over the walks, O(V + E): `2h sum(a.n + z.n)` 2,142-2,190 ms -> 55-57, `2h sum(z.n - a.k)` 2,084-2,236 -> 62-65, `3h sum(a.n + z.n)` 12,758-12,821 -> 79-80, at 200,000 nodes / fanout 8; identical values at scale. NEW CENSUS `packages/native/gql-census-3089.ts`
+## Item 3089: SHIPPED (35-160x, TS GQL) — `MATCH <plain chain> RETURN sum(a.p ± z.q)` DISTRIBUTES over the walks, O(V + E): `2h sum(a.n + z.n)` 2,142-2,190 ms -> 55-57, `2h sum(z.n - a.k)` 2,084-2,236 -> 62-65, `3h sum(a.n + z.n)` 12,758-12,821 -> 79-80, at 200,000 nodes / fanout 8; identical values at scale. NEW CENSUS `packages/native/probes/gql-census-3089.ts`
 
 ### THE CENSUS (20 shapes beside the fast rungs, each row ALONE under `timeout 150`, ms)
 
@@ -166699,7 +166699,7 @@ Mutants, 16G cap:
 GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremlin 7531 / 0; `bun run fuzz` 57 / 0
 (no divergence logged); native `bun test` 3051 / 0. No Rust change.
 
-## Item 3077: SHIPPED (~9x, TS Gremlin) — item 3011's walk-weighted groupCount admits ONE property `by(k)`: `both().both().groupCount().by(k)` 13,963-14,071 -> 1,570-1,629 ms, `out().out().groupCount().by(k)` 136-144 -> 107-121, at 200,000 vertices / fanout 8; identical maps, keys in order. NEW CENSUS `packages/native/gremlin-census-3077.ts`
+## Item 3077: SHIPPED (~9x, TS Gremlin) — item 3011's walk-weighted groupCount admits ONE property `by(k)`: `both().both().groupCount().by(k)` 13,963-14,071 -> 1,570-1,629 ms, `out().out().groupCount().by(k)` 136-144 -> 107-121, at 200,000 vertices / fanout 8; identical maps, keys in order. NEW CENSUS `packages/native/probes/gremlin-census-3077.ts`
 
 ### THE CENSUS (17 composite shapes near items 3066-3076; each row isolated, `ONLY=<substr>`, ms)
 
@@ -167275,7 +167275,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 
 ## Item 3066: SHIPPED (~126-1370x, TS Gremlin) — item 3030's `walkCountReduce` takes a `[has(k, p)…, count()]` tail: `both().both().has(n, gt(199000)).count()` 14,111 ms -> 10.3, `hasLabel(Q).in().both().has(k, neq(3)).count()` 3,188 -> 25, at 200,000 vertices / fanout 8; identical counts. Found by a NEW census of composite steps (priced below)
 
-### THE CENSUS (`packages/native/gremlin-census-3066.ts`, 19 rows)
+### THE CENSUS (`packages/native/probes/gremlin-census-3066.ts`, 19 rows)
 
 ```text
     both().both().has(n, gt(199000)).count()          14758 ms   <- THIS ITEM (the out() spelling: ~11)
@@ -167678,7 +167678,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8403 / 0; gremli
 
 ## Item 3058: SHIPPED (~444x, TS Gremlin) + A WRONG ANSWER FIXED — `where(values(k).is(p))` / `filter(…)` on elements folds to `has(k, p)`: `out()x2.where(values(k).is(gt(50))).count()` 6,621 -> 14.9 ms at 200,000 vertices / fanout 8. And item 1314's `values(k).is(p).count()` -> `has(k, p).count()` fold COUNTED ELEMENTS LACKING `k` under `neq` / `without`: 198,233 where the unfused path says 169,661 (the 28,572 vertices with no `k`). Also FOUND, not acted on: a TS/Rust divergence on `is(neq)` over a stored NULL
 
-### THE CENSUS (`packages/native/gremlin-census-3058.ts`, 24 neighbour shapes)
+### THE CENSUS (`packages/native/probes/gremlin-census-3058.ts`, 24 neighbour shapes)
 
 ```text
     out()x2.where(values(k).is(gt(50))).count()    6785 ms   <- THIS ITEM (has(k, 1) twin: 11)
@@ -168102,7 +168102,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8310 / 0; gremli
 
 ## Item 3050: SHIPPED (50-87x, TS GQL) — a two-hop `RETURN DISTINCT <expr on the MIDDLE>` from two degree tests per middle vertex, ahead of `hop2Projection`'s per-walk enumeration: `RETURN DISTINCT b.k` 2,182 -> 25 ms, a labelled `b.n % 1000` 1,223 -> 24, at 200,000 nodes / fanout 8; identical answers. Also: a fresh census of the neighbours of fast shapes, priced below
 
-### THE CENSUS (`packages/native/gql-census-3050.ts`, 30 rows, one warm run each)
+### THE CENSUS (`packages/native/probes/gql-census-3050.ts`, 30 rows, one warm run each)
 
 The question: which shapes sit NEXT TO a fast rung (another spelling, a projection instead of a count) and ride a
 per-walk path? The rows over ~300 ms:
@@ -168755,7 +168755,7 @@ GATES. `bun run fmt:check` / `lint` 0; the test file's 148 pass.
 
 ## Item 3037: MEASUREMENT CORRECTION — the memory census (item 3035) measured each query COLD, charging it the engine's one-time CSR builds and a GC-timing lottery; warmed, every row is stable, and the real per-query peaks are different numbers
 
-### WHAT WAS WRONG (`packages/native/gql-memcensus-3035.ts`)
+### WHAT WAS WRONG (`packages/native/probes/gql-memcensus-3035.ts`)
 
 Each census process ran its query ONCE. A first run also builds the per-type CSR tables the engine CACHES on the graph.
 That is one-time work, and the census charged it to the query. On top of that, a single cold read lands wherever the
@@ -168835,7 +168835,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8248 / 0; gremli
 
 ## Item 3035: SHIPPED (MEMORY + ~2x SPEED, TS GQL) — a MEMORY census at scale; item 3027's ordered-pair count stops allocating two typed arrays and ~3.2M closures per query: worst-case query peak 447-452 -> <= 144 MiB, and 517-560 -> 262-302 ms, at 200,000 nodes / fanout 8
 
-### A MEMORY CENSUS, AND HOW TO MEASURE A QUERY'S PEAK HERE (`packages/native/gql-memcensus-3035.ts`)
+### A MEMORY CENSUS, AND HOW TO MEASURE A QUERY'S PEAK HERE (`packages/native/probes/gql-memcensus-3035.ts`)
 
 (CORRECTED at item 3037: the readings below are COLD — they include the engine's one-time CSR builds and a GC-timing lottery. The warm census is in item 3037; this item's A/B stands, cold against cold.)
 
@@ -168925,7 +168925,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8247 / 0; gremli
 
 ## Item 3033: SHIPPED (~55x at scale, TS GQL) — a THREE-hop census at 200,000 nodes / fanout 8 found item 2972's closed-walk adjustment enumerating every walk; closed walks are now met from the last hop's side: three-hop `WHERE a <> z RETURN count(*)` 9751-10050 -> 163-193 ms. ALSO FOUND, ~~open~~ TAKEN at item 3034: `z.k, count(DISTINCT a)` over three hops, 5.5 s
 
-### FOUND BY a three-hop scale census (`packages/native/gql-census-3033.ts`; EACH ROW ALONE UNDER `timeout 120`)
+### FOUND BY a three-hop scale census (`packages/native/probes/gql-census-3033.ts`; EACH ROW ALONE UNDER `timeout 120`)
 
 At fanout 8 a three-hop chain has 512 walks per start, ~102M in all, so a general-path fallback is minutes. Every row
 ran in its own process under a timeout and the cgroup cap:
@@ -169148,7 +169148,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8158 / 0; gremli
 
 ## Item 3028: SHIPPED (~13x at scale, TS Gremlin) — a SCALE census for Gremlin (200,000 vertices, fanout 8) found item 3010's per-traverser existence test at 2.3 s over a 1.6M stream; item 3016's walk-weight count now takes the EXISTENCE sub-plans too: `V().out('E').where(out('E').has('k', 1)).count()` 2282-2320 -> 175-187 ms
 
-### FOUND BY a Gremlin scale census (`packages/native/gremlin-census-3028.ts`, 200,000 vertices, 1.6M edges)
+### FOUND BY a Gremlin scale census (`packages/native/probes/gremlin-census-3028.ts`, 200,000 vertices, 1.6M edges)
 
 ```text
     out()x2.groupCount()  element                 785.5   TAKEN by item 3029 (72 ms)
@@ -169420,7 +169420,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8075 / 0; gremli
 
 ## Item 3022: SHIPPED (3.7x at scale, 2.5x at 50k, TS GQL) — a SCALE census (200,000 nodes, fanout 8) found the (start, far) PAIR rungs blow up, and item 3007's two-key count now runs per MIDDLE at two hops: 2909-3092 -> 789-815 ms at 200k, 125-133 -> 45-58 at 50k. ~~The two other pair rungs are open~~ (items 3025-3027); ~~this one's remaining 0.8 s~~ item 3023 (label masks, 156 ms)
 
-### FOUND BY a scale census (`packages/native/gql-census-3022.ts`: the census fixture at 200,000 nodes and FANOUT 8, 1.6M edges)
+### FOUND BY a scale census (`packages/native/probes/gql-census-3022.ts`: the census fixture at 200,000 nodes and FANOUT 8, 1.6M edges)
 
 The shapes items 3007-3020 took, re-run at 4x the nodes and 2x the fanout (two-hop walks per start: 64, not 16):
 
@@ -169487,7 +169487,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8075 / 0; gremli
 
 ## Item 3021: SHIPPED (~1.4x, TS Gremlin) — `local(outE|inE|bothE(T…).values(w).<reducer>())` reads one vertex's edge reduction from its adjacency instead of running the sub-plan per traverser: `V().local(outE('E').values('w').sum()).max()` 50.0-50.7 -> 35.5-35.8 ms. Found by a twelfth Gremlin census; a modest win, and what is left is named below
 
-### FOUND BY a twelfth TS Gremlin census (`packages/native/gremlin-census-3021.ts`, 50,000 vertices, 200,000 edges)
+### FOUND BY a twelfth TS Gremlin census (`packages/native/probes/gremlin-census-3021.ts`, 50,000 vertices, 200,000 edges)
 
 ```text
     local(outE().values(w).sum()).max()                 43.3   <- THIS ITEM
@@ -169706,7 +169706,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7866 / 0; gremli
 
 ## Item 3017: SHIPPED (~60x, TS GQL) — `MATCH (a)-[]->(b)-[]->(z) RETURN <far key>, count(DISTINCT b)`, the distinct MIDDLE vertices per far-key group over two hops, from one pass over the middles: 738-744 -> 12-13 ms. Found by an eighth GQL census
 
-### FOUND BY an eighth TS GQL census (`packages/native/gql-census-3017.ts`, 50,000 nodes, fanout 4)
+### FOUND BY an eighth TS GQL census (`packages/native/probes/gql-census-3017.ts`, 50,000 nodes, fanout 4)
 
 ```text
     1h count + sum(b.n)                     13.1
@@ -169819,7 +169819,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7806 / 0; gremli
 
 ## Item 3015: SHIPPED (~2.3x, TS Gremlin) — `V()[.hasLabel(L)].group().by(<key>).by(outE|inE|bothE(T…).values(w).<reducer>())` folded from each start's adjacency, in the generic member-then-edge order (a float `sum` is BIT-identical): 64-67 -> 29-30 ms. Found by an eleventh Gremlin census
 
-### FOUND BY an eleventh TS Gremlin census (`packages/native/gremlin-census-3015.ts`, 50,000 vertices, 200,000 edges)
+### FOUND BY an eleventh TS Gremlin census (`packages/native/probes/gremlin-census-3015.ts`, 50,000 vertices, 200,000 edges)
 
 ```text
     out().out().has(n, gt(25000)).count()        2.8
@@ -170004,7 +170004,7 @@ and the final full sweep passed 57 / 0. Recorded here because a seed-dependent c
 
 ## Item 3012: SHIPPED (~90x, TS GQL) — SEVERAL far-node aggregates in one `RETURN` (`RETURN min(z.n), max(z.n), avg(z.n)`) over ONE walk, each item `detectChainFoldLevels`' single fold: two hops 495-511 -> 5.5-5.8 ms. Found by a seventh GQL census
 
-### FOUND BY a seventh TS GQL census (`packages/native/gql-census-3012.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a seventh TS GQL census (`packages/native/probes/gql-census-3012.ts`, 50,000 nodes, fanout 4)
 
 ```text
     2h min, max, avg of z.n                520.6   <- THIS ITEM
@@ -170121,7 +170121,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7603 / 0; gremli
 
 ## Item 3010: SHIPPED (2.2x, TS Gremlin) — `where|filter|not(<vertex hop>.has(…)…)` answered from the adjacency buckets, not a per-traverser sub-pipeline: `V().out('E').where(out('E').has('k', 1)).count()` 341-343 -> 155-156 ms. Found by a tenth TS Gremlin census; ~~its other open row (`out().out().groupCount()` keyed by vertex, 279 ms) is not yet taken~~ item 3011
 
-### FOUND BY a tenth TS Gremlin census (`packages/native/gremlin-census-3010.ts`, 50,000 vertices, 200,000 edges)
+### FOUND BY a tenth TS Gremlin census (`packages/native/probes/gremlin-census-3010.ts`, 50,000 vertices, 200,000 edges)
 
 ```text
     out().in().count()                       9.8
@@ -170243,7 +170243,7 @@ ruling.
 
 ## Item 3007: SHIPPED (3.7-5.7x, TS GQL) — a chain count GROUPED BY a start key AND a far key (`RETURN a.k, z.k, count(*)`), from per-pair walk multiplicities with interned per-vertex keys: two hops 725-739 -> 126-131 ms, one hop 156-158 -> 42. ALSO FOUND by a sixth GQL census: ~~a `{1,3}` var-length group 823 ms~~ item 3009; an OPTIONAL two-hop count with a far filter 169 (parked, item 3009's note)
 
-### FOUND BY a sixth TS GQL census (`packages/native/gql-census-3007.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a sixth TS GQL census (`packages/native/probes/gql-census-3007.ts`, 50,000 nodes, fanout 4)
 
 ```text
     1h two keys a.k, b.k count             155.4   <- THIS ITEM
@@ -170715,7 +170715,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7377 / 0 (no pin
 
 ## Item 2997: SHIPPED (~30x, TS GQL) — one aggregate over a MIDDLE node of a chain (`count(DISTINCT b)`, `sum(b.n)`, `min(b.k)`) as the middle level weighted by prefix · suffix walks, folded by `foldLevel`: 2-hop `count(DISTINCT b)` 238-247 -> 8.0-8.3 ms. ALSO FOUND by a fifth GQL census, not yet taken: ~~`WITH DISTINCT a.k, z.k RETURN count(*)` 936 ms~~ item 3003 (122 ms), ~~`sum(a.n % 7 + z.n % 5)` 304~~ item 2998 (207 ms; pairs = walks on the census), an `ORDER BY … LIMIT` pipeline into a second MATCH 177, ~~a middle-node `WHERE` grouped by the far key 51~~ item 2999 (5.6 ms), ~~`EXISTS` as a value 42~~ item 3002 (2.3 ms)
 
-### FOUND BY a fifth TS GQL census (`packages/native/gql-census-2997.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a fifth TS GQL census (`packages/native/probes/gql-census-2997.ts`, 50,000 nodes, fanout 4)
 
 ```text
     2h WHERE b.n > 25000 count               2.2
@@ -170875,7 +170875,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7231 / 0; gremli
 
 ## Item 2994: SHIPPED (~32x, TS Gremlin) — `repeat(<one hop>).times(k).emit().count()` as Σ over lengths 1..k of forward walk totals: `hasLabel(Q)` x2 79-80 -> 2.4-2.6 ms. ALSO FOUND by a ninth Gremlin census, not yet taken: ~~`outE().groupCount().by(w)` 34 ms~~ item 2996 (19 ms), ~~`local(out().limit(2)).count()` 29~~ item 2995 (3.5 ms), `hasLabel(Q).outE().values(w).max()` 19
 
-### FOUND BY a ninth TS Gremlin census (`packages/native/gremlin-census-2994.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a ninth TS Gremlin census (`packages/native/probes/gremlin-census-2994.ts`, 50,000 nodes, fanout 4)
 
 ```text
     E().values(w).sum()                            9.5
@@ -171051,7 +171051,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7085 / 0; gremli
 
 ## Item 2991: SHIPPED (~6x, TS GQL) — a chain `count(*)` whose `WHERE` reads ONLY its start and far nodes (`WHERE z.n > a.n`), as Σ over distinct (start, far) pairs of walks · [predicate TRUE]: 2-hop 448-449 -> 67-77 ms. ALSO FOUND by a fourth GQL census, not yet taken: ~~a one-hop EDGE-property histogram `RETURN r.w, count(*)` 116 ms~~ item 2992 (16 ms), ~~an `OPTIONAL MATCH … WHERE r.w > 2` grouped count 56~~ item 2993 (12.5 ms)
 
-### FOUND BY a fourth TS GQL census (`packages/native/gql-census-2991.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a fourth TS GQL census (`packages/native/probes/gql-census-2991.ts`, 50,000 nodes, fanout 4)
 
 ```text
     COUNT{} out-degree per a (sum)       3.9
@@ -171214,7 +171214,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 7034 / 0; gremli
 
 ## Item 2988: SHIPPED (4-7x, TS Gremlin) — `by(out|in|both(labels).count())` over a vertex is its DEGREE, read from the adjacency buckets in `evalBy`: the out-degree histogram `groupCount().by(out('E').count())` 30.7-33.1 -> 4.7 ms, the in-degree one 45-46 -> 9, `order().by(in('E').count(), desc).limit(5)` 49-50 -> 12. ALSO FOUND by an eighth Gremlin census, not yet taken: ~~`where(out('E').count().is(gt(4)))` 31-41 ms, `local(out('E').count()).sum()` 29~~ item 2989 (5-9 ms), ~~`coalesce(out.out, in).count()` 70~~ item 2990 (2.7 ms) — the same degree, behind `where` / `local` rather than `by`
 
-### FOUND BY an eighth TS Gremlin census (`packages/native/gremlin-census-2988.ts`, 50,000 nodes, fanout 4)
+### FOUND BY an eighth TS Gremlin census (`packages/native/probes/gremlin-census-2988.ts`, 50,000 nodes, fanout 4)
 
 ```text
     groupCount().by(out.count) (out-degree hist)     30.6   <- THIS ITEM
@@ -171536,7 +171536,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 6891 / 0; gremli
 
 ## Item 2982: SHIPPED (~27x, TS GQL) — `MATCH <chain> WITH DISTINCT a, z RETURN count(*)`, the number of distinct (start, far) pairs, from a per-start deduped frontier: 2-hop 1118-1141 -> 42-44 ms. ALSO FOUND by a third GQL census, not yet taken: ~~a far-keyed `count(DISTINCT a)` 718 ms, a far-keyed `min(a.n)` 538~~ item 2983 (86 / 22 ms), ~~a grouped var-length `{1,2}` 198~~ item 2984 (5 ms), ~~a 2-hop `EXISTS` filter 93~~ item 2985 (2.2 ms)
 
-### FOUND BY a third TS GQL census (`packages/native/gql-census-2982.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a third TS GQL census (`packages/native/probes/gql-census-2982.ts`, 50,000 nodes, fanout 4)
 
 ```text
     UNION ALL grouped                     29.1
@@ -171914,7 +171914,7 @@ native `bun test` 2946 / 0. No Rust change.
 
 ## Item 2975: SHIPPED (~13x, TS GQL) — item 2972's `WHERE a <> z` / `a = z` reaches the FAR-keyed grouped fold: 2-hop `WHERE a <> z RETURN z.k, count(*)` 486 -> 38 ms. ALSO FOUND by a second GQL census, not yet taken: ~~`WITH z, count(*) AS c WHERE c > 3` 843 ms~~ item 2977 (21 ms), grouped edge aggregates 422-637 (~~far-keyed `z.k, sum(r.w)` 637~~ item 2976, 83 ms; ~~the start-keyed 422~~ item 2981, 37 ms), ~~`WITH a, count(z)` top-k 619~~ item 2977 (32 ms), ~~a start-keyed `a.k` group under `a <> z` 472~~ item 2980 (47 ms), ~~`OPTIONAL MATCH` grouped 449~~ item 2979 (3.8 ms), ~~an in-degree histogram 163~~ item 2978 (30 ms)
 
-### FOUND BY a second TS GQL census (`packages/native/gql-census-2975.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a second TS GQL census (`packages/native/probes/gql-census-2975.ts`, 50,000 nodes, fanout 4)
 
 ```text
     grouped edge z.k, sum(r.w)                 636.9   TAKEN by item 2976 (83 ms)
@@ -172049,7 +172049,7 @@ native `bun test` 2910 / 0. No Rust change.
 
 ## Item 2972: SHIPPED (~11x, TS GQL) — a chain's `WHERE a <> z` / `a = z` (start against far) under `count(*)` or one far-node aggregate, read off the walk counts by subtracting CLOSED walks: 3-hop `WHERE a <> z RETURN count(*)` 1541-1575 -> 135-137 ms, 2-hop `… sum(z.n)` 497 -> 36-42. ALSO FOUND by the first GQL census since items 2918-2938, ~~not yet taken: an EDGE variable's `sum(r.w)` 511 ms and an edge-filtered `count(*)` 563~~ item 2973 (75 / 105 ms)
 
-### FOUND BY a TS GQL census (`packages/native/gql-census-2972.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a TS GQL census (`packages/native/probes/gql-census-2972.ts`, 50,000 nodes, fanout 4)
 
 ```text
     3h count(*)                                1.4     3h WHERE a <> z count          1590.1   <- THIS ITEM
@@ -172277,7 +172277,7 @@ native `bun test` 2470 / 0. No Rust change.
 
 ## Item 2967: SHIPPED (TS Gremlin) — a `select(<tags>)` right before a global `count()` is removed when every traverser carries every selected tag: `as(a).out().out().as(b).select(a, b).count()` 356-370 -> 0.0 ms (the count's closed form). ALSO FOUND by a seventh census, not yet taken: ~~`optional(out()).count()` 713 ms~~ item 2969 (3.2), ~~`order().by(n,desc).range(10,20)` 460~~ item 2970 (9.7), ~~`groupCount().by(traversal(label()))` 433~~ item 2968 (8), ~~`coalesce(values(k), constant(-1)).sum()` 404~~ item 2971 (6)
 
-### FOUND BY a seventh TS Gremlin census (`packages/native/gremlin-census-2967.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a seventh TS Gremlin census (`packages/native/probes/gremlin-census-2967.ts`, 50,000 nodes, fanout 4)
 
 ```text
     project(d).by(out().count()) all, select, sum     45.6
@@ -172537,7 +172537,7 @@ native `bun test` 2470 / 0. No Rust change.
 
 ## Item 2961: SHIPPED (~55x, TS Gremlin) — item 2960's tag-compare count takes THREE and FOUR hops: `as(a).out()x3.where(neq(a)).count()` 938-971 -> 17-20 ms; the two-hop row kept at parity only after a measured regression was undone. ALSO FOUND by a sixth census, not yet taken: friends-of-friends TAILS (~~`fof.dedup().count()` 289 ms, `.values(n).sum()` 309~~ item 2962; ~~`.groupCount().by(k)` 330~~ item 2966), ~~`outE.has(w,gt).inV` x2 `count()` 168~~ item 2963 (31), ~~`union(out,in).dedup().count()` 89~~ item 2964 (0.4)
 
-### FOUND BY a sixth TS Gremlin census (`packages/native/gremlin-census-2961.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a sixth TS Gremlin census (`packages/native/probes/gremlin-census-2961.ts`, 50,000 nodes, fanout 4)
 
 ```text
     fof dedup().count()                              289.4   open   (fof = as(a).out.out.where(neq(a)))
@@ -172610,7 +172610,7 @@ because it answers the whole plan.
 ### THE EMITTER GAP IT CLOSED (`packages/gremlin/src/emit.ts`)
 
 `planToGremlin` raised on every predicate `where`, with "spelling not yet verified against the native parser",
-so the fuzzer could not express this shape. `packages/native/where-pred-2960.ts` probed the bare
+so the fuzzer could not express this shape. `packages/native/probes/where-pred-2960.ts` probed the bare
 `where(eq('a'))` / `where(neq('a'))` against native on 2-cycles, a self-loop, parallel edges, `both` and
 `out.in`, at one and two hops. Every answer was equal, so exactly that spelling is now emitted. The `startKey`
 form (`where('a', eq('b'))`) and every other op stay an honest gap.
@@ -172878,7 +172878,7 @@ native `bun test` 2465 / 0. No Rust change.
 
 ## Item 2954: SHIPPED (~19-75x, TS Gremlin) — an EDGE-property aggregate after a hop chain, `V()[.hasLabel].<vertex hops>.<outE|inE|bothE>.values(w).<sum|mean|min|max>()`, takes item 2951's walk-count rung: `out().out().outE().values(w).sum()` 1172-1187 -> 15-17 ms, `out().outE()` 314-319 -> 16-17. ALSO FOUND by a fifth census, not yet taken: ~~`as(a).both().both().select(a).groupCount()` 802 ms~~ item 2956 (3.4 ms), ~~`groupCount().by(traversal(values(k)))` 1550~~ item 2958 (39), ~~`dedup().values(n).sum()` 985~~ item 2957 (1.9), ~~`path().count()` 1108~~ item 2955 (0.0), `simplePath().count()` 1269, ~~`where(neq(a)).count()` 249~~ item 2960 (1.9)
 
-### FOUND BY a fifth TS Gremlin chain census (`packages/native/gremlin-census-2954.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a fifth TS Gremlin chain census (`packages/native/probes/gremlin-census-2954.ts`, 50,000 nodes, fanout 4)
 
 ```text
     as(a) both x2 select(a).groupCount().by(k)    802.4   item 2956 (3.4)
@@ -173164,7 +173164,7 @@ native `bun test` 2465 / 0. No Rust change.
 
 ## Item 2949: SHIPPED (~250-500x, TS Gremlin) — a tagged `…select(t).values(k).min()` / `.max()` and `…select(t).dedup().count()` take the walk-count rung: three hops 940-958 -> 1.9-4.3 ms. ALSO FOUND by a fourth census, not yet taken: ~~start-tag `group().by(k).by(values(n).sum())` 1217 ms~~ item 2950 (3.8 ms), ~~`both().both().values(n).sum()` 859 ms~~ item 2951 (1.5 ms), ~~`fold().unfold().count()` 997 ms~~ item 2953 (0.0 ms), and `repeat().emit().times(3)` still RAISES (item 574's open `emit` divergence)
 
-### FOUND BY a fourth TS Gremlin chain census (`packages/native/gremlin-census-2949.ts`, 50,000 nodes, fanout 4)
+### FOUND BY a fourth TS Gremlin chain census (`packages/native/probes/gremlin-census-2949.ts`, 50,000 nodes, fanout 4)
 
 ```text
     as(a) x3 select(a).values(n).max()                    907.4   <- THIS ITEM
@@ -173342,7 +173342,7 @@ native `bun test` 2465 / 0. No Rust change.
 
 `REPEAT_BUDGET` (`iteration.ts`, 1,000,000) counts traversers GLOBALLY across every source. Native's var-length
 guard counts hops PER SOURCE (it mirrors the TS GQL matcher, not TS Gremlin's `repeat`). Measured by
-`packages/native/repeat-budget-2946.ts` (50,000 vertices, out-degree 4; `HUB=1` adds a 120-vertex clique whose
+`packages/native/probes/repeat-budget-2946.ts` (50,000 vertices, out-degree 4; `HUB=1` adds a 120-vertex clique whose
 sources reach 1.7M walks at k=3):
 
 ```text
@@ -173414,7 +173414,7 @@ native `bun test` 2464 / 0.
 
 ## Item 2944: SHIPPED (spelling gap, ~370x, TS Gremlin) — the start-keyed `as(a)…select(a).group().by(k).by(count())` takes item 2943's walk-count rung, as `groupCount().by(k)` already did: three hops 1179 -> 3.2 ms. ALSO FOUND, not yet taken: ~~`repeat(out()).times(3)` RAISES "repeat() exceeded the traversal budget" before a `values` / `groupCount` while the three `out()` steps written out answer in ~37 ms~~ item 2946 (reducer tails; row tails open), and ~~a MIDDLE tag `out().as(b).out().out().select(b).groupCount().by(k)` is 1111 ms~~ item 2947 (10 ms)
 
-### FOUND BY a third TS Gremlin chain census (`packages/native/gremlin-census-2944.ts`)
+### FOUND BY a third TS Gremlin chain census (`packages/native/probes/gremlin-census-2944.ts`)
 
 ```text
     repeat(out).times(3).count()                       0.0
@@ -173518,7 +173518,7 @@ native `bun test` 2464 / 0. No Rust change.
 
 ## Item 2942: SHIPPED (spelling gaps, ~22x, TS Gremlin) — `order().by(k[, dir]).limit(n).values(k)` and `dedupe().by(k).count()` are rewritten to the value spellings the fused walks serve: three hops 1311 -> 58 ms and 1147 -> 52. ~~OPEN from the same census: start-keyed `as('a')…select('a').groupCount().by(k)` 948 ms~~ FIXED at item 2943 (3 ms)
 
-### FOUND BY a second TS Gremlin chain census (`packages/native/gremlin-census-2942.ts`)
+### FOUND BY a second TS Gremlin chain census (`packages/native/probes/gremlin-census-2942.ts`)
 
 ```text
     x3 values(n).order().by(desc).limit(5)          59.6
@@ -173709,7 +173709,7 @@ native `bun test` 2464 / 0. No Rust change.
     x3 group().by(k).by(values(n).max())        1461.0   open
 ```
 
-`packages/native/gremlin-census-2939.ts` is the probe.
+`packages/native/probes/gremlin-census-2939.ts` is the probe.
 
 ### THE EQUIVALENCE, MEASURED BEFORE THE GATE TOOK IT
 
@@ -176960,7 +176960,7 @@ It was the next native-behind-TS row of the item 2879 census. The probe split it
 The row is item 2160's CONTROL for `nodes(p) on a 1-hop path`: the same pattern with the path BOUND but unread,
 showing that binding costs nothing until `nodes(p)` reads it. With an absent key it answered a different question.
 
-### THE CHANGE (`packages/native/bench.ts`)
+### THE CHANGE (`packages/native/tools/bench.ts`)
 
 The control now aggregates `b.age`, with a comment naming why. The absent-key path keeps its own row,
 `sum over a hop, ABSENT key [item 2402]`.
@@ -178437,7 +178437,7 @@ Five mutants, run against the FULL core suite, were all caught with clean loads:
 - the lazy commit ignoring an existing box: 4 fail;
 - the token emitter dropping `sole`: 1 fail.
 
-ALSO: `packages/native/box-cost-probe.ts`, an existing probe, read `LabelBox.set` directly and now handles `undefined`.
+ALSO: `packages/native/probes/box-cost-probe.ts`, an existing probe, read `LabelBox.set` directly and now handles `undefined`.
 
 GATES. `bun run fmt:check` / `lint` / `check` 0; core `bun test` 520 / 0; gremlin 2948 / 0; gql 5852 / 0;
 serialization 145 / 0; `bun run fuzz` 57 / 0; native `bun test` 1478 / 0. No Rust change.

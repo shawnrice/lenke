@@ -118,7 +118,7 @@ const MODERN = [
   //
   // So the TS-side guard is `packages/gremlin/src/test/language/string-order.test.ts` (6 tests; 4 of them fail if
   // the fix is reverted, verified) and the three-way view including native is
-  // `packages/native/gremlin-order-codepoint-probe.mjs`. STILL OPEN: nothing in CI compares TS
+  // `packages/native/probes/gremlin-order-codepoint-probe.mjs`. STILL OPEN: nothing in CI compares TS
   // against NATIVE on an astral column. The fix for that is a dedicated case with its OWN small
   // corpus, not a second attempt at this one.
   '{"type":"edge","id":"7","from":"1","to":"2","labels":["KNOWS"],"properties":{"weight":0.5}}',

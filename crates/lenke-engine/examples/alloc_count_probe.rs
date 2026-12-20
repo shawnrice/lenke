@@ -247,7 +247,7 @@ fn main() {
     //
     // THIS FILE ANSWERED PARSE AND DECODE AND NEVER EXECUTION, which left the engine's hottest
     // allocation question unasked on this side of the fence. Item 2416 built the TS counterpart
-    // (`packages/native/allocprof-2416.mjs`) and found that the TS one-hop aggregate rung
+    // (`packages/native/tools/allocprof-2416.mjs`) and found that the TS one-hop aggregate rung
     // MATERIALISES A SYNTHETIC ONE-COLUMN ROW PER ELEMENT and folds the array: ~124 B per walked
     // element, linear in |V|, to return ONE scalar, and 1.5x the churn of materialising every row.
     //

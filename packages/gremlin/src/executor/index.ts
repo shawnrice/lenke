@@ -3407,7 +3407,7 @@ const isGlobalReducer = (step: Step): boolean => {
  * WHY: it was a CROSS-ENGINE DIVERGENCE, error against answer. `REPEAT_BUDGET` counts traversers GLOBALLY across
  * all sources, so at 50,000 vertices of out-degree 4 `repeat(out()).times(3).values(n).sum()` RAISED here while
  * native answered 159,984,640 (its var-length guard is per SOURCE), and `out().out().out()` answered the same in
- * both. Measured with a 1.7M-walk hub too (`packages/native/repeat-budget-2946.ts`): native answers every
+ * both. Measured with a 1.7M-walk hub too (`packages/native/probes/repeat-budget-2946.ts`): native answers every
  * reducer tail, so this converges the engines and opens no reverse divergence (item 2698's concern).
  *
  * ONLY UNDER A REDUCER, with at most a `values(k)` between. A ROW tail stays on the budget: on the hub, native

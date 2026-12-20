@@ -73,7 +73,7 @@ const detectPage = (clauses: readonly Clause[], compiled: readonly CClause[]): R
 };
 
 /**
- * Item 3157: this rung's OWN crossover, measured by a sweep (`packages/native/gql-hop1-page-coverage-3157.ts`, 200,000
+ * Item 3157: this rung's OWN crossover, measured by a sweep (`packages/native/probes/gql-hop1-page-coverage-3157.ts`, 200,000
  * vertices / fanout 8). The bucket route costs ~8 µs per start and this page a flat ~12 ms, so they cross near 1,500
  * starts, 0.75%:
  *

@@ -9,7 +9,7 @@ differences large enough to change how you write a query — not micro-optimizat
 Paging re-runs the query for every page. A sorted result has to be sorted again each time, so walking the
 whole thing costs far more than asking for it once.
 
-20,000 rows, pages of 50 (`packages/native/paging-2275.ts`):
+20,000 rows, pages of 50 (`packages/native/probes/paging-2275.ts`):
 
 | How                                           | Total  |
 | --------------------------------------------- | ------ |
@@ -119,7 +119,7 @@ MATCH (p:Person) WHERE p.team = $team RETURN p.name AS name
 ```
 
 A session over 512 distinct texts pays roughly **4x** per statement against a cached one
-(`packages/native/stmtcache-2269.ts`). Parameters also keep values out of query text, which the
+(`packages/native/probes/stmtcache-2269.ts`). Parameters also keep values out of query text, which the
 `no-raw-interpolation` lint asks for on its own grounds.
 
 How much it costs, measured on a matched comparison — the same hot query either way, with a second query
@@ -190,7 +190,7 @@ Two things worth knowing. The index can be created **after** the data, which is 
 to a graph it already has. And the **two-hop query gains more than the point lookup** — once the starting
 vertex is pinned, the hops are cheap, so the scan was almost the whole cost either way. That is also why
 this effect dwarfs everything else here: the rules below shave a walk, while this one removes it
-(`packages/native/idxguide-2301.mjs`, one shape per process).
+(`packages/native/probes/idxguide-2301.mjs`, one shape per process).
 
 ## Any predicate on a hop count leaves the closed form
 
@@ -232,9 +232,9 @@ output is byte-for-byte identical. A 1-hop projection over 50,000 vertices at fa
 
 So a predicate costs 4.2-5.3x on a projection against four orders of magnitude on a count — the count has
 further to fall because it starts from a constant-time answer, not because a projection escapes the
-problem (`packages/native/startcost-2309.mjs`). This is not a defect — a filtered count genuinely needs the walk — but the step is a cliff
+problem (`packages/native/probes/startcost-2309.mjs`). This is not a defect — a filtered count genuinely needs the walk — but the step is a cliff
 rather than a slope, so if you want a plain total, ask for it without a predicate rather than filtering on a
-condition that keeps everything (`packages/native/farfilter-2286.mjs`, one shape per process).
+condition that keeps everything (`packages/native/probes/farfilter-2286.mjs`, one shape per process).
 
 ## Prepare a hot GQL query once
 
@@ -257,7 +257,7 @@ The saving is a fixed 8-31 ns — the work of hashing the text and finding the c
 most on the cheapest queries, where it is 24%, and least on ones that do real work. `query()` already caches
 both the parse and the plan, so this is the last slice of that overhead rather than a different order of
 magnitude; the numbers above are also a useful floor to know, since they say what a warm query costs when
-nothing is wrong (`packages/native/prepare-2305.mjs`).
+nothing is wrong (`packages/native/probes/prepare-2305.mjs`).
 
 ## Hoist a Gremlin traversal out of the request path
 
