@@ -118,7 +118,7 @@ const verdictLabel = (caught, expected) => {
  * are the cross-engine ones in `packages/native`. A battery whose test set cannot reach the code it
  * mutates reports teeth it does not have.
  */
-const NATIVE_TESTS = ['src/reach-carried-where-parity.test.ts'];
+const NATIVE_TESTS = ['src/test/parity/reach-carried-where-parity.test.ts'];
 
 /**
  * **THE DIST MUST BE REBUILT PER MUTANT, and the mutation run is what exposed that too.**

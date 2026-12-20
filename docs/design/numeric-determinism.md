@@ -46,4 +46,4 @@ The only option that removes the seam entirely is the third row, which is the in
 
 ## Reproducing the measurements
 
-The call sites are the scalar-function dispatch in `crates/lenke-engine/src/exec/scalar.rs` and `crates/lenke-engine/src/gremlin.rs`. Cross-build agreement is guarded continuously by `packages/native/src/backend-parity-fuzz.test.ts`, which excludes these functions and says why.
+The call sites are the scalar-function dispatch in `crates/lenke-engine/src/exec/scalar.rs` and `crates/lenke-engine/src/gremlin.rs`. Cross-build agreement is guarded continuously by `packages/native/src/test/fuzz/backend-parity-fuzz.test.ts`, which excludes these functions and says why.

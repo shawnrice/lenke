@@ -10,7 +10,7 @@ import { query } from '../../index.js';
 // WHY IT LOOKED UNTESTED AND WAS NOT ENTIRELY. Item 1787's coverage census read
 // `graphPredResult` (executor/core.ts) as a 19-line hole, because that census ran this
 // package's suite alone. The shapes ARE exercised — by
-// `packages/native/src/gql-conformance.test.ts`, which runs them through `@lenke/gql`'s DIST
+// `packages/native/src/test/conformance/gql-conformance.test.ts`, which runs them through `@lenke/gql`'s DIST
 // and compares byte-for-byte against the Rust engine. What that test pins is AGREEMENT on one
 // query; it does not pin the arms, and a per-package census cannot see it at all. So the hole
 // was over-stated and the tests were still worth writing: these pin the ARMS, in the package

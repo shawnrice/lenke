@@ -2138,7 +2138,7 @@ alias-vs-expression sort and everything written afterwards asked the question wi
   added. **They still flag at 3.1x / 2.7x isolated** (`SPELL_N=200000 SPELL_REPS=9`), which is the
   priced residual — per-row compiled-key evaluation plus a `KeyRow` allocation against the plain
   arm's direct column read — and NOT a new regression.
-- `packages/native/src/unwindowed-expr-sort-parity.test.ts` is the direct cross-engine cover: 15
+- `packages/native/src/test/parity/unwindowed-expr-sort-parity.test.ts` is the direct cross-engine cover: 15
   shapes, TS against native, compared as ORDER rather than as a multiset, over a fixture with
   DUPLICATE keys because a distinct-key fixture cannot see a tiebreak change.
 
@@ -2168,7 +2168,7 @@ generated query had ever put a bare variable read in a sort key. The `neighbors`
 `ORDER BY a.n, x` a quarter of the time (counted, 277 of ~2,350), and the spelling probe has the
 unwindowed hop group.
 
-## `sort-matrix-1904.ts` + `src/sort-matrix.test.ts` — every sort shape against native, in order
+## `sort-matrix-1904.ts` + `src/test/parity/sort-matrix.test.ts` — every sort shape against native, in order
 
 320 shapes (3x8x5 node, 4x10x5 hop) over one fixture built so that every order differs from every
 other. `bun sort-matrix-1904.ts` for the matrix, `ROUTES=1` for the rung census; the TEST is the
@@ -2191,7 +2191,7 @@ correctness one). No unwindowed shape falls through any more. The skip-only refu
 2.9x (1290.48 ms against 448.77 without the offset, 800,000 rows), and the design to take it is item
 1903's: project EVERY row and slice after, which is fault-equal to the general path.
 
-## `src/skip-only-fault-parity.test.ts` — the evidence that let a refusal be removed (item 1905)
+## `src/test/parity/skip-only-fault-parity.test.ts` — the evidence that let a refusal be removed (item 1905)
 
 Not cover added after the fact: this file IS the argument. `deferredHopOrder` and `deferredRoute`
 refused a `SKIP` with no `LIMIT` because ranking-then-projecting emits fewer rows than it projects,

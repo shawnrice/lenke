@@ -131,7 +131,10 @@ const verdictLabel = (caught, expected) => {
  * matched exactly once, over the WHOLE file, rather than over a slice of it. A battery is a
  * measuring instrument and its own configuration is the first thing to verify.
  */
-const NATIVE_TESTS = ['src/varlen-seed-gate-parity.test.ts', 'src/varlen-degree-count.test.ts'];
+const NATIVE_TESTS = [
+  'src/test/parity/varlen-seed-gate-parity.test.ts',
+  'src/test/routes/varlen-degree-count.test.ts',
+];
 
 /**
  * **THE DIST MUST BE REBUILT PER MUTANT, and the mutation run is what exposed that too.**

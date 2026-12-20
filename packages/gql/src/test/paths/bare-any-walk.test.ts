@@ -19,7 +19,7 @@ import { query } from '../../index.js';
  * cheapest spelling that gets there, because `min = 2` makes the pattern non-reducible.
  *
  * AND THIS FILE HAS TO LIVE IN THE `gql` PACKAGE. The byte-identity twin
- * (`packages/native/src/bare-any-walk-parity.test.ts`) imports `@lenke/gql`, which resolves to the
+ * (`packages/native/src/test/parity/bare-any-walk-parity.test.ts`) imports `@lenke/gql`, which resolves to the
  * BUILT DIST — so it cannot pin a `src` path at all until a rebuild, and a mutation pass against
  * `src` sails straight past it. That is `fuzzers-read-built-dists` applied to a unit test, and it is
  * the reason the same claim is asserted in two places rather than one.

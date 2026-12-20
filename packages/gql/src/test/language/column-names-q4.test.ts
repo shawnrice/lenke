@@ -7,7 +7,7 @@ import { tokenize } from '../../lexer.js';
 
 /**
  * Owner ruling Q4 (item 3712), the TS-only halves. The cross-engine contract is in
- * `native/src/column-names-source-text-q4.test.ts`.
+ * `native/src/test/rulings/column-names-source-text-q4.test.ts`.
  *
  * AUTO-PARAMETERIZATION REWRITES THE TEXT, so a name built from the parsed text would read
  * `$__ap0`, and because the lifted text is shared by every literal value it would also be the SAME

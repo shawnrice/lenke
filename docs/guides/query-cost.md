@@ -1,7 +1,7 @@
 # Query cost on the pure-TypeScript graph
 
 Every figure here is measured, on the pure-TS engine, with the probe named beside it. Every snippet runs in
-`packages/native/src/guide-query-cost.test.ts`, so this page cannot drift from the engine. They are the
+`packages/native/src/test/guards/guide-query-cost.test.ts`, so this page cannot drift from the engine. They are the
 differences large enough to change how you write a query — not micro-optimizations.
 
 ## Fetch a whole result once, rather than paging it

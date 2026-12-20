@@ -451,7 +451,7 @@ fn math_reads_named_vars_from_project_row() {
 /// Owner ruling 2026-12-17: a `math()` variable that is not a number RAISES (TinkerPop 3.7.3: `The variable _ for
 /// math() step must resolve to a Number`), a `by('k')` over an ABSENT key drops the traverser, and the `by()`s are
 /// dealt out in turn to the variables in order of first appearance — a named variable once ignored its `by` here and
-/// raised on the raw node. The cross-engine twin is `packages/native/src/math-non-number.test.ts`.
+/// raised on the raw node. The cross-engine twin is `packages/native/src/test/rulings/math-non-number.test.ts`.
 #[test]
 fn math_raises_on_a_non_number_and_drops_an_absent_by() {
     let st = crate::ndjson::from_ndjson(

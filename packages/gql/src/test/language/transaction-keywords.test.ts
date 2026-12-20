@@ -21,7 +21,7 @@ const ids = (g: Graph): string[] =>
 
 // Byte-identical with the Rust engine's transaction-keyword tests
 // (crates/lenke-engine/src/gql/tests.rs) and the cross-engine differential
-// (packages/native/src/transaction-conformance.test.ts).
+// (packages/native/src/test/conformance/transaction-conformance.test.ts).
 describe('GQL: ISO transaction keywords (START TRANSACTION / COMMIT / ROLLBACK)', () => {
   test('START … INSERT … INSERT … COMMIT persists all writes', () => {
     const g = new Graph();

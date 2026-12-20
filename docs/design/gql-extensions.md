@@ -273,7 +273,7 @@ it is the low-surprise seam.
 
 Both engines (`@lenke/gql` + `crates/lenke-engine`) implement `_MERGE` and the
 constraint identically. The differential harness
-(`packages/native/src/gql-functions-conformance.test.ts` and siblings) must cover
+(`packages/native/src/test/conformance/gql-functions-conformance.test.ts` and siblings) must cover
 upsert cases and assert byte-identical results across TS and Rust. The
 conformance corpus runs under `iso-strict` (§1) to prove the ISO surface stays
 pure. New behavioral tests live in both `packages/gql/src/*.test.ts` and

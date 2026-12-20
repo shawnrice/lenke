@@ -7,7 +7,7 @@
 // decision is a pure function of four numbers, and the numbers are checked here.
 //
 // What the answers are checked against lives elsewhere, deliberately:
-//   `packages/native/src/varlen-per-source-parity.test.ts`  both routes against native
+//   `packages/native/src/test/parity/varlen-per-source-parity.test.ts`  both routes against native
 //   `packages/gql/src/test/paths/trail-count-bruteforce.test.ts`       the trail count against enumeration
 import { describe, expect, test } from 'bun:test';
 

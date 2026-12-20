@@ -3781,7 +3781,7 @@ const directEqProps = (
   // RAISES on a non-boolean; the generic `and` arm does not, because FALSE dominates and settles
   // the row first. So lifting a bare `prop` ahead of a residual exposes a raise the whole-chain
   // route suppresses. Measured, as a TS-vs-native divergence that
-  // `packages/native/src/and-short-circuit-conformance.test.ts` caught:
+  // `packages/native/src/test/conformance/and-short-circuit-conformance.test.ts` caught:
   //
   //   MATCH (n:P) WHERE n.s AND false             native ok []   TS ok [] -> ERR E_INVALID_VALUE
   //   MATCH (n:P) WHERE n.s AND n.n IS UNKNOWN    native ok []   TS ok [] -> ERR E_INVALID_VALUE

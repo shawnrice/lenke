@@ -36,37 +36,37 @@ type Fuzzer = {
 // Order here is the run order; `needs` drives which artifacts get rebuilt.
 const FUZZERS: Record<string, Fuzzer> = {
   codec: {
-    file: 'src/codec-fuzz.test.ts',
+    file: 'src/test/fuzz/codec-fuzz.test.ts',
     needs: ['rust'],
     blurb: 'snapshot/codec round-trip — TS vs the FFI build are byte-identical',
   },
   differential: {
-    file: 'src/differential-fuzz.test.ts',
+    file: 'src/test/fuzz/differential-fuzz.test.ts',
     needs: ['rust', 'ts'],
     blurb: 'random GQL — the pure-TS engine vs the Rust engine',
   },
   write: {
-    file: 'src/write-fuzz.test.ts',
+    file: 'src/test/fuzz/write-fuzz.test.ts',
     needs: ['rust', 'ts'],
     blurb: 'random writes — TS vs the FFI build',
   },
   injection: {
-    file: 'src/injection-fuzz.test.ts',
+    file: 'src/test/fuzz/injection-fuzz.test.ts',
     needs: ['rust'],
     blurb: 'hostile params stay inert — TS vs the FFI build',
   },
   algo: {
-    file: 'src/algo-fuzz.test.ts',
+    file: 'src/test/fuzz/algo-fuzz.test.ts',
     needs: ['rust', 'ts'],
     blurb: 'graph algorithms — TS vs the FFI build',
   },
   gremlin: {
-    file: 'src/gremlin-fuzz.test.ts',
+    file: 'src/test/fuzz/gremlin-fuzz.test.ts',
     needs: ['rust', 'gremlin'],
     blurb: 'random Gremlin — the built @lenke/gremlin dist vs the Rust engine',
   },
   parity: {
-    file: 'src/backend-parity-fuzz.test.ts',
+    file: 'src/test/fuzz/backend-parity-fuzz.test.ts',
     needs: ['rust', 'wasm'],
     blurb: 'the wasm build vs the FFI build (needs a FRESH wasm)',
   },

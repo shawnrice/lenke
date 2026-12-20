@@ -31,7 +31,7 @@ import { deserialize as tsDeserialize } from '@lenke/serialization';
  *     ROUTES=1 bun probes/sort-matrix-1904.ts   # also print the rung census
  *
  * THE FIXTURE AND THE SHAPE LIST LIVE IN `src/sort-matrix.ts`, shared with
- * `src/sort-matrix.test.ts` — item 606's reason, which `ordered-rows.ts` records: "two copies of
+ * `src/test/parity/sort-matrix.test.ts` — item 606's reason, which `ordered-rows.ts` records: "two copies of
  * this list is how one of them falls behind the other". AND THE TEST IS THE GUARD, not this
  * probe: item 1901 found a "start here" census had been DARK for ~15 items because nobody ran it.
  * What this file adds is the ROUTE census, which a test has no business asserting.

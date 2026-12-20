@@ -7,7 +7,7 @@ Moved out of the private memory store on 2026-11-29: this is a fact about the co
 ---
 
 **A coverage floor met by the wrong queries reads exactly like a floor met.** Item 244's worked
-example, in `packages/native/src/differential-fuzz.test.ts`.
+example, in `packages/native/src/test/fuzz/differential-fuzz.test.ts`.
 
 Adding a path mode to the fuzzer's group arm made `hopFilter` fall 352-371 → 213-267, which looked
 like the new arm stealing coverage. It was the opposite: the detector

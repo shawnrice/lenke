@@ -323,7 +323,7 @@ describe('typed results (opt-in row-shape generic)', () => {
 });
 
 // Regressions found by the cross-engine differential fuzzer
-// (packages/native/src/differential-fuzz.test.ts). Each pins a case where this
+// (packages/native/src/test/fuzz/differential-fuzz.test.ts). Each pins a case where this
 // engine disagreed with the Rust engine; the fuzzer is randomized, so these
 // deterministic tests are the permanent guards.
 describe('GQL: byte-identity regressions from the differential fuzzer', () => {

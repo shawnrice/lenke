@@ -38,7 +38,7 @@ run_test() {
   # 2-cycles everywhere) it enumerates every acyclic path in the graph. That does not allocate
   # without bound, so `MemoryMax` never fires — exactly the case CLAUDE.md says the memory cap cannot
   # catch. Exit 124 IS the catch, not a harness failure.
-  pout=$(cd "$ROOT/packages/native" && timeout 120 bun test src/acyclic-selfloop-parity.test.ts 2>&1)
+  pout=$(cd "$ROOT/packages/native" && timeout 120 bun test src/test/parity/acyclic-selfloop-parity.test.ts 2>&1)
   prc=$?
   gout=$(cd "$ROOT/packages/gql" && timeout 180 bun test 2>&1)
   grc=$?

@@ -31,7 +31,7 @@ import { alwaysTrue } from './shortcuts.js';
  * POSITIONS — so this is that function's structure with the set keyed on the vertex instead.
  *
  * THE THREE SEMANTICS THIS GETS RIGHT BY CONSTRUCTION, each pinned in
- * `packages/native/src/acyclic-selfloop-parity.test.ts` against the Rust engine:
+ * `packages/native/src/test/parity/acyclic-selfloop-parity.test.ts` against the Rust engine:
  *
  *   - A SELF-LOOP is skipped, because its far end is the vertex we are standing on and that is
  *     already in `seen`. So `ACYCLIC {1,1}` over one vertex with one self-loop is 0, which is the

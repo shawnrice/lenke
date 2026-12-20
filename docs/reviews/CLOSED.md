@@ -6703,7 +6703,7 @@ time for a repeated REL variable, and that is precisely what left this one.** Co
 `MATCH (a:P) MATCH (a)-[:T]->(a)` into the one-clause spelling and the two stopped agreeing. The
 differential fuzzer does not generate a one-hop pattern repeating its endpoint and the corpus has
 no such case, so nothing was watching.
-`packages/native/src/repeated-node-variable-conformance.test.ts` pins fifteen shapes across both
+`packages/native/src/test/conformance/repeated-node-variable-conformance.test.ts` pins fifteen shapes across both
 engines, ANSWERS as well as agreement, with the ordinary hop as the control the gate must not
 catch. Mutation 3 of 4, null control clean.
 
@@ -8595,7 +8595,7 @@ native 0, which is what identifies it as null rather than mismatched. `bindGroup
 write the lists into the binding Map, so the fault is in clause-level name resolution.
 
 Silent wrong rows — the dangerous VALUE class. Pre-existing (reproduces on HEAD). Pinned in
-`packages/native/src/group-bind-elision.test.ts` with BOTH answers so a fix fails the test rather
+`packages/native/src/test/routes/group-bind-elision.test.ts` with BOTH answers so a fix fails the test rather
 than passing silently. It is also why item 569's M5 mutant survives: the guard it removes has no
 observable until this is fixed.
 
@@ -16011,7 +16011,7 @@ divergence. Item 1052's CI went red on the differential fuzzer with a random see
 its job, not flake.
 
 ```text
-  FUZZ_SEED=3076589914 bun test src/differential-fuzz.test.ts
+  FUZZ_SEED=3076589914 bun test src/test/fuzz/differential-fuzz.test.ts
 
   MATCH (n:T) ORDER BY (-0.0 < cot((-1.0 * 0.0))) DESC, n.n OFFSET 1
   RETURN ((-0.0 <> cot(0.0)) + (n.nu * n.nan)) AS x, n.n AS t
@@ -27220,7 +27220,7 @@ Then three random-seed runs and the CI seed, all passing, plus all seven byte-id
 ### Two process failures of my own, both recorded in CLAUDE.md already
 
 **1. I replayed the seed against a clobbered `.so`.** The first six replays failed 6/6 and I nearly
-read that as "the fix does not work". They were run with `bun test src/gremlin-fuzz.test.ts`
+read that as "the fix does not work". They were run with `bun test src/test/fuzz/gremlin-fuzz.test.ts`
 directly after a bare `cargo build --release` — which CLAUDE.md states overwrites
 `liblenke_engine.so` **without the `capi` FFI symbols**, because the feature is off by default.
 `bun run fuzz gremlin --seed …` rebuilds the right artifacts and the seed passed immediately. **The
@@ -36828,7 +36828,7 @@ in 6) and ruled it out of that change structurally. This reduces it.
 It does not replay clean:
 
 ```text
-  FUZZ_SEED=2150407949 bun test src/gremlin-fuzz.test.ts     ->  1 fail, 1 fail, 1 fail
+  FUZZ_SEED=2150407949 bun test src/test/fuzz/gremlin-fuzz.test.ts     ->  1 fail, 1 fail, 1 fail
 ```
 
 Three replays, three failures, one divergence each time. **"Replays clean" is exactly the note that
@@ -41593,7 +41593,7 @@ The first cut lifted any prefix, on the argument that the lifted families run be
 executed order IS written order. That argument is sound and the conclusion was still wrong, because
 the generic route does not evaluate in written order either — it lets FALSE dominate. So a bare
 `prop`, whose truth-reading RAISES on a non-boolean, raises once lifted where the whole-chain route
-suppressed it. `packages/native/src/and-short-circuit-conformance.test.ts` caught it as a TS-vs-native
+suppressed it. `packages/native/src/test/conformance/and-short-circuit-conformance.test.ts` caught it as a TS-vs-native
 divergence, which is precisely the guard item 259 left behind:
 
 ```text
@@ -48745,7 +48745,7 @@ one's teeth were verified against a known-surviving mutant, which is the stronge
 
 ### Gates
 
-`bun run fuzz` 20 pass / 0 fail across all seven; `bun test packages/native/src/gremlin-fuzz.test.ts`
+`bun run fuzz` 20 pass / 0 fail across all seven; `bun test packages/native/src/test/fuzz/gremlin-fuzz.test.ts`
 8 pass / 0 fail; mutant re-applied and CAUGHT, then reverted with `TEETH2` asserted at 0 and `slotOf`
 back to its 6 occurrences. `bun run check` 0 (read unpiped).
 
@@ -63056,7 +63056,7 @@ What found it was giving up on inference and instrumenting the hunt:
 - 8 full sweeps WITH the build — **1 failure**, captured to a log.
 
 ```text
-FUZZ_SEED=2949348313 bun test src/differential-fuzz.test.ts    # replays every time
+FUZZ_SEED=2949348313 bun test src/test/fuzz/differential-fuzz.test.ts    # replays every time
 
 MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE
   (([1e400, local_time('08:30:00')]['a'] <= n.s) AND ((n.s || 0.0) IS NOT NULL)))
@@ -69988,7 +69988,7 @@ This is the same CLASS as item 1615's finding — a branch chosen by a route pre
 
 #### A unit test in `packages/native` CANNOT pin a TS `src` path
 
-The `anyWalk` claim is asserted in BOTH packages, and that is not redundancy. `packages/native/src/bare-any-walk-parity.test.ts` imports `@lenke/gql`, which resolves to the **built dist** — so the mutant sailed straight past it (10 pass) until a rebuild, after which it died with 6 failures. That is `fuzzers-read-built-dists` applied to a unit test, and it means a mutation pass against `src` is blind to every assertion living in the `native` package. The src-level guard has to live in `packages/gql`; the native one is the byte-identity guard.
+The `anyWalk` claim is asserted in BOTH packages, and that is not redundancy. `packages/native/src/test/parity/bare-any-walk-parity.test.ts` imports `@lenke/gql`, which resolves to the **built dist** — so the mutant sailed straight past it (10 pass) until a rebuild, after which it died with 6 failures. That is `fuzzers-read-built-dists` applied to a unit test, and it means a mutation pass against `src` is blind to every assertion living in the `native` package. The src-level guard has to live in `packages/gql`; the native one is the byte-identity guard.
 
 #### The instrument misreported its own loudest mutant, and the cause is worth keeping
 
@@ -69998,7 +69998,7 @@ Ported from the throwaway script to `lazy-emission-screen.mjs`, the GQL half rea
 
 - `packages/gremlin/src/test/routes/lazy-walk-coverage.test.ts` — 8 tests. Three-or-more-types walk under a residual (including a short `limit`, so the generator is abandoned part way), the `both(T)` walk with **two different limits** because one cannot reach both of its yield sites, and `optional`'s scalar passthrough against the general path.
 - `packages/gql/src/test/paths/bare-any-walk.test.ts` — 7 tests, `src`-level. Includes the control that makes the assertion mean something: the all-trails spelling of the same walk answers **six** where `ANY` answers three, so a fixture where every endpoint has one path could not pass it. That is item 614's recorded fixture defect for this very selector, where both counts were 6 and could not be told apart.
-- `packages/native/src/bare-any-walk-parity.test.ts` — 10 tests, TS vs native byte-identity, including the reducible twin as a control.
+- `packages/native/src/test/parity/bare-any-walk-parity.test.ts` — 10 tests, TS vs native byte-identity, including the reducible twin as a control.
 - `packages/native/probes/lazy-emission-screen.mjs` — the screen. Run it after adding a `HopWalk`, a selector driver, or any generator in those twelve files.
 
 Every literal was derived before the files were written, and all 25 passed first run — which after five eyeballed errors in this session is worth noting as the method working rather than as luck.
@@ -71132,7 +71132,7 @@ out-neighbour, every degree statistic perfect. Items 702/1516/1518 found it, ite
 `bench:gremlin`'s main fixture, and this item found the remaining sixteen.
 
 **`hop-rows-floor-probe.mjs` has carried a nine-line warning naming this exact trap since item 1518.** Nine other files kept the defect anyway. That is why this is now a TEST
-(`src/fixture-branching.test.ts`) and not another comment.
+(`src/test/guards/fixture-branching.test.ts`) and not another comment.
 
 #### Fixed (verified: distinct out-neighbours 5/5 at each probe's own default N)
 
@@ -79755,7 +79755,7 @@ closes the question properly — **every CI step, with all 22 commits applied:**
   step                                                            result
   bun run check   (typecheck + oxlint + oxfmt)                    0
   bunx nx run-many -t test  (18 projects, 16 dependent tasks)     0   "Successfully ran target test"
-  bun test packages/native/src/backend-engine.test.ts             0   0 fail
+  bun test packages/native/src/test/backend/backend-engine.test.ts             0   0 fail
   cargo test lenke-engine         (1349 + 13 + 725 passed)        0   0 failed
   cargo test lenke-engine-core                                    0
   nx build @lenke/node  →  node --test  in packages/node          0
@@ -82955,7 +82955,7 @@ artifact of how it was measured.
 #### THE GAP NUMBER IS INFLATED, AND THE REASON IS WORTH MORE THAN THE TESTS
 
 `graphPredResult` was named as 19 uncovered lines with "no test exercises it". It is exercised, by
-`packages/native/src/gql-conformance.test.ts`, which runs `IS DIRECTED` / `IS SOURCE|DESTINATION OF`
+`packages/native/src/test/conformance/gql-conformance.test.ts`, which runs `IS DIRECTED` / `IS SOURCE|DESTINATION OF`
 / `ALL_DIFFERENT` / `SAME` through `@lenke/gql`'s DIST and compares byte-for-byte against the Rust
 engine. Item 1787's census ran `packages/gql`'s own suite, where that file does not exist, so **every
 executor line reached only from another package's tests counts as uncovered.** `categoryMatches` is
@@ -83068,11 +83068,11 @@ need mutation, which is what item 1789 did by hand.
 
 Corrections to item 1787's named gaps, measured rather than argued:
 
-| 1787 said                                           | union says                                                                                                            |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| the whole `sack()` feature, 37 lines, zero coverage | **6** — `packages/native/src/gremlin-conformance.test.ts` runs `withSack`/`sack(op).by()`/`sack()` against the engine |
-| `graphPredResult`, 19 lines, "entirely untested"    | 0 after item 1789; it was already covered cross-engine                                                                |
-| `boundedTop`, 38 lines across 2 blocks              | **59 of that file's 62 — the number went UP, and it is the real find**                                                |
+| 1787 said                                           | union says                                                                                                                             |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| the whole `sack()` feature, 37 lines, zero coverage | **6** — `packages/native/src/test/conformance/gremlin-conformance.test.ts` runs `withSack`/`sack(op).by()`/`sack()` against the engine |
+| `graphPredResult`, 19 lines, "entirely untested"    | 0 after item 1789; it was already covered cross-engine                                                                                 |
+| `boundedTop`, 38 lines across 2 blocks              | **59 of that file's 62 — the number went UP, and it is the real find**                                                                 |
 
 #### `boundedTop` is dead, and it is item 1788's shape exactly
 
@@ -84519,7 +84519,7 @@ change that size wants a run of its own, with the controls named before the firs
 
 GATES. No source change. bun run check 0 read unpiped.
 
-### Item 1814 — **SHIPPED: the chain-rows rung, 5.851x on `hop3rows` with every control flat** — and the cliff it closes was between two ADJACENT shapes rather than between a rung and none: two hops have had `hop2Projection` since item 1619 while the three-hop twin fell to the general matcher, so `hop2rows` ran at 116 ns/row and `hop3rows` at 2180. **Item 1813 designed this as a CSR recurrence and that is NOT what shipped**, and three of its decisions are corrected rather than followed. **AND THIS ITEM'S OWN "UNEXPLAINED 3.15x PER-ROW RESIDUAL" IS REFUTED AT ITEM 1815: all three candidates it named were ablated and none was the cause — the per-row gap is the PROFILE PROBE'S COMPOUNDING STRIDE, not the rung. The 5.851x stands; the residual was never there to optimize.** **AND THIS ITEM'S CLAIM OF CROSS-ENGINE COVERAGE IS FALSE, CORRECTED AT ITEM 1816: `chain3=57/34/55` counted `count(*)` shapes, which this rung DECLINES, so the row route had NO byte-identity coverage — proven by a `throw` in the row walk leaving `bun run fuzz differential` green. `packages/native/src/chain-rows-parity.test.ts` is the coverage**
+### Item 1814 — **SHIPPED: the chain-rows rung, 5.851x on `hop3rows` with every control flat** — and the cliff it closes was between two ADJACENT shapes rather than between a rung and none: two hops have had `hop2Projection` since item 1619 while the three-hop twin fell to the general matcher, so `hop2rows` ran at 116 ns/row and `hop3rows` at 2180. **Item 1813 designed this as a CSR recurrence and that is NOT what shipped**, and three of its decisions are corrected rather than followed. **AND THIS ITEM'S OWN "UNEXPLAINED 3.15x PER-ROW RESIDUAL" IS REFUTED AT ITEM 1815: all three candidates it named were ablated and none was the cause — the per-row gap is the PROFILE PROBE'S COMPOUNDING STRIDE, not the rung. The 5.851x stands; the residual was never there to optimize.** **AND THIS ITEM'S CLAIM OF CROSS-ENGINE COVERAGE IS FALSE, CORRECTED AT ITEM 1816: `chain3=57/34/55` counted `count(*)` shapes, which this rung DECLINES, so the row route had NO byte-identity coverage — proven by a `throw` in the row walk leaving `bun run fuzz differential` green. `packages/native/src/test/parity/chain-rows-parity.test.ts` is the coverage**
 
 THE MEASUREMENT. Three order-alternated rounds, dist rebuilt between arms, one shape per PROCESS
 (item 762), each arm asserted to BE its code by a `chainProjection` marker in the BUILT dist before
@@ -84783,7 +84783,7 @@ Found by deletion, not by reading: a `throw` at the row walk's first statement, 
 abandoned — the shapes were added to the `shape` array and sampled ZERO times in 4,678 queries, and
 a counter sitting at 0 forever is the very false signal that file's own comments warn about ("a band
 that generates NOTHING passes exactly like one that works"). So the gap is closed the way items 1582
-and 1728 closed theirs: **`packages/native/src/chain-rows-parity.test.ts`**, 30 explicit TS-vs-native
+and 1728 closed theirs: **`packages/native/src/test/parity/chain-rows-parity.test.ts`**, 30 explicit TS-vs-native
 cases over one NDJSON fixture, rows as multisets and COLUMN order exact.
 
 **ITS TEETH ARE VERIFIED ON BOTH WALKS SEPARATELY**, which is the point of having a corpus rather
@@ -89864,7 +89864,7 @@ corpus's `withOrder` always orders by the projection's ALIAS, and `workload-quer
 names the hazard: _"a generator that only ever spells a query one way guards only the route that
 spelling takes, and the fuzzer cannot tell you which route that is."_ Two fixes, not one:
 
-- `packages/native/src/unwindowed-expr-sort-parity.test.ts` — 15 shapes, TS against native, compared
+- `packages/native/src/test/parity/unwindowed-expr-sort-parity.test.ts` — 15 shapes, TS against native, compared
   as ORDER (not a multiset: `ORDER BY` makes order part of the answer and TIE order is observable
   between the engines, item 605), over a fixture with DUPLICATE keys because a distinct-key fixture
   cannot see a tiebreak change at all. All 15 byte-identical.
@@ -90007,7 +90007,7 @@ for someone to rediscover.
 
 **IT IS A TEST, NOT ONLY A PROBE, AND THAT IS THIS SESSION'S OWN LESSON.** Item 1901 found
 `rung-precedence-census.mjs` had been DARK for ~15 items because nobody ran it. So the fixture and
-shape list live in one module (`src/sort-matrix.ts`) shared by `src/sort-matrix.test.ts` — which runs
+shape list live in one module (`src/sort-matrix.ts`) shared by `src/test/parity/sort-matrix.test.ts` — which runs
 on every `bun run test` — and `sort-matrix-1904.ts`, which adds the route census a test has no
 business asserting. One copy, for item 606's reason: "two copies of this list is how one of them
 falls behind the other".
@@ -97384,7 +97384,7 @@ second time, and its identical output proved nothing about the byte-identity inv
 dressed as a confirmation. A `.mjs` probe cannot reach the Rust side at all: that needs
 `conformance-harness.ts`'s `nativeBackend()`, which is TypeScript.
 
-Corrected, and replaced with a real one: **`src/acyclic-selfloop-parity.test.ts`, 48/48** — four
+Corrected, and replaced with a real one: **`src/test/parity/acyclic-selfloop-parity.test.ts`, 48/48** — four
 fixtures (a lone self-loop, a self-loop beside a real edge, parallel edges, a 2-cycle) x WALK/TRAIL/
 ACYCLIC x four bounds, TS against native, compared as ORDERED arrays. It pins WALK too, not just
 ACYCLIC, because the edge-disjoint baseline in point 3 is what any correction subtracts from; if that
@@ -99344,7 +99344,7 @@ Key order is the contract here, not the values: `visitRemaining` documents it as
 after destroying the evidence twice). The seed replays:
 
 ```text
-    FUZZ_SEED=3826437490 bun test src/differential-fuzz.test.ts
+    FUZZ_SEED=3826437490 bun test src/test/fuzz/differential-fuzz.test.ts
 
     MATCH (t:T) OPTIONAL MATCH (t)-[:E]->(n WHERE ((atan2(n.m.k, '1e3') >= n.x) AND
       ((n.m.k >= 3) AND (n.x < 0)))) RETURN t.n AS x, n.n AS y ORDER BY x, y
@@ -112202,7 +112202,7 @@ while `@lenke/gremlin` exports `traversal(...)`, a **programmatic plan builder**
 spelling probe both drive it that way. I could NOT confirm whether the TS package also parses text: a grep
 for `g.V()` matched only doc comments, which is not evidence either way.
 
-**WHERE TO SETTLE IT: `packages/native/src/gremlin-fuzz.test.ts` already runs both engines against each
+**WHERE TO SETTLE IT: `packages/native/src/test/fuzz/gremlin-fuzz.test.ts` already runs both engines against each
 other, so whatever bridges plan-vs-text is in there.** Read that before building anything — if it builds
 text for native and a plan for TS, a timing comparison is fair only if the TS side's parse cost is excluded
 or matched, which is its own methodological question.
@@ -113985,7 +113985,7 @@ GATES. `bun run fmt` 0, `bun run check` 0. New guide + one index line; no code c
 
 Item 2277's guide was written from measurements, but its code was **typed, not executed**. A guide whose
 snippets do not run is worse than none, because a reader trusts it. So every snippet became a TEST —
-`packages/native/src/guide-query-cost.test.ts`, 6 tests, answers asserted rather than "it parses".
+`packages/native/src/test/guards/guide-query-cost.test.ts`, 6 tests, answers asserted rather than "it parses".
 
 ### TWO OF SIX FAILED, AND ONE FAILURE WAS THE ENGINE'S, NOT MINE
 
@@ -117593,7 +117593,7 @@ normalised — between the guide and the test file:
 # re-runnable by hand; normalises $params, numbers and 'literals' and compares clause shapes
 python3 - <<'PY'
 import io,re
-g=io.open('docs/guides/query-cost.md').read(); t=io.open('packages/native/src/guide-query-cost.test.ts').read()
+g=io.open('docs/guides/query-cost.md').read(); t=io.open('packages/native/src/test/guards/guide-query-cost.test.ts').read()
 q=lambda s:{re.sub(r'\s+',' ',m.group(0)).strip() for m in re.finditer(r"(MATCH|INSERT)\b[^'\"\n`]{10,160}",s)}
 n=lambda x:re.sub(r"\$\w+|\d+|'[^']*'",'X',x)
 print([x for x in sorted(q(g)) if not any(n(y)==n(x) for y in q(t))])
@@ -121031,7 +121031,7 @@ yet profiled — this is a nomination, not a diagnosis.
 ### AND THE FULL SUITE CAUGHT THE PREMISE CHANGE, which is what it is for
 
 `bun test packages/gql` was green (5421) while the cross-project run failed — THREE assertions in
-`packages/native/src/hop-order-sensitive-aggregates.test.ts`, item 551's own guard, whose fixture was
+`packages/native/src/test/routes/hop-order-sensitive-aggregates.test.ts`, item 551's own guard, whose fixture was
 built for exactly this (_"Non-integral ages, so a reordered `sum` shows in the last ulp rather than
 cancelling"_):
 
@@ -127956,9 +127956,9 @@ implementation-dependent).
 ### SO WHY THIS IS A DECISION AND NOT A COMMIT
 
 `repeat(` appears at **150 call sites across 25 test files**, concentrated in
-`gremlin/src/test/steps/repeat.test.ts` (42), `native/src/gremlin-hop-chain-count.test.ts` (19) and
+`gremlin/src/test/steps/repeat.test.ts` (42), `native/src/test/routes/gremlin-hop-chain-count.test.ts` (19) and
 `gremlin/src/test/conformance/repeat.test.ts` (14) — and it reaches
-`native/src/gremlin-conformance.test.ts`, which is TinkerPop ground truth, and the cross-engine
+`native/src/test/conformance/gremlin-conformance.test.ts`, which is TinkerPop ground truth, and the cross-engine
 count tests. The Rust engine implements `repeat` too, so a TS-only DFS makes the two engines disagree
 on emit ORDER: permitted by the contract, but it turns those comparisons into multiset comparisons
 and rewrites order-pinning assertions in both suites.
@@ -128960,7 +128960,7 @@ dead.
 
 ### THE REAL GAP, WHICH IS NARROWER AND LARGER
 
-`packages/native/src/gremlin-fuzz.test.ts`, comments stripped so prose cannot be counted, with the
+`packages/native/src/test/fuzz/gremlin-fuzz.test.ts`, comments stripped so prose cannot be counted, with the
 import list as the authority on what is even available:
 
 ```text
@@ -129129,7 +129129,7 @@ defect to fix rather than a semantics choice to refer — unlike decisions (3) a
 
 ### PINNED, NOT LEFT AS A SEED
 
-Six rows are `test.failing` in `packages/native/src/stored-null-neq-2493.test.ts` with the two
+Six rows are `test.failing` in `packages/native/src/test/parity/stored-null-neq-2493.test.ts` with the two
 agreeing controls beside them. That is the right idiom and not a dodge: a VALUE divergence may never
 go in `divergence-registry.ts`, these are FIXED minimal cases rather than a random seed (item 2492's
 objection), CI stays green while the defect stands, and the moment the TS engine is corrected they
@@ -129198,7 +129198,7 @@ way ON PURPOSE. Reconciling them means overriding a documented decision and reti
 is the owner's call.
 
 So: **engine change REVERTED**, and the divergence stays pinned as six `test.failing` rows in
-`packages/native/src/stored-null-neq-2493.test.ts`, now with the corrected rationale in the file. The
+`packages/native/src/test/parity/stored-null-neq-2493.test.ts`, now with the corrected rationale in the file. The
 fix is three lines and proven to work; what it needs is a ruling, not more evidence.
 
 ### A DETOUR THAT WAS MY OWN TEST'S FAULT
@@ -132933,7 +132933,7 @@ replaced it, and says that any future change to that arm must be argued on the T
 A cross-engine table measured every shape the disagreement can reach — a dotted access over
 arithmetic, the same beside a raising sibling, and a subscript over arithmetic — and **both engines
 answered 0 rows with no fault on all three**. Accepted is not unmeasured, so that table is now a
-test (`packages/native/src/field-base-2549.test.ts`).
+test (`packages/native/src/test/parity/field-base-2549.test.ts`).
 
 ### TWO INSTRUMENT BUGS, BOTH CAUGHT BY THE CONTROLS
 
@@ -135237,7 +135237,7 @@ Every row is level within its own spread.
 
 **TESTS.**
 
-- `packages/native/src/math-non-number.test.ts`, NEW, 19 cross-engine rows. The expectations are TinkerPop's, and
+- `packages/native/src/test/rulings/math-non-number.test.ts`, NEW, 19 cross-engine rows. The expectations are TinkerPop's, and
   both engines must give the value or raise `E_INVALID_VALUE` with the message.
 - `packages/gremlin/src/test/language/math-non-number.test.ts`, NEW, 17 tests. They include an absent row BEFORE a present
   one, the division-by-zero ordering, and the values-math shortcut raising when called directly.
@@ -135360,7 +135360,7 @@ TinkerPop does.**
   shortcut-off switch. Over three 300-vertex graphs differing only in the reduced key (absent / stored null /
   numbers), 12 scalar shapes, 4 grouped shapes, `local` and `project` are each checked under all four reducers. 300
   vertices puts the dense-table routes in play.
-- `packages/native/src/empty-reducer-2618.test.ts`, cross-engine. Its pins moved to no row. It now also covers only
+- `packages/native/src/test/parity/empty-reducer-2618.test.ts`, cross-engine. Its pins moved to no row. It now also covers only
   stored nulls (`[null]`), `coalesce`, `union`, the group drop beside a null group, and `sum(local)` of `[]` and of
   `[null]`.
 - Rust `gremlin_ported` updated (three tests).
@@ -136125,7 +136125,7 @@ out-degree 3 (`packages/native/zz-q9-thresh.ts` in the item scratchpad). A thres
 
 - New Rust `trail_config_ids_split_hops_from_rows_and_id_1_sets_both` and
   `trail_rows_bounds_materializing_only_and_trail_hops_bounds_both`.
-- New `packages/native/src/trail-limits-split-q9.test.ts`, 7 tests: per-source hop thresholds of 39 and 120 in both
+- New `packages/native/src/test/rulings/trail-limits-split-q9.test.ts`, 7 tests: per-source hop thresholds of 39 and 120 in both
   engines, the alias, explicit-key precedence in both engines, a row cap leaving a count alone, and native's row cap
   across sources.
 - The `config-id-collision` and `scalar-functions` config tests were re-pinned.
@@ -136163,7 +136163,7 @@ constraint therefore ADMITTED a `local_time(...)` value in TS and refused it nat
 
 **Tests.**
 
-- New `packages/native/src/type-names-q5.test.ts`: for each of the ten names, the same constraint plus one `INSERT` per
+- New `packages/native/src/test/rulings/type-names-q5.test.ts`: for each of the ten names, the same constraint plus one `INSERT` per
   name on both engines. Every write must succeed exactly when the names match. 10 tests, 210 expects.
 - New core test in `constraints.test.ts`: the same matrix over `string` / `localtime` / `datetime` / `zoned_time` /
   `zoned_datetime` through `addVertex`, so the TS side is pinned without the native build.
@@ -136342,7 +136342,7 @@ still checked per row, unchanged. So item 2022's first two `OPTIONAL MATCH` reco
 `date(…)` in a truth position) stay open; the third (a list literal) is closed and re-pinned as a
 raise.
 
-**TESTS.** New `native/src/bool-context-every-where-q10.test.ts`: 15 shapes, each raising in BOTH
+**TESTS.** New `native/src/test/rulings/bool-context-every-where-q10.test.ts`: 15 shapes, each raising in BOTH
 engines over a populated match AND over an empty one, plus six dynamic or boolean shapes answering
 alike. New `gql/src/test/language/bool-context-every-where-q10.test.ts`: each position on an empty match, and
 `_MERGE`'s create path (the update WHERE is never evaluated there). New Rust
@@ -136402,7 +136402,7 @@ parses a rep, three alternated rounds:
 The second row's +8% (~270 ns) is building three names, and only an uncached parse pays it.
 Native parse (`parseplan_883`) went 0.636-0.641 -> 0.651-0.659 us (+2-3%, the spans vector).
 
-**TESTS.** New `native/src/column-names-source-text-q4.test.ts` covers both engines: 25 naming rows,
+**TESTS.** New `native/src/test/rulings/column-names-source-text-q4.test.ts` covers both engines: 25 naming rows,
 duplicates raising in both with the same message, and set-operation names. New
 `gql/src/test/language/column-names-q4.test.ts` covers auto-param (three literal values, repeated, and
 named correctly each time), trailing whitespace and comments, a comment marker inside a string,
@@ -136460,7 +136460,7 @@ the two files separately put it on `core.ts`. One shared factory fixed it. Three
 **TESTS.** New `gql/src/test/language/inline-null-matches-nothing-q7.test.ts`: 23 shapes, unindexed and indexed, all
 answer nothing (nodes, edges, literal, param, product, hop ends, var-length, EXISTS, grouped);
 inline equals clause for six values; IS NULL and `property_exists` controls; OPTIONAL null-fills;
-a direct call of the inline+ordering arm. New `native/src/inline-null-matches-nothing-q7.test.ts`
+a direct call of the inline+ordering arm. New `native/src/test/rulings/inline-null-matches-nothing-q7.test.ts`
 covers both engines on the same questions. 27 TS tests and 3 native tests pinned the old reading.
 Each is re-pinned, mostly adding the `IS NULL` spelling as the control that still matches. Two Rust
 tests were flipped (`inline_literal_and_null_props_unchanged`, renamed
@@ -136572,7 +136572,7 @@ order-alternated rounds): an element `order().by(n)` and `groupCount().by(n)` ar
 construction). An UNKNOWN frontier pays the guard: `fold().unfold().order().by(n)` reads 212 -> 220 ms at 2,000
 vertices. That shape is pre-existingly very slow natively, which is noted here as a lead, not taken.
 
-**TESTS.** `native/src/by-key-on-scalar-q3.test.ts`, 14 rows on BOTH engines: nine TinkerPop-verified fault shapes, two
+**TESTS.** `native/src/test/rulings/by-key-on-scalar-q3.test.ts`, 14 rows on BOTH engines: nine TinkerPop-verified fault shapes, two
 MIXED-stream rows (vertices and their values through `union`), an element control, a Map-row control, and an element
 lacking the key (filtered, not raised). Mutants: guard never applied (8 native + 1 Rust fail); gate as a bare exists
 (2 Rust fails; native's `dedup`/`groupCount` after `union` do not route through that gate, so the native file cannot see
@@ -136653,7 +136653,7 @@ GATES. `cargo test --release` 1597 + 727 + 13 + 4; `LENKE_OPT_FUZZ_SEEDS=200000 
 value. TS then said "got null" for `upper(1)`, and the existing pin in `scalar-functions.test.ts` caught it. Typecheck
 would have caught it too; it had not been run after that edit.
 
-**TESTS.** The two pinned TS rows are updated (with a list row added). The new `native/src/type-error-names-type.test.ts`
+**TESTS.** The two pinned TS rows are updated (with a list row added). The new `native/src/test/rulings/type-error-names-type.test.ts`
 runs 15 queries on BOTH engines and asserts the exact text in each: every type name, string / number / string-or-list
 positions, the numeric family, the specialized paths. A name added to one engine and not the other fails there. No Rust
 or cross-engine test pinned the old text; they match on the error CODE.
@@ -136945,7 +136945,7 @@ THE CHANGE.
 
 TESTS MOVED, each to the mode-correct answer: `vacuous-quantifier` (plain `ACYCLIC` hop over a self-loop 4 -> 3, now equal to its `{1,1}` twin), `hop2-projection` (written `TRAIL` / `ACYCLIC` drop the reused loop c>c>c; `WALK` keeps it), `hop-projection` (written `ACYCLIC` drops a one-hop self-loop; `SIMPLE` keeps it as a closed path), `rewrite-passes` (48 passes).
 
-TEETH. `packages/native/src/fixed-path-mode-3700.test.ts` (new, 9 tests): a fixture with a self-loop, a parallel pair and a 2-cycle; each mode through both engines against a HAND-WRITTEN oracle (a `WALK` pattern with the `<>` conjuncts spelled out), non-vacuity, the plain walk count, rows, `RETURN *` columns, a named edge, a variable-length control. One mutant per engine (the pass off; the Rust filter off): 7 failures each.
+TEETH. `packages/native/src/test/rulings/fixed-path-mode-3700.test.ts` (new, 9 tests): a fixture with a self-loop, a parallel pair and a 2-cycle; each mode through both engines against a HAND-WRITTEN oracle (a `WALK` pattern with the `<>` conjuncts spelled out), non-vacuity, the plain walk count, rows, `RETURN *` columns, a named edge, a variable-length control. One mutant per engine (the pass off; the Rust filter off): 7 failures each.
 
 GATES. `bun run fmt:check` / `lint` / `typecheck` 0; `cargo clippy -D warnings` / `cargo fmt --check` 0; gql `bun test` 11826 / 0; `cargo test --release` 2339 / 0; native `bun test` 3087 / 0; `bun run fuzz` 57 / 0. Not covered: a mode written inside an `EXISTS { MATCH … }` subquery (the pass reads top-level clauses).
 
@@ -137011,7 +137011,7 @@ THE CHANGE.
 
 TESTS MOVED, each to TinkerPop's answer: TS `specialize-predicate` (`neq` false on a missing value, true on a stored null), `within-membership` (`without` is the complement of `within` over the CARRIERS of `k`), `has-count-shortcut` (`not(gt(44))` 7 -> 6), `far-filter-collapse` (`neq(1)` drops the key-less far vertex); Rust `has_neq_requires_the_key` (was `has_neq_keeps_absent_and_unequal`, 34 / 40 -> 24 / 30, plus the `not(has(eq))` spelling at 34), `dict_column_string_filter_matches_all_ops` (no `+ 2`), `a_negative_predicate_drops_a_missing_key_like_every_predicate` (was `…_does_not_treat_a_missing_key_uniformly`). Item 2493's six `test.failing` rows (`stored-null-neq-2493.test.ts`) now PASS and are promoted to ordinary tests, as item 2494 said to do once the owner ruled.
 
-TEETH. `packages/native/src/negated-predicate-3697.test.ts` (new, 10 tests: TinkerPop's rows through both engines, the null literals through Gremlin text).
+TEETH. `packages/native/src/test/rulings/negated-predicate-3697.test.ts` (new, 10 tests: TinkerPop's rows through both engines, the null literals through Gremlin text).
 
 | Mutant                                      | Failures |
 | ------------------------------------------- | -------- |
@@ -137111,7 +137111,7 @@ THE CHANGE.
 
 ~~NOT CHANGED, AND SURFACED FOR THE OWNER~~ DECIDED 2026-12-13 (Q3) AND FIXED AT ITEM 3709: `by('k')` on a SCALAR. TinkerPop raises (`The by("k") modulator can only be applied to a traverser that is an Element or a Map`, verified for `dedup`/`order` over strings and integers). Both engines answer instead, and differently: TS passes the scalar through for `dedup`/`order` and skips it for `groupCount`; native answers `[3]`, `["2"]`, `{"null":3}` on the shapes probed. Making it raise in TS alone broke six tests and diverged from native, so it was reverted.
 
-TEETH (`packages/native/src/values-on-map-3171.test.ts`, new, 12 tests: six faults, three Map-row reads, `select` on an `elementMap` row, an unknown-frontier control, an element control; both engines each time).
+TEETH (`packages/native/src/test/parity/values-on-map-3171.test.ts`, new, 12 tests: six faults, three Map-row reads, `select` on an `elementMap` row, an unknown-frontier control, an element control; both engines each time).
 
 | Mutant                             | Failures |
 | ---------------------------------- | -------- |
@@ -172663,7 +172663,7 @@ NO_VALUE and the absent-key drop. That is exactly `by('k')`. Native had three pa
 
 ### TEETH
 
-`packages/native/src/gremlin-by-values-key.test.ts` (new) checks TS against native on a graph with a stored null,
+`packages/native/src/test/parity/gremlin-by-values-key.test.ts` (new) checks TS against native on a graph with a stored null,
 a number, repeats and absent keys:
 
 - `group` and `groupCount` at zero to two hops;
@@ -173010,7 +173010,7 @@ exactly this class of fault. What the generator lacked was the SHAPE. No arm pro
 2943-2951 were never reached. Having the edge in the fixture did not help, because nothing generated a query
 that would reach those rungs over it.
 
-### THE CHANGE (`packages/native/src/gremlin-fuzz.test.ts`)
+### THE CHANGE (`packages/native/src/test/fuzz/gremlin-fuzz.test.ts`)
 
 `walkCountChain` is one plan in six. It has two forms:
 
@@ -173814,7 +173814,7 @@ green: none pairs a second aggregate with `count(*)` over a chain, keys a middle
 conjunct. This is `fuzzer-blind-to-one-column-group`'s lesson arriving at a whole family of shapes: a green sweep
 over shapes nobody generates says nothing.
 
-### THE MATRIX (`packages/native/src/chain-fold-parity.test.ts`)
+### THE MATRIX (`packages/native/src/test/parity/chain-fold-parity.test.ts`)
 
 Enumerated, not sampled, so its coverage is a list anyone can read:
 
@@ -189791,7 +189791,7 @@ rather than coercing)". So TS follows TinkerPop's raise for `sum`/`mean` and del
 divergence in a value — or in whether there is a value at all rather than a fault — may never be
 excused by a registry entry.
 
-**SHIPPED:** `packages/native/src/minmax-cross-type-2621.test.ts`, seven tests — native faulting on
+**SHIPPED:** `packages/native/src/test/parity/minmax-cross-type-2621.test.ts`, seven tests — native faulting on
 all four mixed shapes; the homogeneous column agreeing (with TinkerPop's `[b]` recorded); the two
 clean fastpath routes; the three divergences as `test.failing`; and the TS side pinned exactly, so
 the decision has a before-picture. `packages/native` **1455** (was 1448); fmt/check/fmt:check 0.
@@ -189903,7 +189903,7 @@ item 2618 failed to reproduce it.**
 `bun run fmt`/`check`/`fmt:check` 0. Byte-compared: `ir.rs`, `gremlin.rs`, `gql.rs` and
 `evaluator.rs` are UNCHANGED against `crates/lenke-engine/target/2619/`.
 
-**THE TEST** (`packages/native/src/empty-reducer-2618.test.ts`) had its `test.failing` row promoted
+**THE TEST** (`packages/native/src/test/parity/empty-reducer-2618.test.ts`) had its `test.failing` row promoted
 and its pinning row flipped to `[null]` on both sides, asserted BOTH as a pair and as the value — so
 neither a one-engine regression nor a drift in both can pass. **Plus a new control: a predicate that
 keeps SOME rows must still fold them** (`has('age', gt(30))` → `[32]`), because a fix that returns a
@@ -189956,7 +189956,7 @@ hop-then-filter shape yields `0`. **The fix therefore belongs on `AggSubquery` (
 `null_on_empty`), NOT on the `AggFn::Sum` arm, which would break the documented GQL contract.** That
 is a Rust `ir` change plus a rebuild and the fuzzers, and is NOT made here.
 
-**WHAT WAS SHIPPED.** `packages/native/src/empty-reducer-2618.test.ts`, five tests: that the filter
+**WHAT WAS SHIPPED.** `packages/native/src/test/parity/empty-reducer-2618.test.ts`, five tests: that the filter
 really does empty the stream in both engines plus an unfiltered control both answer 88;
 `mean`/`max`/`min`/`count` AGREEING on an emptied stream (null, null, null, 0); `sum` over a stream
 emptied by a MISSING KEY agreeing at `[null]` (that shape reaches the plan-node path); the divergence
@@ -193041,7 +193041,7 @@ POLICY statement ("we do not coerce") it is true; read as a description of the i
 **It is not a one-line fix, which is why it is a decision.** The same wording is mirrored in the TS
 engine (`packages/gql/src/executor/scalars.ts`: 6 "is not coerced", 3 "requires a string", 4 "requires
 a number", 1 "requires a temporal"), it is pinned by several TS tests (`scalar-functions.test.ts` has 7
-"requires a string"), and `packages/native/src/gql-conformance.test.ts` pins one of them cross-engine.
+"requires a string"), and `packages/native/src/test/conformance/gql-conformance.test.ts` pins one of them cross-engine.
 Naming the actual type means changing both engines and their pinned rows together, or accepting a
 message divergence. Options: (a) leave it and document the parenthetical as a policy clause; (b) name
 the actual type in BOTH engines, updating the pinned rows; (c) drop the parenthetical entirely.

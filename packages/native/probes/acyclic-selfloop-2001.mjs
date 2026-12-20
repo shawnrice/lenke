@@ -19,7 +19,7 @@
  * `@lenke/gql` never consults it — so the "Rust" run was TypeScript a second time and its identical
  * output proved nothing about the byte-identity invariant. **A `.mjs` probe cannot reach the Rust
  * engine at all**; that needs `conformance-harness.ts`'s `nativeBackend()`, which is TypeScript. The
- * cross-engine check for these shapes therefore lives in `src/acyclic-selfloop-parity.test.ts`,
+ * cross-engine check for these shapes therefore lives in `src/test/parity/acyclic-selfloop-parity.test.ts`,
  * where it is run by the suite rather than by hand.
  *
  *     bun probes/acyclic-selfloop-2001.mjs

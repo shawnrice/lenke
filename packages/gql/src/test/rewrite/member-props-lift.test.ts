@@ -109,7 +109,7 @@ describe('IN / OR lift into memberProps (item 1269)', () => {
     //
     // The last line is the one that still throws, and it is the control: one vertex PASSES
     // `k IS NOT NULL`, so the raising sibling is reached for that row whatever the order is. The
-    // cross-engine guard now lives in `packages/native/src/and-short-circuit-conformance.test.ts`,
+    // cross-engine guard now lives in `packages/native/src/test/conformance/and-short-circuit-conformance.test.ts`,
     // which is strictly stronger than this file could be — it compares against the engine instead
     // of pinning one engine's choice.
     expect(countOf('MATCH (n:P) WHERE n.s AND n.k IN [999] RETURN count(*) AS c')).toBe(0);

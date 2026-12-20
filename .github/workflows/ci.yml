@@ -104,7 +104,7 @@ jobs:
         run: bunx nx run-many -t test --exclude @lenke/node,lenke-engine,lenke-engine-core
 
       # The differential fuzzer RETRIES a divergent random seed with a fresh one and logs the divergent one
-      # (packages/native/src/differential-fuzz.test.ts). It is also raised as a `::warning` annotation and written
+      # (packages/native/src/test/fuzz/differential-fuzz.test.ts). It is also raised as a `::warning` annotation and written
       # to this job's summary; the full log is kept here so a passing run does not lose it.
       - name: Upload fuzz divergence log
         if: always()
@@ -116,7 +116,7 @@ jobs:
 
       # FFI canary: prove the cdylib built above loads and round-trips over bun:ffi.
       - name: FFI smoke test
-        run: bun test packages/native/src/backend-engine.test.ts
+        run: bun test packages/native/src/test/backend/backend-engine.test.ts
 
   # ===========================================================================
   # Everything cargo — tests, clippy, rustfmt — in its own job so it runs

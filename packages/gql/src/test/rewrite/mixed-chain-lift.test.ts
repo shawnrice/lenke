@@ -151,7 +151,7 @@ describe('a mixed AND chain lifts its prefix (item 1284)', () => {
     // mixed-type data. The owner took that trade on being shown it cost 1.55x on
     // `n.a < 1 AND <unliftable>` and 2.66x on the reverse spelling. `truth`/`notTruth` stay held
     // back because the two divergences quoted above are pinned as AGREEING in
-    // `packages/native/src/and-short-circuit-conformance.test.ts`.
+    // `packages/native/src/test/conformance/and-short-circuit-conformance.test.ts`.
     const prop = (k: string): Expr => ({ kind: 'prop', variable: 'n', key: k });
     const decl: Expr = { kind: 'compare', op: '>=', left: prop('a'), right: prop('a') };
 

@@ -6,7 +6,7 @@
  *
  * The other half: a `by('k')` whose property is ABSENT produces nothing, and that traverser is DROPPED (`[]`), even
  * when another variable in the expression would raise. An expression with no variable reads nothing, so a null
- * traverser still answers (`math('1 + 1')` is 2). The native twin is `packages/native/src/math-non-number.test.ts`.
+ * traverser still answers (`math('1 + 1')` is 2). The native twin is `packages/native/src/test/rulings/math-non-number.test.ts`.
  */
 import { describe, expect, test } from 'bun:test';
 

@@ -33,7 +33,7 @@ PRISTINE=$ROOT/crates/lenke-engine/target/acyclic-count.pristine.2002.ts
 run_test() {
   build=$(cd "$ROOT" && bun run build 2>&1)
   brc=$?
-  pout=$(cd "$ROOT/packages/native" && bun test src/acyclic-selfloop-parity.test.ts 2>&1)
+  pout=$(cd "$ROOT/packages/native" && bun test src/test/parity/acyclic-selfloop-parity.test.ts 2>&1)
   prc=$?
   gout=$(cd "$ROOT/packages/gql" && bun test 2>&1)
   grc=$?

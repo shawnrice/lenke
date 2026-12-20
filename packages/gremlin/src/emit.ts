@@ -7,7 +7,7 @@
  * spelling differences (`in_`/`dedupe` here, `in`/`dedup` in the text dialect), so
  * callers never see them.
  *
- * It lived inside `packages/native/src/gremlin-conformance.test.ts`, where the
+ * It lived inside `packages/native/src/test/conformance/gremlin-conformance.test.ts`, where the
  * cross-engine suite used it to prove both engines agree — implemented, tested,
  * and unreachable by anyone outside that file. Moved here and exported so the
  * portability story is actually usable.

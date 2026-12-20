@@ -7,7 +7,7 @@ import { query } from '../../index.js';
 // `x IS TYPED <scalar type>`, one case per CATEGORY, and the reason the category switch has no
 // `default` arm any more.
 //
-// The cross-engine conformance suite (`packages/native/src/gql-conformance.test.ts`) already
+// The cross-engine conformance suite (`packages/native/src/test/conformance/gql-conformance.test.ts`) already
 // pins INTEGER, FLOAT, STRING, BOOL, LIST, DATE, LOCAL DATETIME, DURATION, NULL and ANY
 // byte-for-byte against the Rust engine, which is the test that matters for those. What it does
 // NOT reach is the three remaining temporal categories — LOCAL TIME, ZONED TIME, ZONED DATETIME
