@@ -58,7 +58,7 @@ accepting the clause-level `WHERE b.n = a.n`. TS accepts all three. A correlated
 pattern is ordinary ISO, so this is a native capability gap, not a wrong answer. CONSEQUENCE:
 there is no spelling of pattern-level correlation native will parse, so the `reads` half of
 `tailIsUncorrelated` has **no differential-fuzzer coverage** and is guarded only by
-`packages/gql/src/multi-pattern.test.ts`. Do not read a green fuzzer as covering it.
+`packages/gql/src/test/match/multi-pattern.test.ts`. Do not read a green fuzzer as covering it.
 
 **The three blockers as they were (all settled in item 122):**
 

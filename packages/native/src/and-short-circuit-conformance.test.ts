@@ -1,5 +1,5 @@
 // `AND` short-circuits on FALSE in BOTH engines, and the one case where they still differ is
-// the declared one. `packages/gql/src/and-short-circuit.test.ts` pins the contract; this file
+// the declared one. `packages/gql/src/test/language/and-short-circuit.test.ts` pins the contract; this file
 // is what says the contract is SHARED, which is the part a single-engine test cannot establish.
 //
 // Worth having as its own file rather than leaving it to the differential fuzzer: the fuzzer

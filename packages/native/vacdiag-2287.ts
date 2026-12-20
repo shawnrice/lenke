@@ -1,7 +1,7 @@
 /**
  * **THE REWRITE THIS PROBE DIAGNOSED WAS BUILT, MEASURED AT 175x, AND THEN REVERTED (item 2287)** —
  * because `WHERE true` is a load-bearing ROUTE ORACLE in this repo's tests (see
- * `packages/gql/src/optional-ordered-answers.test.ts`, which says so, and item 1851, which already had to
+ * `packages/gql/src/test/optional/optional-ordered-answers.test.ts`, which says so, and item 1851, which already had to
  * repair it once). Folding it away removes that device permanently. The classifier and the rewrite are
  * quoted in full in item 2287's `CLOSED.md` entry, so re-taking the lever needs no re-derivation.
  *

@@ -39105,7 +39105,7 @@ fixture gives every vertex a qualifying in-edge, so "always reached" answered co
 Item 1242's lesson in a new place: the suite had no fixture where the refusal and the admission
 DIFFER.
 
-`packages/gql/src/hop-endpoint-extremum.test.ts` is built so each refusal answers differently: two
+`packages/gql/src/test/aggregate/hop-endpoint-extremum.test.ts` is built so each refusal answers differently: two
 ISOLATED vertices hold the global extremes (so folding an unreached endpoint moves both `min` and
 `max`), one vertex is reached only by the WRONG edge type, m2 carries a SECOND in-edge so
 `count(*)` is 4 over 3 distinct endpoints, the sources hold mid-range values, and a variant drops
@@ -49698,7 +49698,7 @@ the other naming that history, rather than relying on a future reader noticing t
 
 ### Teeth, by two mutants
 
-8 tests added to `packages/gql/src/multi-label-edges.test.ts` on a fixture where the buckets are 4
+8 tests added to `packages/gql/src/test/match/multi-label-edges.test.ts` on a fixture where the buckets are 4
 and 3 and the union is 5 — so a SUM answers 7 and is visibly wrong.
 
 - **Mutant A, sum instead of union:** 3 of the 8 new tests fail. Those three guard the union itself.
@@ -69997,7 +69997,7 @@ Ported from the throwaway script to `lazy-emission-screen.mjs`, the GQL half rea
 #### What was added
 
 - `packages/gremlin/src/executor/lazy-walk-coverage.test.ts` — 8 tests. Three-or-more-types walk under a residual (including a short `limit`, so the generator is abandoned part way), the `both(T)` walk with **two different limits** because one cannot reach both of its yield sites, and `optional`'s scalar passthrough against the general path.
-- `packages/gql/src/bare-any-walk.test.ts` — 7 tests, `src`-level. Includes the control that makes the assertion mean something: the all-trails spelling of the same walk answers **six** where `ANY` answers three, so a fixture where every endpoint has one path could not pass it. That is item 614's recorded fixture defect for this very selector, where both counts were 6 and could not be told apart.
+- `packages/gql/src/test/paths/bare-any-walk.test.ts` — 7 tests, `src`-level. Includes the control that makes the assertion mean something: the all-trails spelling of the same walk answers **six** where `ANY` answers three, so a fixture where every endpoint has one path could not pass it. That is item 614's recorded fixture defect for this very selector, where both counts were 6 and could not be told apart.
 - `packages/native/src/bare-any-walk-parity.test.ts` — 10 tests, TS vs native byte-identity, including the reducible twin as a control.
 - `packages/native/lazy-emission-screen.mjs` — the screen. Run it after adding a `HopWalk`, a selector driver, or any generator in those twelve files.
 
@@ -82990,7 +82990,7 @@ these two were worth the look and the hop inversion needed four sentinel positio
 
 #### The tests, and what each exists to separate
 
-`packages/gql/src/graph-element-predicates.test.ts` (16 tests, 55 assertions) and
+`packages/gql/src/test/language/graph-element-predicates.test.ts` (16 tests, 55 assertions) and
 `is-typed-categories.test.ts` (7 tests, 25 assertions). The cases chosen for teeth rather than
 coverage:
 
@@ -127639,7 +127639,7 @@ right pick.
 
 ### I OVERWROTE A GOOD TEST FILE, AND THE CHEAP CHECK IS THE ONE I SKIPPED
 
-`packages/gql/src/reserved-words.test.ts` ALREADY EXISTED. I wrote a new file at that path without
+`packages/gql/src/test/language/reserved-words.test.ts` ALREADY EXISTED. I wrote a new file at that path without
 looking, and the `Write` result said "has been updated successfully" rather than "created" — a
 distinction I read past. **What caught it was `git status` reporting `M` where every other item this
 session reported `??`, plus the full suite dropping 5,646 -> 5,642.** Restored from `HEAD`
@@ -136344,7 +136344,7 @@ raise.
 
 **TESTS.** New `native/src/bool-context-every-where-q10.test.ts`: 15 shapes, each raising in BOTH
 engines over a populated match AND over an empty one, plus six dynamic or boolean shapes answering
-alike. New `gql/src/bool-context-every-where-q10.test.ts`: each position on an empty match, and
+alike. New `gql/src/test/language/bool-context-every-where-q10.test.ts`: each position on an empty match, and
 `_MERGE`'s create path (the update WHERE is never evaluated there). New Rust
 `a_statically_non_boolean_inline_where_is_rejected_at_parse`. Differential fuzzer: 6 extra runs of
 20,000 queries with the registry empty, all green; `bun run fuzz` 57/0.
@@ -136404,7 +136404,7 @@ Native parse (`parseplan_883`) went 0.636-0.641 -> 0.651-0.659 us (+2-3%, the sp
 
 **TESTS.** New `native/src/column-names-source-text-q4.test.ts` covers both engines: 25 naming rows,
 duplicates raising in both with the same message, and set-operation names. New
-`gql/src/column-names-q4.test.ts` covers auto-param (three literal values, repeated, and
+`gql/src/test/language/column-names-q4.test.ts` covers auto-param (three literal values, repeated, and
 named correctly each time), trailing whitespace and comments, a comment marker inside a string,
 UNION naming, and the lexer's `ends`. New Rust `unaliased_computed_columns_are_named_by_source_text`.
 `element-dedup-parity.test.ts`'s `test.failing` for item 2919 is promoted. Re-pinned: four
@@ -136457,7 +136457,7 @@ the two files separately put it on `core.ts`. One shared factory fixed it. Three
 | one-key inline rows             | 5.51 5.58 5.49 | 5.57 5.19 6.34 |
 | clause control                  | 5.27 5.45 5.47 | 5.15 4.75 5.01 |
 
-**TESTS.** New `gql/src/inline-null-matches-nothing-q7.test.ts`: 23 shapes, unindexed and indexed, all
+**TESTS.** New `gql/src/test/language/inline-null-matches-nothing-q7.test.ts`: 23 shapes, unindexed and indexed, all
 answer nothing (nodes, edges, literal, param, product, hop ends, var-length, EXISTS, grouped);
 inline equals clause for six values; IS NULL and `property_exists` controls; OPTIONAL null-fills;
 a direct call of the inline+ordering arm. New `native/src/inline-null-matches-nothing-q7.test.ts`
@@ -136982,7 +136982,7 @@ THE CHANGE (`zero-group-keys.ts`). The rule is applied where grouped rows LEAVE 
 
 Only a grouping or `DISTINCT` projection is touched, only its KEY columns (every column under `DISTINCT`, the non-aggregate items under a grouping), and only a top-level `-0`. A rung's rows are rewritten in place. A general grouping's binding ARRAY is rewritten in place too, copying only a binding that holds a `-0` key: bindings are read-only and may be shared, and a wrapping generator would have cost an iterator result per group. A non-grouped `RETURN n.k` keeps its `-0`, which is a stored value (pinned). Not covered: a `-0` nested inside a list key, and set-operation (`UNION`) deduplication.
 
-TEETH (`packages/gql/src/zero-group-keys.test.ts`, new, 28 tests). Eleven rung-answered shapes over both insertion orders. Four general-path `FOR x IN [...]` shapes, which no rung claims. A non-grouped read keeping its `-0`.
+TEETH (`packages/gql/src/test/aggregate/zero-group-keys.test.ts`, new, 28 tests). Eleven rung-answered shapes over both insertion orders. Four general-path `FOR x IN [...]` shapes, which no rung claims. A non-grouped read keeping its `-0`.
 
 | Mutant                          | Failures |
 | ------------------------------- | -------- |
@@ -152879,7 +152879,7 @@ The give-up exists for a measured 6-8% (an always-true predicate on a degree-1 f
 within 1/64 of the evaluations, and the clause `WHERE` still decides every row, so it is answer-neutral. It is the only
 heuristic of its kind in `packages/` or the Rust engine.
 
-### TEETH (`packages/gql/src/prefilter-probe.test.ts`, new, 3 tests)
+### TEETH (`packages/gql/src/test/seek/prefilter-probe.test.ts`, new, 3 tests)
 
 - The arithmetic: `prefilterSkips` never skips at or before seed 512, nor once anything was rejected. Past seed 512 it
   evaluates exactly seeds 576, 640 and 704 of the next 192.
@@ -156244,7 +156244,7 @@ The pass requires:
     E4 two aggregates grouped (ctl)          51.1/277.7  47.6/285.3   45.6/275.9 48.7/279.1
 ```
 
-### TEETH (`packages/gql/src/collect-unwind-count.test.ts`, new, 22 tests)
+### TEETH (`packages/gql/src/test/aggregate/collect-unwind-count.test.ts`, new, 22 tests)
 
 - Eight admitted shapes, each checked for the REWRITE and the answer against the same query with `WHERE true` on its
   `WITH` (which the pass declines):
@@ -156319,7 +156319,7 @@ A test reading both ends (`a.n < b.n`) keeps the per-edge arm.
 The remaining cost is the predicate on 100,000 far vertices and the CSR-free bucket walk. A far-pass MASK over the CSR,
 like item 3146's, is the next step if this row returns.
 
-### TEETH (`packages/gql/src/far-only-grouped-count.test.ts`, new, 161 tests)
+### TEETH (`packages/gql/src/test/aggregate/far-only-grouped-count.test.ts`, new, 161 tests)
 
 The main grid is 160 shapes: 4 anchors (one with an inline start gate) × 4 hops (far label, reversed, a second type) ×
 5 tests × 2 column orders. The tests are `ENDS WITH`, `IS NULL`, two ranges (one keeping nothing), and a genuine two-end
@@ -156381,7 +156381,7 @@ Each fix has a decline test, and each fix's mutant fails it (1 and 2 failures).
 
 The A/B ran before the two fixes. Re-run after them, standalone, E13 reads 136.9 and E17 79.4.
 
-### TEETH (`packages/gql/src/edge-filtered-grouped-aggregate.test.ts`, new, 148 tests)
+### TEETH (`packages/gql/src/test/aggregate/edge-filtered-grouped-aggregate.test.ts`, new, 148 tests)
 
 The main grid is 144 shapes: 3 anchors × 4 hops × 3 filters (one keeps nothing) × 4 projections. The projections are
 `sum`, `count(*)`, `avg` / `min` / `max` over EITHER end, a far key with `count(b.n)`, and a count-first column order.
@@ -156453,7 +156453,7 @@ against the pre-fix `optional-hop.ts`.
     E4 two aggregates grouped (ctl)          47.8/300.5  48.1/279.6   47.1/286.7 48.8/281.3
 ```
 
-### TEETH (`packages/gql/src/edge-filtered-grouped-count.test.ts`, new, 150 tests)
+### TEETH (`packages/gql/src/test/aggregate/edge-filtered-grouped-count.test.ts`, new, 150 tests)
 
 The main grid is 144 shapes: 3 anchors × 4 hops (far label, reversed, a second type) × 4 filters (including one that
 keeps nothing) × 3 projections (count first, far-keyed). Each compares the ROUTE's own value and the full answer, as
@@ -158516,7 +158516,7 @@ rung takes the query.
     count(*), two hops       (ctl)      9.1/233.3   9.5/237.9   9.0/238.0  9.7/232.9
 ```
 
-### TEETH (`packages/gql/src/bound-var-count.test.ts`, new, 10 tests)
+### TEETH (`packages/gql/src/test/match/bound-var-count.test.ts`, new, 10 tests)
 
 - Four cases against `count(coalesce(v, v))` (the same non-null count, not a bare variable, so declined):
   - an edge over two hops;
@@ -158611,7 +158611,7 @@ Both rungs know which item is the count: `chainGroupedLevels` has `countAt`, and
 shape tried (middle-node WHERE, endpoint compare, unlabelled, inbound, DISTINCT). It is kept as a guard, as item
 3238 kept `hop-compare-count`'s.
 
-### TEETH (`packages/gql/src/grouped-count-column-order.test.ts`, new, 9 tests)
+### TEETH (`packages/gql/src/test/paging/grouped-count-column-order.test.ts`, new, 9 tests)
 
 - Seven count-first shapes over two and three hops (start, middle, far keys; an element key) assert `['c', 'g']`
   on every row.
@@ -158692,7 +158692,7 @@ rung-precedence-hides-the-code-under-test). Each now uses a window the pass KEEP
     count(*), two hops            (ctl)    9.4/235.3  10.2/263.0   10.1/246.0  9.7/262.5
 ```
 
-### TEETH (`packages/gql/src/one-row-page.test.ts`, new, 10 tests)
+### TEETH (`packages/gql/src/test/paging/one-row-page.test.ts`, new, 10 tests)
 
 - Five cases against the same page with a COMPUTED key (`c + 0`) and PARAMETER bounds, which the pass keeps:
   - ORDER BY;
@@ -158808,7 +158808,7 @@ array when nothing changed, which the decline tests' `toBe` relies on.
 
 ### TEETH
 
-- `packages/gql/src/constant-sum-count.test.ts` (new, 12 tests). Six cases against `sum(c + 0)`, which is not a
+- `packages/gql/src/test/aggregate/constant-sum-count.test.ts` (new, 12 tests). Six cases against `sum(c + 0)`, which is not a
   literal, so the pass declines:
   - one hop;
   - two hops;
@@ -158896,7 +158896,7 @@ it read 9 WRONGLY. Making an expression over a single count take the count rung 
 split refused single wrapped aggregates because it broke item 1197's route tests. Item 3239's parked `sum(c)` ->
 `c * count(*)` rewrite needs that lever first. Bare counts are unchanged: hop 12.2, two-hop 9.2, grouped chain 16.9.
 
-### TEETH (`packages/gql/src/count-expression-rungs.test.ts`, new, 11 tests)
+### TEETH (`packages/gql/src/test/routes/count-expression-rungs.test.ts`, new, 11 tests)
 
 - Ten cases against the same aggregate spelled `sum(<c> + 0)`, which no count rung claims:
   - `* 2`, `+ 1` and unary minus over the two-hop count;
@@ -158955,7 +158955,7 @@ sum over a chain).
     sum(1), one hop                     (ctl)   38.1/66.2     38.0/65.7    37.3/64.4   37.3/65.3
 ```
 
-### TEETH (`packages/gql/src/fixed-path-length.test.ts`, new, 9 tests)
+### TEETH (`packages/gql/src/test/paths/fixed-path-length.test.ts`, new, 9 tests)
 
 - Four cases against a `WITH p` between MATCH and RETURN (it narrows scope, so it survives `dropPassThroughWith`,
   and the fold declines). Each asserts the fold on one and not the other:
@@ -159014,7 +159014,7 @@ Item 3047 took the property-read spelling `WITH DISTINCT a.k AS k`. A whole node
 The ~25 ms gap to the twin in that table is RUN noise. Three alternated re-runs read G3 / twin 88.7 / 87.7, 111.3 /
 108.1 and 107.4 / 102.3: the pair tracks itself.
 
-### TEETH (`packages/gql/src/with-distinct-var-count.test.ts`, new, 12 tests)
+### TEETH (`packages/gql/src/test/distinct/with-distinct-var-count.test.ts`, new, 12 tests)
 
 - Six cases against `WITH DISTINCT v, v AS v2 RETURN count(*)` (the same distinct rows; two items, so the pass
   declines), asserting the rewrite on one and not the other:
@@ -159068,7 +159068,7 @@ G1 reaches the plain hop count.
     MATCH … RETURN count(*)         (ctl)    10.4/43.5     11.1/44.2     11.0/42.8   11.2/45.3
 ```
 
-### TEETH (`packages/gql/src/with-order-aggregate.test.ts`, new, 9 tests)
+### TEETH (`packages/gql/src/test/paging/with-order-aggregate.test.ts`, new, 9 tests)
 
 - Four cases against the same query with `SKIP 0` on the WITH (it selects nothing away, but the pass declines, so
   the sort runs). Each asserts the pass rewrote one and not the other:
@@ -160085,7 +160085,7 @@ an edge at all. An edge-keyed count must read each edge's `w`.
     node avg  (ctl)                      5.6/19.3   6.8/18.9   3.8/19.1     5.6/19.0  7.1/19.2  6.0/18.9
 ```
 
-### TEETH (`packages/gql/src/edge-key-grouped.test.ts`, item 2992's suite, unchanged)
+### TEETH (`packages/gql/src/test/aggregate/edge-key-grouped.test.ts`, item 2992's suite, unchanged)
 
 | Mutant                                            | Failures |
 | ------------------------------------------------- | -------- |
@@ -160124,7 +160124,7 @@ An existing MATCH `WHERE` is `AND`ed first, so its order is unchanged.
     node avg  (ctl)                         4.2/18.8    5.7/18.9     6.3/19.2   5.0/18.9
 ```
 
-### TEETH (`packages/gql/src/for-in-count.test.ts`, new, 7 tests; `rewrite-passes.test.ts` pin now 27)
+### TEETH (`packages/gql/src/test/match/for-in-count.test.ts`, new, 7 tests; `rewrite-passes.test.ts` pin now 27)
 
 - Five shapes against the same query with ONE list item written as an expression (`1 + 2`, `'b' || ''`,
   `NOT false`), no longer a literal, so the pass declines and `FOR` runs per element:
@@ -160181,7 +160181,7 @@ directly, and their tests pin that. The split now needs at least two aggregates.
     node avg  (ctl)                       7.8/19.3    4.8/19.1     6.3/19.2   6.0/19.1
 ```
 
-### TEETH (`packages/gql/src/aggregate-expression-split.test.ts`, new, 9 tests; `rewrite-passes.test.ts` pin now 26)
+### TEETH (`packages/gql/src/test/aggregate/aggregate-expression-split.test.ts`, new, 9 tests; `rewrite-passes.test.ts` pin now 26)
 
 - Six shapes against the same item plus `+ CASE WHEN true THEN 0 ELSE 0 END` (outside the whitelist, so the general
   path answers the same value):
@@ -160235,7 +160235,7 @@ What keeps it exact:
     node avg  (ctl)                          4.7/18.8    4.8/18.7     5.8/18.8   4.5/18.8
 ```
 
-### TEETH (`packages/gql/src/with-filter-count.test.ts`, new, 7 tests; `rewrite-passes.test.ts` pin now 25)
+### TEETH (`packages/gql/src/test/match/with-filter-count.test.ts`, new, 7 tests; `rewrite-passes.test.ts` pin now 25)
 
 - Five shapes against the same query with an extra unused `a.n + 0 AS zz` item (arithmetic may raise, so the pass
   refuses it and the WITH pipeline runs):
@@ -160293,7 +160293,7 @@ pure extraction, and the 3196 control below is level.
     node avg  (ctl)                           5.9/18.8    5.0/20.2     5.9/19.8   4.4/18.7
 ```
 
-### TEETH (`packages/gql/src/label-expr-grouped-count.test.ts`, new, 6 tests)
+### TEETH (`packages/gql/src/test/aggregate/label-expr-grouped-count.test.ts`, new, 6 tests)
 
 Six expressions against `sum(1)` in place of `count(*)` (not `count(*)`, so the general grouping path answers),
 compared as row multisets:
@@ -160367,7 +160367,7 @@ tally, unchanged.
     ctl node avg                                         6.6/18.6    6.6/19.1     6.2/19.2   6.7/18.8
 ```
 
-### TEETH (`packages/gql/src/hop-compare-count.test.ts`, extended: 46 tests)
+### TEETH (`packages/gql/src/test/match/hop-compare-count.test.ts`, extended: 46 tests)
 
 - Six gated combinations against the `(…) = TRUE` oracle, each asserting the first-ask decline and the second-ask
   answer:
@@ -160435,7 +160435,7 @@ re-measured at 86-89.
     S6 avg node  (ctl)                        5.6/19.0    5.7/18.7     4.4/19.4    4.7/18.5
 ```
 
-### TEETH (`packages/gql/src/edge-exists-count.test.ts`, new, 7 tests)
+### TEETH (`packages/gql/src/test/subquery/edge-exists-count.test.ts`, new, 7 tests)
 
 - Five shapes against a vacuous `AND a IS NOT NULL` on the outer `WHERE` (refused, so `countShortcut` answers),
   asserting that the rung took one and declined the other:
@@ -160861,7 +160861,7 @@ at its line cap.
     S6 avg node  (ctl)              10.3/19.1    5.8/19.0     5.2/19.0    5.7/18.8
 ```
 
-### TEETH (`packages/gql/src/label-expr-count.test.ts`, new, 10 tests)
+### TEETH (`packages/gql/src/test/match/label-expr-count.test.ts`, new, 10 tests)
 
 Ten expressions against the same query with a vacuous `WHERE a IS NOT NULL` (a predicate, so declined to the general
 path):
@@ -160910,7 +160910,7 @@ seeds awaiting an owner decision. No Rust change.
     S6 avg node  (ctl)                             6.2/19.2    5.1/18.3     4.1/18.4    4.2/18.6
 ```
 
-### TEETH (`packages/gql/src/star-groups.test.ts`, new, 6 tests)
+### TEETH (`packages/gql/src/test/aggregate/star-groups.test.ts`, new, 6 tests)
 
 - Five shapes against `count(z)` in place of `count(*)` (not `PRESENT`, so the general arm runs, and `z` is never
   null), compared as row multisets:
@@ -160958,7 +160958,7 @@ Over two non-NaN numbers, GQL `=` is `===`, and `<>` is its negation:
     S6 avg node  (ctl)               5.6/19.2    7.0/18.6     5.8/18.8    5.1/18.8
 ```
 
-### TEETH (`packages/gql/src/hop-compare-count.test.ts`, extended: 39 tests)
+### TEETH (`packages/gql/src/test/match/hop-compare-count.test.ts`, extended: 39 tests)
 
 - Four patterns × eight WHEREs, now including `a.n = z.n`, `z.m = a.n`, `a.m <> z.n` and `z.n <> a.m`, against the
   `(…) = TRUE` oracle. Each case asserts the first-ask decline and the second-ask answer.
@@ -161012,7 +161012,7 @@ ONLY:
 Spelling probe, a new group `starts with a passing edge` (clause / inline `count(DISTINCT n)`, `EXISTS`, `COUNT > 0`):
 1.82-2.04 ms, every member the same answer.
 
-### TEETH (`packages/gql/src/exists-edge-count.test.ts`, new, 7 tests; `rewrite-passes.test.ts` pin now 24)
+### TEETH (`packages/gql/src/test/subquery/exists-edge-count.test.ts`, new, 7 tests; `rewrite-passes.test.ts` pin now 24)
 
 - Five shapes against the SAME query WITHOUT the alias (refused, so the subquery runs per start), comparing values:
   - the `MATCH`-inner form and the bare-pattern form;
@@ -161073,7 +161073,7 @@ The rung sits in `laterChainFolds` (`trail-sum.ts`).
     S6 avg node  (ctl)                       5.7/18.8    5.3/18.8     5.7/18.9    5.9/18.9
 ```
 
-### TEETH (`packages/gql/src/edge-exists-distinct.test.ts`, new, 9 tests)
+### TEETH (`packages/gql/src/test/subquery/edge-exists-distinct.test.ts`, new, 9 tests)
 
 Seven shapes, each against `… AND z IS NOT NULL` (a second variable, so refused), asserting that the rung took one
 and declined the other, each run with `$lo` set to -1, 2, 2.5 and `'a'`:
@@ -161154,7 +161154,7 @@ So ~140 of the ~190 is reading what the question needs. The residual lever is a 
     S6 avg node  (ctl)             6.1/18.5    5.3/18.6      5.3/19.0    5.3/18.9
 ```
 
-### TEETH (`packages/gql/src/edge-pair-equal-count.test.ts`, new, 9 tests)
+### TEETH (`packages/gql/src/test/match/edge-pair-equal-count.test.ts`, new, 9 tests)
 
 - Five shapes against the same query with a vacuous `AND b IS NOT NULL` (refused, so the general matcher runs),
   asserting that the rung took one and declined the other:
@@ -161230,7 +161230,7 @@ lives in `trail-sum.ts` because `runLinear`'s rung list was at complexity 36.
     avg node  (ctl)                   5.7/19.1    4.1/18.7     5.7/18.7    4.5/18.6
 ```
 
-### TEETH (`packages/gql/src/trail-sum.test.ts`, new, 10 tests)
+### TEETH (`packages/gql/src/test/paths/trail-sum.test.ts`, new, 10 tests)
 
 - Seven shapes against `sum(b.k + 0)`, which the rung refuses (so the general matcher enumerates the trails),
   asserting that the rung took one and declined the other:
@@ -161628,7 +161628,7 @@ rows by `d` is a tally of `f` by value:
     … RETURN max(d)  (ctl, item 3116)            12.0/68.3   11.5/66.3    11.6/69.9  11.4/70.2
 ```
 
-### TEETH (`packages/gql/src/with-count-histogram.test.ts`, new, 14 tests)
+### TEETH (`packages/gql/src/test/aggregate/with-count-histogram.test.ts`, new, 14 tests)
 
 - Thirteen shapes against a vacuous `WHERE d > 0` on the first `WITH` (refused by this rung and item 3116's), EACH
   RUN TWICE for the second-ask gate, compared as sorted multisets. They cover:
@@ -161677,7 +161677,7 @@ now has mutation coverage from this item's tests.
     (a:Q)-[:F]->(z) RETURN count(*)  (ctl)    9.7/27.7    8.9/29.0     9.9/22.5  10.0/23.2
 ```
 
-### TEETH (`packages/gql/src/undirected-start-degree.test.ts`, new, 13 tests)
+### TEETH (`packages/gql/src/test/match/undirected-start-degree.test.ts`, new, 13 tests)
 
 - Six shapes × {single-type edges, edges carrying BOTH types}, against `WHERE z IS NOT NULL` (which goes to
   `undirectedTally`, an independent per-direction route). They cover:
@@ -161723,7 +161723,7 @@ not claimed flat.
     CALL (a) { … count(*) AS d } … (ctl)          5.4/147.2   5.9/147.7   5.9/141.3  6.8/144.2
 ```
 
-### TEETH (`packages/gql/src/call-body-count.test.ts`, new, 8 tests)
+### TEETH (`packages/gql/src/test/subquery/call-body-count.test.ts`, new, 8 tests)
 
 - Six shapes against `count(coalesce(z, z))` (null exactly when `z` is; not folded). They cover:
   - `sum` and `max`, a reversed hop, a two-hop body;
@@ -161763,7 +161763,7 @@ item 3162 recorded.
     … RETURN count(DISTINCT z)  (ctl)            23.0/154.9  21.3/153.4   22.5/162.5  21.1/152.8
 ```
 
-### TEETH (`packages/gql/src/reach-extremum.test.ts`, new, 8 tests)
+### TEETH (`packages/gql/src/test/paths/reach-extremum.test.ts`, new, 8 tests)
 
 - Eight shapes against `WHERE z IS NOT NULL` (always true; the rung carries only a start-only WHERE, so the general
   path enumerates walks). They cover:
@@ -162386,7 +162386,7 @@ Two steps, measured separately:
 "1h min + max by a.k" (`(a:Q)-[:E]->(z) RETURN a.k, min(z.n), max(z.n)`) is 66.5 ms against `sum(z.n)` at 48 and
 `max` alone at 56: the floor is the far-property reads, and at most 1.4x is on the table. NOT TAKEN.
 
-### TEETH (`packages/gql/src/reach-distinct-intern.test.ts`, new, 5 tests)
+### TEETH (`packages/gql/src/test/paths/reach-distinct-intern.test.ts`, new, 5 tests)
 
 - Five quantified shapes (`{1,2}`, `{1,3}`, `<-{0,2}`, a two-type hop with a far label, a computed key), on a fixture
   whose keys mix `±0`, NaN, `'1'` / `1` / `true`, null, a missing key and LISTS.
@@ -162483,7 +162483,7 @@ built a `valueKey` STRING to intern the result.
     count(a) by z.k (ctl, another rung)           27.8/258.8 27.3/254.5   26.3/262.7 27.0/269.1
 ```
 
-### TEETH (`packages/gql/src/two-key-direct-intern.test.ts`, new, 7 tests)
+### TEETH (`packages/gql/src/test/routes/two-key-direct-intern.test.ts`, new, 7 tests)
 
 - `valueInterner` against `valueKey`, PAIRWISE, over a mixed list: `±0`, NaN, `±Infinity`, numbers, strings
   (including `'N'`, `'@v1'`, `'n0'`, `'bT'`), booleans, null, undefined, lists and elements. The first value must be
@@ -162550,7 +162550,7 @@ Only the literals 0 and 1 are matched. The pass walks a MATCH `WHERE` (and a sta
 The TS spelling probe gained the group (EXISTS, `> 0`, `>= 1`, `0 <`). It reads 0.19-0.25 ms, under its floor, and the
 answers agree.
 
-### TEETH (`packages/gql/src/count-subquery-exists.test.ts`, new, 50 tests)
+### TEETH (`packages/gql/src/test/subquery/count-subquery-exists.test.ts`, new, 50 tests)
 
 - Twelve comparisons: all six operators, both operand orders, and a subquery with its own `WHERE`.
 - Each is run in four positions: plain `WHERE`, `NOT (…)`, `OR` with another conjunct, and an inline node `WHERE`.
@@ -162651,7 +162651,7 @@ this, and that is a contract question rather than this rung's.
     (a:P)-[:E]->(z:Q) z.k, count(a)  (ctl)            29.3/273.7  27.7/269.6    29.5/259.6  27.3/261.0
 ```
 
-### TEETH (`packages/gql/src/hop-distinct-end-count.test.ts`, new, 10 tests)
+### TEETH (`packages/gql/src/test/distinct/hop-distinct-end-count.test.ts`, new, 10 tests)
 
 - Nine shapes, each asserted to take the rung, against the same query plus a vacuous `WHERE <end> IS NOT NULL` (which
   the rung refuses), compared as sorted multisets. They cover:
@@ -162706,7 +162706,7 @@ closure, measured flat (75.5 against 74.7). Not shipped.
 
 The row stays well above its start-keyed twin: the far end's property reads are still random-access.
 
-### TEETH (`packages/gql/src/edge-far-key-direct.test.ts`, new, 6 tests)
+### TEETH (`packages/gql/src/test/routes/edge-far-key-direct.test.ts`, new, 6 tests)
 
 - Five shapes (`avg`, `sum`, `count`, `max` reversed, `min`; labelled ends) against two oracles: `coalesce(z.k, z.k)`
   (the rung's per-vertex branch) and a top-level `OPTIONAL MATCH` (the general path), compared as sorted multisets.
@@ -162747,7 +162747,7 @@ WHY IT WAS SLOW: `unoptionalizeForAggregate` drops OPTIONAL when the padded rows
     plain hop sum(coalesce(z.n, 0))  (ctl)             18.9/161.5  18.4/162.9    17.3/162.6  17.6/161.1
 ```
 
-### TEETH (`packages/gql/src/sum-coalesce-zero.test.ts`, new, 26 tests)
+### TEETH (`packages/gql/src/test/aggregate/sum-coalesce-zero.test.ts`, new, 26 tests)
 
 Eleven shapes × {a fixture with a NaN, one without}:
 
@@ -162815,7 +162815,7 @@ differs is not yet located. OPEN.
 The TS spelling probe gained the hop pair (`RETURN n ORDER BY n.k LIMIT 10` / `RETURN m AS n ORDER BY m.k LIMIT 10`).
 It reads 7.84 against 7.89 ms at the probe's 20,000 vertices, and the answers agree.
 
-### TEETH (`packages/gql/src/identity-column-sort.test.ts`, new, 11 tests)
+### TEETH (`packages/gql/src/test/paging/identity-column-sort.test.ts`, new, 11 tests)
 
 Nine shapes are compared positionally against the renamed spelling (`RETURN m AS a`), which still reads the output and
 keeps the old route:
@@ -162872,7 +162872,7 @@ worst case for a bounded top-k, not a route problem.
 The TS spelling probe gained the pair `RETURN n ORDER BY n.k LIMIT 10` / `RETURN m AS n ORDER BY m.k LIMIT 10`. It
 reads 0.67 against 0.62 ms and the answers agree.
 
-### TEETH (`packages/gql/src/node-identity-sort-key.test.ts`, new, 31 tests)
+### TEETH (`packages/gql/src/test/paging/node-identity-sort-key.test.ts`, new, 31 tests)
 
 - Six admitted shapes × five windows (`LIMIT`, `SKIP … LIMIT`, an over-wide `LIMIT`, none, `SKIP` alone).
 - The shapes cover ties, a missing key, a float key, DESC, two keys, an expression key, `NULLS FIRST`, and an
@@ -162938,7 +162938,7 @@ first ask in a topology generation keeps the bucket route, unless the level walk
 The element page's cold reads 5-8% above PRE in both rounds, although its first ask takes the same route. Recorded,
 not claimed flat.
 
-### TEETH (`packages/gql/src/hop1-page-coverage.test.ts`, new, 6 tests)
+### TEETH (`packages/gql/src/test/paging/hop1-page-coverage.test.ts`, new, 6 tests)
 
 - Labels at 0.1% (below), 1% and 10% (inside the band) × the element and the value page, each on a FRESH graph.
 - The route is asserted by calling the rung directly: below the threshold both asks decline; inside the band the
@@ -163315,7 +163315,7 @@ for it.
 WHAT IS LEFT (~80 ms) is `take` reading `z.n` off a random far vertex per EDGE (~533,000 reads, memory-bound) and
 the walk. Pruning those needs a per-far-vertex "seen" index. Not taken.
 
-### TEETH (`packages/gql/src/distinct-top.test.ts`, new, 42 tests)
+### TEETH (`packages/gql/src/test/distinct/distinct-top.test.ts`, new, 42 tests)
 
 - 40 tests: four orders (ASC, DESC, `NULLS FIRST`, `DESC NULLS LAST`) × five pages (including `SKIP`), over two
   graphs (one with a LIST value that must abort). The oracle is the same query without the page (the full path),
@@ -163385,7 +163385,7 @@ The oracle is now `<same> AND (a.n IS NOT NULL OR z.n IS NOT NULL)`, an always-T
 which the split refuses. LATENT, recorded: other test files that use a ONE-SIDED `(…) = TRUE` oracle for one-hop
 counts now compare this route with itself. They still pass, but no longer prove anything about it.
 
-### TEETH (`packages/gql/src/split-hop-count.test.ts`, now 9 tests)
+### TEETH (`packages/gql/src/test/rewrite/split-hop-count.test.ts`, now 9 tests)
 
 - Three one-sided cases under a live opposite label, with the route assertion (first ask declines, second answers),
   with the direct calls made BEFORE the oracle query: the oracle's own route asks the same shared CSR key, and
@@ -163437,7 +163437,7 @@ The controls read 5-10% slower after, inside their own PRE spread (158-176). Tha
 are also the NEXT TARGET: the single-conjunct start-only and far-only counts cost ~170 ms each despite their dedicated
 walks, which the same CSR mask would serve.
 
-### TEETH (`packages/gql/src/split-hop-count.test.ts`, new, 5 tests)
+### TEETH (`packages/gql/src/test/rewrite/split-hop-count.test.ts`, new, 5 tests)
 
 - Four admitted shapes (labels on either end, `<-`, three conjuncts, `IS NULL` / `IS NOT NULL` over absent keys),
   each asserting the ROUTE: `splitHopCount`, called directly with the parsed `WHERE` on a fresh graph, declines its
@@ -163487,7 +163487,7 @@ Item 2985 counts `EXISTS { <chain> }` as the starts with `f(a) > 0` from `walksF
     EXISTS { (a)-[:E]->(z) }  (ctl)           16.7/28.6    13.7/28.4      16.4/30.8   16.3/28.6
 ```
 
-### TEETH (`packages/gql/src/exists-far-gate.test.ts`, new, 10 tests)
+### TEETH (`packages/gql/src/test/subquery/exists-far-gate.test.ts`, new, 10 tests)
 
 - Seven admitted shapes: one and two hops, `NOT`, labels on either end, an UNKNOWN-producing gate (`z.m` absent on
   some vertices), an `OR` gate, and a reversed hop.
@@ -163569,7 +163569,7 @@ vertex's `@id` key, does not arise: a probe showed stored maps do not take that 
     2h count(b)   (ctl)                18.2/238.6  18.4/241.9   19.0/237.8  19.7/244.8
 ```
 
-### TEETH (`packages/gql/src/middle-identity-distinct.test.ts`, new, 6 tests)
+### TEETH (`packages/gql/src/test/distinct/middle-identity-distinct.test.ts`, new, 6 tests)
 
 The shapes are `count(DISTINCT b)` over two hops (both label placements), both middles of a three-hop chain, a
 non-DISTINCT control, and a MIXED `coalesce(b.m, b)` where several middles share `m = 7`. The oracle is
@@ -163704,7 +163704,7 @@ GATES. `bun run fmt:check` / `lint` / `check` 0; gql `bun test` 8914 / 0; gremli
     (change 1 alone, ungated: count(z) cold 267.0 / 238.7)
 ```
 
-### TEETH (`packages/gql/src/with-count-var-fold.test.ts`, new, 8 tests)
+### TEETH (`packages/gql/src/test/aggregate/with-count-var-fold.test.ts`, new, 8 tests)
 
 - Each case asserts the ROUTE: on a fresh graph the fold's first call DECLINES and its second answers (or does not,
   for the two DISTINCT cases). The answer is checked against the general path, via `WHERE a IS NOT NULL` on the
@@ -163758,7 +163758,7 @@ DISTINCT request no sum.
     1h a.n < z.n count  (ctl)           21.3/244.5  21.5/253.6   25.9/274.0  22.7/256.9
 ```
 
-### TEETH (`packages/gql/src/walks-from-start-many.test.ts`, new, 4 tests, plus the existing fold suites)
+### TEETH (`packages/gql/src/test/paths/walks-from-start-many.test.ts`, new, 4 tests, plus the existing fold suites)
 
 `walksFromStartMany` is compared with one `walksFromStart` per seed, element by element with `Object.is`, over
 four level configurations with an `undefined` seed, integer seeds, and FLOAT seeds.
@@ -163817,7 +163817,7 @@ predicate, 1.6M times. Now each call builds two `Float64Array` columns (start ke
     1h r.w > 2 count   (ctl)            97.5/156.3   97.5/160.6   108.0/155.7  97.6/153.6
 ```
 
-### TEETH (`packages/gql/src/hop-compare-count.test.ts`, new, 22 tests)
+### TEETH (`packages/gql/src/test/match/hop-compare-count.test.ts`, new, 22 tests)
 
 - 20 shapes: four patterns (labels on either end, `<-`, type `F`) × five comparisons (`<`, `<=`, flipped `>`, a second
   key, flipped `<=`).
@@ -163876,7 +163876,7 @@ the closed spelling went to the general matcher at 10x its twin's cost. This is 
     3-cycle as WHERE a = z  (ctl)       26.8/347.2   26.1/336.1    26.8/346.9  28.1/334.0
 ```
 
-### TEETH (`packages/gql/src/closed-chain-count.test.ts`, new, 8 tests)
+### TEETH (`packages/gql/src/test/match/closed-chain-count.test.ts`, new, 8 tests)
 
 - Seven closed shapes, each asserted to be ANSWERED by the slot: a triangle, a 2-cycle, a middle label, a reversed
   middle hop, a 4-cycle, an undirected triangle, and a type alternation.
@@ -163925,7 +163925,7 @@ reason in a comment, and item 2992's own declines (undirected, alternation, a ke
     1h count by r.w  (ctl, item 2992)    108.3 107.6   116.5 113.5   (+6%, code untouched: executor-edit perturbation)
 ```
 
-### TEETH (`packages/gql/src/rel-keyed-end-aggregate.test.ts`, new, 25 tests)
+### TEETH (`packages/gql/src/test/aggregate/rel-keyed-end-aggregate.test.ts`, new, 25 tests)
 
 - 24 shapes: four patterns (labels on either end, `<-`, type `F`) × six returns (`sum` / `avg` / `min` / `max` /
   `count` of `z.n`, and `sum(a.n)` keyed by `r.w % 2`).
@@ -164262,7 +164262,7 @@ failed `one-column-grouped-count`'s decline pin, which is how the exclusion was 
     RETURN a.k AS k, count(*)  (ctl, plain key)       13.9/4.1    15.0/4.9       14.4/4.0    14.1/4.2
 ```
 
-### TEETH (`packages/gql/src/grouped-node-computed-key.test.ts`, new, 5 tests)
+### TEETH (`packages/gql/src/test/aggregate/grouped-node-computed-key.test.ts`, new, 5 tests)
 
 COUNT subqueries in both directions, `%`, CASE, and a NULL-producing key over a mixed-label, mixed-degree fixture. The
 expected rows are computed IN THE TEST by scanning vertices in insertion order and compared POSITIONALLY, since
@@ -164311,7 +164311,7 @@ The remaining ~150 ms is `sideOf`: two bucket lookups and a set walk per middle 
 property read and label test per edge. A typed-array form needs a per-edge vertex index (`Map.get`), no cheaper, and
 item 3119 measured per-vertex bucket walks against the type bucket.
 
-### TEETH (`packages/gql/src/edge-sum-distributed.test.ts`, new, 8 tests)
+### TEETH (`packages/gql/src/test/aggregate/edge-sum-distributed.test.ts`, new, 8 tests)
 
 - Five shapes, each asserting the rung ANSWERS and equals the general path (oracle: the same text with
   `WHERE r IS NOT NULL`, which the rung refuses).
@@ -164358,7 +164358,7 @@ second builds the tables; every later ask reuses them.
 
 The warm median includes the second ask, which pays the build.
 
-### TEETH (`packages/gql/src/reach-second-ask.test.ts`, new)
+### TEETH (`packages/gql/src/test/paths/reach-second-ask.test.ts`, new)
 
 On a fresh graph: the first ask leaves the CSR unbuilt, the second builds it, and all three asks answer the same, against
 a plain-BFS expectation computed in the test, independently of the route.
@@ -164411,7 +164411,7 @@ is the tally either way.
 
 ### TEETH
 
-- `packages/gql/src/one-level-walk-worth.test.ts`, new, 4 tests. The policy's arithmetic gets its own test
+- `packages/gql/src/test/paths/one-level-walk-worth.test.ts`, new, 4 tests. The policy's arithmetic gets its own test
   (`perf-gate-needs-its-own-test`): sparse never, dense cold first-ask declines then admits, dense built admits. Plus
   the answer on both sides of the policy (tally, then recurrence) equals a relationship-read oracle.
 - Two route pins updated to the new contract. `chain-level-detectors`' "DECLINES ONE hop" (item 2088's pin) now says
@@ -164457,7 +164457,7 @@ one-segment chain.
     (a:P)-[:E]-(z:P) z.k count (ctl, 1h, warm)        31.0  29.1   28.5 29.3   (still item 3106's tally)
 ```
 
-### TEETH (`packages/gql/src/undirected-levels.test.ts`, new, 10 tests)
+### TEETH (`packages/gql/src/test/match/undirected-levels.test.ts`, new, 10 tests)
 
 Undirected two- and three-hop chains, mixed with directed hops, with unions, over count, far- and start-keyed groups,
 `sum`, `count(DISTINCT z)`, an ordered page, a WITH fold and a two-key count. The fixture has self-loops (one
@@ -164520,7 +164520,7 @@ at ~10% for rows like it; recorded as measured rather than as zero.
 NEXT, PRICED NOT TAKEN: `2h sum(r.w + s.w)` over edge properties (353 ms), `undirected 2h count` (273), and
 `multi-type 1h count` (155), which is not a level-walk shape.
 
-### TEETH (`packages/gql/src/multi-type-levels.test.ts`, new, 10 tests)
+### TEETH (`packages/gql/src/test/match/multi-type-levels.test.ts`, new, 10 tests)
 
 Ten level-walk shapes over unions: count, a far-keyed and a start-keyed group, three hops, `sum`, `count(DISTINCT z)`, an
 ordered page, a WITH count fold, a value-pair DISTINCT, and a two-key count. The fixture has MULTI-LABEL edges (`E` and
@@ -164762,7 +164762,7 @@ The two-hop path is unchanged. The shared key-id callbacks moved into one `keyId
 
 The remaining ~85 ms is evaluating and interning 400,000 keys and emitting 5,239 rows.
 
-### TEETH (`packages/gql/src/one-hop-key-pairs.test.ts`, new, 5 tests)
+### TEETH (`packages/gql/src/test/aggregate/one-hop-key-pairs.test.ts`, new, 5 tests)
 
 A MIXED fixture (labels exclude) with absent keys, a self-loop, duplicate edges and LCG branching: labelled and
 unlabelled ends, an in-hop, a computed key, any item order. Oracle: the relationship named and read; rows compared as
@@ -164863,7 +164863,7 @@ prefix's rows (200,000) and ran the suffix over them. The ONE-hop form was SLOWE
 ~~NEXT, PRICED NOT TAKEN~~ TAKEN by item 3117 (295 -> 61 ms warm): the control, a WITH over a weighted aggregate (`WITH z, sum(a.n) AS s`, ~280 ms). Its per-far `s`
 is `levelWalk` seeded with `a.n` (item 2928's seeded recurrence), the same no-row fold.
 
-### TEETH (`packages/gql/src/with-count-fold.test.ts`, new, 9 tests)
+### TEETH (`packages/gql/src/test/aggregate/with-count-fold.test.ts`, new, 9 tests)
 
 Start and far keys at one, two and three hops, `c` tests including an EMPTY survivor set, every fold, labels, a
 reversed hop, a self-loop and duplicate edges, on LCG-branching edges. Oracle: the first relationship named and READ in
@@ -165209,7 +165209,7 @@ The control's +4% is inside this row's run-to-run spread. Its only new work is o
 ~~STILL OPEN~~ TAKEN by item 3109 (470 -> 39 ms warm): `WHERE a.n > z.n` (an ORDER comparison per edge, ~450 ms mixed) is not an id test. A per-edge numeric compare
 off two `Float64Array`s, in the same CSR scan, would be its analogue.
 
-### TEETH (`packages/gql/src/key-equality-tally.test.ts`, new, 17 tests)
+### TEETH (`packages/gql/src/test/aggregate/key-equality-tally.test.ts`, new, 17 tests)
 
 Oracle, IN ORDER: `WHERE a.p = z.q AND a.p = a.p`. It means the same thing (a NULL or NaN start key makes both not
 TRUE), is not a bare equality, and so keeps the same tally on its per-edge pair test. A run-time throw showed every
@@ -165390,7 +165390,7 @@ conservative constant rather than a new one fitted to one fixture.
 ~~STILL OPEN~~ TAKEN by item 3111 (520 -> 43 ms): `RETURN z.k ORDER BY z.n` (a sort key that is NOT a property of an output element column; item 3094's own
 open line) stays ~510 ms.
 
-### TEETH (`packages/gql/src/hop1-level-page.test.ts`, new, 16 tests)
+### TEETH (`packages/gql/src/test/paging/hop1-level-page.test.ts`, new, 16 tests)
 
 - Nine pages on a mixed fixture, compared POSITIONALLY: far keys are unique, so a cut through a tie can only cut copies
   of one vertex's row. Far vertices repeat (in-degree up to 4, duplicate edges, a self-loop), and some lack `n`. The
@@ -165508,7 +165508,7 @@ representatives bound.
 Rust engine via item 2736's key bitsets). Value pairs extend to k hops: propagate per-vertex sets of start-key ids
 level by level, as item 2736's bitsets do.
 
-### TEETH (`packages/gql/src/hop-value-pair-distinct.test.ts`, new, 28 tests)
+### TEETH (`packages/gql/src/test/distinct/hop-value-pair-distinct.test.ts`, new, 28 tests)
 
 A MIXED fixture with absent and stored-NULL properties, strings, a self-loop and duplicate edges. Thirteen shapes:
 sums, a product, string concatenation, CASE, a list, a parameter, an in-hop, `coalesce`, a boolean, one-end and
@@ -165631,7 +165631,7 @@ when the start has a row, as the general path evaluates it only on a row.
 come from the CSR with a far-label mask (the far-keyed twin's route, 34 ms), then be added walking starts in
 CANDIDATE order so first-seen order holds. Multi-type deduplication needs checking first.
 
-### TEETH (`packages/gql/src/grouped-hop-start-count.test.ts`, new, 7 tests)
+### TEETH (`packages/gql/src/test/aggregate/grouped-hop-start-count.test.ts`, new, 7 tests)
 
 A MIXED fixture (some vertices lack `P`, others lack `Q`): two-label and single-label far ends, an unlabelled start, a
 start `WHERE`, an inline start property, an element key, an in-hop. Oracle: the relationship named and read. Rows are
@@ -165759,7 +165759,7 @@ in-sweep warm state left by the preceding row. ALONE it read 385-390 before this
     3h RETURN count(*)  (ctl, unfiltered)       15.3 /  14.3      14.6 / 15.3
 ```
 
-### TEETH (`packages/gql/src/star-as-far-count.test.ts`, new, 6 tests)
+### TEETH (`packages/gql/src/test/match/star-as-far-count.test.ts`, new, 6 tests)
 
 Middle gates at two and three hops, a middle plus far gate, a null-testing gate, a reversed hop, and an UNALIASED
 `count(*)`. The oracle reads a relationship variable, which the level rungs refuse.
@@ -165811,7 +165811,7 @@ RELATIONSHIP (`-[r:E]->` … `AND r IS NOT NULL`), which the tally refuses outri
     1h RETURN a.k, count(*)  (ctl)                42.2 /  40.7      40.3 /  39.8
 ```
 
-### TEETH (`packages/gql/src/grouped-hop-pair-where.test.ts`, new, 11 tests)
+### TEETH (`packages/gql/src/test/aggregate/grouped-hop-pair-where.test.ts`, new, 11 tests)
 
 `>`, `<=`, `=`, an arithmetic pair, a different far label (declined by the anchor rule), undirected, `-[:E|F]->` with
 an element key, `LIMIT 2`, and the start-keyed unlabelled-far degree-sum shape. The fixture has nulls, a string `n`,
@@ -165862,7 +165862,7 @@ the pre-vs-post identity.
     directed 1h z.k, count(*)  (ctl)                   41.6 /  39.8      34.3 /  40.7
 ```
 
-### TEETH (`packages/gql/src/grouped-hop-undirected.test.ts`, new, 12 tests)
+### TEETH (`packages/gql/src/test/aggregate/grouped-hop-undirected.test.ts`, new, 12 tests)
 
 Keys on either end, start / far / both labels, `-[:E|F]-` over a two-type edge, a `WHERE` on the keyed end,
 `LIMIT 2`, an anonymous start, an element key, and a start key with an unlabelled far end (added when the
@@ -166104,7 +166104,7 @@ distinctness of node variables, so a rung could answer such a pattern as an OPEN
   `(a)-[:E]-(b)-[:E]-(c)-[:E]-(a) RETURN count(DISTINCT a)` as 30 against the true 4. Its explicit check stays, and
   item 3090's route test pins it.
 
-### TEETH (`packages/gql/src/repeated-variable-chain.test.ts`, new, 11 tests)
+### TEETH (`packages/gql/src/test/match/repeated-variable-chain.test.ts`, new, 11 tests)
 
 The eight shapes, plus two undirected closed chains, plus a non-vacuity row (closing changes the answer). The
 two-hop undirected row alone cannot show anything: with edge reuse every vertex with an edge closes `a-b-a`, so the
@@ -166154,7 +166154,7 @@ Admitted:
 Full-scale value check against the general path: `(a:Q)-[:E]-(b:P)-[:E]-(z:Q)` 66,667 = 66,667;
 `(a:P)-(b:P)-(z:P)` 200,000 = 200,000.
 
-### TEETH (`packages/gql/src/undirected-distinct-count.test.ts`, new, 9 tests)
+### TEETH (`packages/gql/src/test/distinct/undirected-distinct-count.test.ts`, new, 9 tests)
 
 Seven chains (one to three segments, mixed directions, labels on start / middle / far, an `F` hop over a two-type edge),
 plus a one-hop row. The fixture has undirected self-loops, parallel edges and in-only vertices. Each is compared
@@ -166224,7 +166224,7 @@ as before. A separate module, because `chain-fold-levels.ts` is at its 3,000-lin
     3h sum(a.n + z.n)        12821.3 / 12758.2        79.6 / 78.7
 ```
 
-### TEETH (`packages/gql/src/end-sum-distributed.test.ts`, new, 61 tests)
+### TEETH (`packages/gql/src/test/aggregate/end-sum-distributed.test.ts`, new, 61 tests)
 
 Four modes (integers with nulls and absent keys; a fraction; a string; a value pushing past 2^53) × three chains (a
 reversed hop, a three-hop labelled chain, item 3055's triangle) × five sum spellings, against item 2998's vacuous
@@ -171323,7 +171323,7 @@ two-hop GQL forms right. Native gives 8 on the regression fixture, the same as t
 `packages/gremlin/src/executor/unlabelled-hop-multitype.test.ts` covers nine shapes on the fuzzer's graph against
 `identity()`, plus the walk's absolute 3. Reverting either guard to `> 1` fails 4 / 3.
 
-`packages/gql/src/untyped-hop-multitype.test.ts` covers seven patterns against a vacuous two-variable `WHERE`,
+`packages/gql/src/test/match/untyped-hop-multitype.test.ts` covers seven patterns against a vacuous two-variable `WHERE`,
 plus the absolute 8. The fixture has two-type edges between an S and a P and between two Ps, and a two-type
 self-loop. With the fix reverted, 5 fail.
 
@@ -189142,7 +189142,7 @@ reachable from the surface.**
 
 Hand-verified: ten 3-hop paths, grouped by the start key as **a=4, b=2, d=1, e=1, j=1, l=1**.
 
-**SHIPPED: `packages/gql/src/chain-grouped-levels-2632.test.ts`, 9 tests, and the control says what it
+**SHIPPED: `packages/gql/src/test/aggregate/chain-grouped-levels-2632.test.ts`, 9 tests, and the control says what it
 closed — every one of these eight mutants fails ZERO rows without the file and 2-5 with it:** the level
 loop's two bounds, the three frequency directions, the skip default, and the two window off-by-ones.
 The rows are the group list asserted whole (a missing group is how a dropped level shows), the
@@ -189413,7 +189413,7 @@ the nine reaches `hopAggregate`; a `DISTINCT` argument is refused by both, and a
 relationship takes no fast route at all. `min`/`max`/`count` are not in the admission set — they
 arrive by the EXTREMA branch, which is the "name in neither" separator.
 
-**SHIPPED:** `packages/gql/src/hop-aggregate-admission-2628.test.ts`, 7 tests — the plain-shape split
+**SHIPPED:** `packages/gql/src/test/aggregate/hop-aggregate-admission-2628.test.ts`, 7 tests — the plain-shape split
 table, the `WHERE` shape where all nine converge, one row per set member on the shape where that
 member is LIVE, the `min`/`max`/`count` separator, the `DISTINCT` refusal, and a row asserting the
 split changes no ANSWER (the plain and `WHERE` forms answer identically here while taking different
@@ -189470,7 +189470,7 @@ off-by-one gives a:5 b:5 c:2 d:2 e:2 f:2, first-bucket-only gives 1/2/1/1/1/1, l
 2/1/1/1/1/1, against the correct 3/3/1/1/1/1. **All three fail 0 rows without this item's file and 2
 with it.**
 
-**SHIPPED:** `packages/gql/src/detector-answers-2627.test.ts`, 15 tests. The untyped start-keyed count
+**SHIPPED:** `packages/gql/src/test/routes/detector-answers-2627.test.ts`, 15 tests. The untyped start-keyed count
 with the TYPED form beside it as the discriminating control (a:1 against a:3, so a rung ignoring the
 type filter cannot pass both), a total-of-all-edges row that catches a dropped bucket even unpinned,
 and the `-[r]->` spelling asserted equal to `-[]->`; plus the 20 oracle-verified answers above, each
@@ -189524,7 +189524,7 @@ today a change making any of them always decline passes all 5,763 rows while sil
 whose misuse costs 94-202.
 
 **SHIPPED:** the three were private `const`s; they are now exported — following the precedent of the
-five already exported — and `packages/gql/src/hop-walk-route-gates.test.ts` asserts the DECISION, six
+five already exported — and `packages/gql/src/test/routes/hop-walk-route-gates.test.ts` asserts the DECISION, six
 tests: a START constraint admitting the start walk by predicate, inline OR label (item 286's label
 row, worth 28.341 ms on a four-vertex `:S` fixture) with an ANTI-VACUITY row; the five constraints it
 refuses because the walk never visits an edge or the far end; the far mirror; the bucket-soundness
@@ -189635,7 +189635,7 @@ The out-pass is load-bearing too and needs no loop to see (6 → 8 with it, 6 �
 returns. A graph with no `:L` vertex never reaches this rung — something upstream answers 0 first — so
 neither can be isolated from here.
 
-SHIPPED: `packages/gql/src/both-labelled-hop-complement.test.ts`, five tests — the count itself on
+SHIPPED: `packages/gql/src/test/match/both-labelled-hop-complement.test.ts`, five tests — the count itself on
 both fixtures; the asymmetry witness WITH its no-loop control and a row proving the loop is really in
 the graph (9 edges against 8); the out-pass; the minority-label cost-gate row; and a DISCRIMINATING
 control (6 / 7 / 9 for both labels / near only / neither) without which every number above could be
@@ -189681,7 +189681,7 @@ documents as unreachable. **Two identical conditions in one file with OPPOSITE c
 and the only way to tell was to mutate each separately. This is rule cxxix's hazard moved from
 greping into reading: I had attributed one function's measured survival to the other's clause.
 
-**WHAT WAS SHIPPED.** `packages/gql/src/var-length-route-equivalence.test.ts`, five tests: the eight
+**WHAT WAS SHIPPED.** `packages/gql/src/test/paths/var-length-route-equivalence.test.ts`, five tests: the eight
 depth-3+ counts the recurrence owns, each with the closed form's wrong number in a comment; the
 depth-4 trail; the depth-5 walks; a CONTROL pair (`max <= 2` and `ACYCLIC`) that no forcing moves, so
 a mutant that moved everything would not pass; and a row asserting WALK / TRAIL / ACYCLIC genuinely
@@ -189738,7 +189738,7 @@ rungs belong here.
 `MATCH (a:L) OPTIONAL MATCH (a)-[:T]->(b) RETURN a.k, count(*)`, and an `ORDER BY` declines it.
 Answer-equivalent, so that is a route row; without it nothing says which spelling gets the 18.3x.
 
-SHIPPED: `packages/gql/src/optional-hop-count-shape.test.ts`, seven tests — the `max(1, degree)`
+SHIPPED: `packages/gql/src/test/optional/optional-hop-count-shape.test.ts`, seven tests — the `max(1, degree)`
 arithmetic as a PAIR against the plain hop and against `count(b)`; the two implementations agreeing;
 each `closedFormFits` condition's correct answer; an absent rel type counting every anchor as
 unmatched; a reversed hop firing and a NAMED rel variable declining; the grouped shape's route and
@@ -190020,7 +190020,7 @@ inside today's contracts, and the percentiles (which sort their values) were alr
 docstring's own admission. Whether the `unfiltered` flag is still earning its restriction is a
 question for the owner; nothing here changes it, and the test asserts the ROUTE it produces today.
 
-**WHAT WAS SHIPPED.** `packages/gql/src/grouped-node-aggregate-shape.test.ts`, five tests: the fire
+**WHAT WAS SHIPPED.** `packages/gql/src/test/aggregate/grouped-node-aggregate-shape.test.ts`, five tests: the fire
 rows (a fold alone, a fold beside `count(*)`, and the tally's own shape which compiles BOTH rungs);
 the `GROUP BY` pair, matching and mismatched; the second-non-aggregate row, asserting the key column
 is PRESENT AND NAMED rather than just counting rows; the unfiltered/filtered pair for `sum` and
@@ -190088,7 +190088,7 @@ START-driven walk (item 551), so they fold in the general path's order and are c
 `sum(b.k), max(b.k)` routes here and answers 16. The restriction the paragraph advertised went away
 with the extraction and the paragraph did not. **Corrected in place, in this commit.**
 
-**WHAT WAS SHIPPED.** `packages/gql/src/multi-hop-aggregate-shape.test.ts`, five tests: the fire rows
+**WHAT WAS SHIPPED.** `packages/gql/src/test/aggregate/multi-hop-aggregate-shape.test.ts`, five tests: the fire rows
 (two folds; `count(*)` riding along as a `rows` acc with no projected column; `count(x)` as its
 argument-taking twin); the two second-path admissions (`sum` and `collect`, the latter asserted as a
 MULTISET because item 2404 leaves its element order uncontracted); the ARITY floor, which is the
@@ -190194,7 +190194,7 @@ label fold, where folding into an OPTIONAL was answer-equivalent and the exclusi
 guard, this one is a wrong answer** — the same shape of comment, a different kind of claim, which is
 why each has to be measured rather than inferred.
 
-**WHAT WAS SHIPPED.** The export plus `packages/gql/src/trailing-filter-shape.test.ts`, four tests:
+**WHAT WAS SHIPPED.** The export plus `packages/gql/src/test/paths/trailing-filter-shape.test.ts`, four tests:
 the fold itself (clause shape and answer); the CONJOIN of an existing `WHERE` **with its ORDER**
 asserted (the clause's own predicate must be the FIRST conjunct, because `AND` short-circuits in
 written order in both engines — items 258/259); the OPTIONAL witness at both the count and the row
@@ -190253,7 +190253,7 @@ a divergence was measured — so the rows assert the CLAUSE SHAPE, which is wher
 non-foldable-conjunct `kept.push` 3, the `gained` accumulation 3 (two tests on one variable must
 become `(n:A&B)`), the `where` DESTRUCTURE 3 and the all-folded empty-`WHERE` branch 3.
 
-**WHAT WAS SHIPPED.** `packages/gql/src/label-fold-optional.test.ts`, four tests: the non-optional
+**WHAT WAS SHIPPED.** `packages/gql/src/test/optional/label-fold-optional.test.ts`, four tests: the non-optional
 CONTROL (folds, answer unchanged); the optional-only list (folds nothing, and the row says plainly
 that it is a behaviour assertion rather than a guard for the pre-scan copy); the MAP-copy isolation
 row; and an anti-vacuity row with a NON-label `WHERE` on the optional clause, so the two refusal rows
@@ -190360,7 +190360,7 @@ an empty sort list: with it removed the clause falls through to the gates below,
 is VACUOUSLY TRUE and `oneOrderFreeRow` holds for a bare aggregate, so the clause is dropped on that
 path instead. It is an early exit, not a guard, and the test says so where the shape is asserted.
 
-**WHAT WAS SHIPPED.** The export plus `packages/gql/src/vacuous-page-shape.test.ts`, five tests: the
+**WHAT WAS SHIPPED.** The export plus `packages/gql/src/test/paging/vacuous-page-shape.test.ts`, five tests: the
 drop (including the `OFFSET 0` half of the skip test); a `LIMIT` and a non-zero `OFFSET` keeping the
 clause, with their answers; the row-order contract across three multi-row projections (plain,
 `DISTINCT`, grouped); the fault guard with its raise and the conservative anti-vacuity row; and the
@@ -190412,7 +190412,7 @@ optional clause's variables, which the docstring records as redundant AND wrong,
 the row, it does not null the anchor — and that row is now asserted at both the clause and answer
 level (4).
 
-**WHAT WAS SHIPPED.** The export plus `packages/gql/src/count-of-bound-var-shape.test.ts`, five
+**WHAT WAS SHIPPED.** The export plus `packages/gql/src/test/match/count-of-bound-var-shape.test.ts`, five
 tests: the rewrite to the star shape (with the answer unmoved); the later-OPTIONAL case that must
 still fold; the optional witness; the DISTINCT witness; and the refusals for a PROPERTY argument
 (`count(x.k)` is 2 where `count(*)` is 3, because the fixture's third vertex has no `k`), for another
@@ -190471,7 +190471,7 @@ n.k AS c` raises "variable `c` is not defined" with or without it, because the v
 PRE-REWRITE clauses — so those rows read the clause list, including the BARE-VARIABLE half
 (`ORDER BY n LIMIT 2 RETURN n`), which a plain `it.alias` read would miss.
 
-**WHAT WAS SHIPPED.** The export plus `packages/gql/src/page-fold-shape.test.ts`, six tests: the fold
+**WHAT WAS SHIPPED.** The export plus `packages/gql/src/test/paging/page-fold-shape.test.ts`, six tests: the fold
 itself (both `LIMIT` and `OFFSET` spellings, with the answer unchanged); the fault refusal with its
 witness and its narrowing; every projection shape in the refusal set; a projection that already pages
 or sorts (all three of `ORDER BY`/`LIMIT`/`OFFSET`); the shadowing refusal with its bare-variable half
@@ -190535,7 +190535,7 @@ which is why they are mutation-silent; and the two-clause gate is redundant give
 since loosening it to `< 2` still refuses a three-clause list whose second clause is a `WITH` rather
 than a `return`.
 
-**WHAT WAS SHIPPED.** The export plus `packages/gql/src/unread-group-binds-shape.test.ts`, six tests:
+**WHAT WAS SHIPPED.** The export plus `packages/gql/src/test/aggregate/unread-group-binds-shape.test.ts`, six tests:
 the drop (asserting `hopFrom`/`hopTo` keys are REMOVED, not set to `undefined` — item 2605's
 representation point, which `toEqual` cannot see); one query per expression source, each reading a
 group variable in exactly ONE of them; the two answer-level witnesses with a control; the subquery and
@@ -190582,7 +190582,7 @@ can see it — **and `toEqual` cannot, because a key holding `undefined` compare
 `Object.hasOwn(pattern, 'pathVar')` is the check that distinguishes them, and that is what the new
 row asserts.
 
-**WHAT WAS SHIPPED.** `packages/gql/src/unread-path-var-shape.test.ts`, four tests: the key is
+**WHAT WAS SHIPPED.** `packages/gql/src/test/paths/unread-path-var-shape.test.ts`, four tests: the key is
 REMOVED (by presence, not value); a READ path variable is left alone, both via the `RETURN` and via
 the clause `WHERE` (the two halves of `nameIsUnread`'s input); the multi-pattern refusal as a
 structural row beside the three answer rows that already cover it; and the non-empty-tail gate with
@@ -190637,7 +190637,7 @@ Printed from the AST rather than assumed:
 - the non-empty-tail gate is unreachable through the parser, exactly like item 2603's trailing-`WITH`
   guard: `MATCH (x:P)-[e:T]->(y)` alone does not parse.
 
-**WHAT WAS SHIPPED.** `packages/gql/src/unread-edge-var-shape.test.ts`, four tests: the drop on the
+**WHAT WAS SHIPPED.** `packages/gql/src/test/rewrite/unread-edge-var-shape.test.ts`, four tests: the drop on the
 single-pattern shape; the comma-pattern refusal asserted BOTH at the clause level (two patterns in,
 two out) and as the 6-row answer; the AST facts the four redundant gates rest on; and the
 non-empty-tail guard with both halves (the parse failure, and the guard refusing when the shape is
@@ -190695,7 +190695,7 @@ invisible to it. The elision is only observable when a later pattern RE-USES the
 turns a fresh variable into a bound one. A leak that no clause reads changes nothing; the witness has
 to read it.
 
-**WHAT WAS SHIPPED.** `packages/gql/src/pass-through-with-shape.test.ts`, five tests:
+**WHAT WAS SHIPPED.** `packages/gql/src/test/rewrite/pass-through-with-shape.test.ts`, five tests:
 
 - it ELIDES a pass-through `WITH`, the `WITH *` spelling, and TWO of them in one query (the second
   is the harder case — the bound set has grown to `{a, b}` by then);
@@ -190817,7 +190817,7 @@ only INCIDENTALLY, by route assertions written for other reasons.
 
 **THE FIX IS ONE GUARD FOR ALL EIGHTEEN**, not eight new route tests. `rewrites.ts` now exports
 `REWRITE_PASS_NAMES` (`PASSES.map((p) => p.name)` — an arrow assigned to a `const` carries the
-variable's name), and `packages/gql/src/rewrite-passes.test.ts` pins the names AND THE ORDER against
+variable's name), and `packages/gql/src/test/rewrite/rewrite-passes.test.ts` pins the names AND THE ORDER against
 a hard-coded list. The order is load-bearing and was equally unasserted: three constraints are
 documented in the file (`foldLabelTestsIntoPatterns` must precede the passes that select on
 `pred.fn === alwaysTrue`, item 1303; `dropUnreadEdgeVar` before `dropUnreadPathVar` before
@@ -190888,7 +190888,7 @@ single-element one carries `hopFrom` with `unitRest: []`), so the group gate has
 the time either is read. The comment's own reasoning for `subpathWhere` applies verbatim; it simply
 was not applied to its neighbour. Corrected in the same commit, with the measurement.
 
-**WHAT WAS SHIPPED.** `packages/gql/src/vacuous-quantifier-shape.test.ts` reads the CLAUSES rather
+**WHAT WAS SHIPPED.** `packages/gql/src/test/paths/vacuous-quantifier-shape.test.ts` reads the CLAUSES rather
 than the answers, which the existing `vacuous-quantifier.test.ts` cannot do — it asserts in PAIRS,
 and a pair cannot tell "the rewrite fired" from "both spellings agree". Three tests: the plain
 `{1,1}` hop's quantifier is REMOVED (the whole segment compared), every subpath form and the
@@ -190934,7 +190934,7 @@ spelling through `query` and cannot reach this; **no query test of any spelling 
 for an answer-equivalent route applies — extract the arithmetic as a pure function and unit-test it
 — and `anyEmptyLabel` already IS one. It had simply never been called from a test.
 
-**WHAT WAS SHIPPED.** `packages/gql/src/arity-2599.test.ts`: the pure function called with the empty
+**WHAT WAS SHIPPED.** `packages/gql/src/test/conformance/arity-2599.test.ts`: the pure function called with the empty
 label in each of four positions, an `undefined`-is-not-empty row (absent is not empty), an
 anti-vacuity row asserting a list of real labels says `false` plus the empty list, and the two
 SHAPES with the empty label LAST — with non-zero controls, since both routes answer 0 and the rows
@@ -191243,7 +191243,7 @@ answer in both.
 said to remove — a WRITE whose effect is silently halved. Nothing in any TS suite spelled a
 multi-item REMOVE; the seven apparent hits in a grep are prose and `REMOVE n:Label`.
 
-**WHAT WAS SHIPPED.** `packages/gql/src/arity-2593.test.ts`, two tests. The sort row ties two rows
+**WHAT WAS SHIPPED.** `packages/gql/src/test/conformance/arity-2593.test.ts`, two tests. The sort row ties two rows
 per group and compares the two-key order against the ONE-key order with `not.toEqual` (what the
 one-key order IS stays unasserted — a tie's order is implementation-dependent), and it asserts BOTH
 spellings of the same parse path: output aliases (`ORDER BY g, n`) and expressions

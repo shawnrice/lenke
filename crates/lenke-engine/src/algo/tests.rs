@@ -838,7 +838,7 @@ fn parallelism_config_sets_effective_thread_count() {
 /// (native emits the hint through `queryJson`), so none of the three usual explanations for a
 /// survivor applied.
 ///
-/// The TS twin is pinned by `packages/gql/src/call-edgetype-alias.test.ts` (item 2526), but a TS test
+/// The TS twin is pinned by `packages/gql/src/test/subquery/call-edgetype-alias.test.ts` (item 2526), but a TS test
 /// cannot catch a Rust regression — the two implementations share only the CONTRACT.
 ///
 /// The hint's contract, as the messages on both engines show it:

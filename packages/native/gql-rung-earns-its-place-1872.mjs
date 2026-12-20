@@ -35,7 +35,7 @@ const MARKER = 'LENKE_GQL_NO_RUNGS_1872';
 
 /** The shapes, parsed out of `routes-fired.test.ts` so the two cannot disagree. */
 const shapes = () => {
-  const src = readFileSync('../gql/src/routes-fired.test.ts', 'utf8');
+  const src = readFileSync('../gql/src/test/routes/routes-fired.test.ts', 'utf8');
   const from = src.indexOf('const CASES:');
   const block = src.slice(from, src.indexOf('\n  ];', from));
   const re = /\[\s*'([^']+)',\s*\n?\s*'((?:[^'\\]|\\.)*)',\s*\n?\s*\[([^\]]*)\],?\s*\n?\s*\]/g;

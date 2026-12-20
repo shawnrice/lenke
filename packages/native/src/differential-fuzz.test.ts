@@ -1982,7 +1982,7 @@ const genQuery = (r: () => number): string => {
       // change. Written up in audit item 122. CONSEQUENCE: the `reads` half of
       // `tailIsUncorrelated` has NO fuzzer coverage — there is no spelling of pattern-level
       // correlation native will parse — so its only guard is
-      // `packages/gql/src/multi-pattern.test.ts`.
+      // `packages/gql/src/test/match/multi-pattern.test.ts`.
       // DELIBERATELY NOT GENERATED: a non-boolean predicate over an edge type carrying no
       // edges (`MATCH (a:T)-[:ABSENT]->(b) WHERE a.n RETURN count(*)`). It is the only shape
       // that could catch a shortcut evaluating a predicate for an element the general path

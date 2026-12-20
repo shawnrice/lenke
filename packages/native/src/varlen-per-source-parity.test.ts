@@ -86,7 +86,7 @@ describe.if(nativeReady)('the per-source route counts what native counts', () =>
   const ts = tsDeserialize(NDJSON, 'ndjson', new Graph());
 
   /*
-   * THE GATE ITSELF IS ASSERTED IN `packages/gql/src/var-length-per-source-gate.test.ts`, which
+   * THE GATE ITSELF IS ASSERTED IN `packages/gql/src/test/paths/var-length-per-source-gate.test.ts`, which
    * can import `perSourceAdmissible` directly; nothing in this package reaches gql's internals and
    * adding a deep export for a test would be the wrong trade. What this file owns is the FIXTURE
    * SIZE, which is the half that silently went missing in item 1907's suite: a unique `n` selects
