@@ -213,3 +213,6 @@ research/iso-39075/artifacts/
 
 # The differential fuzzer's log of divergent seeds (CI uploads it as an artifact).
 fuzz-divergences.log
+
+# direnv's cache for the flake dev shell (.envrc).
+.direnv/

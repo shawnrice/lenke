@@ -152,6 +152,8 @@ The package READMEs are the API reference; the **[deployment guides](docs/guides
 
 A Bun + nx monorepo (`packages/*`) plus Rust crates under `crates/` (`lenke-engine`, the foundational-types crate `lenke-engine-core`, and the shared codecs crate `lenke-codec`).
 
+The toolchain is pinned in `flake.nix`: Rust 1.96.0 with the wasm32 target (the version CI uses), Bun, Node, and mold on Linux. With [direnv](https://direnv.net), run `direnv allow` once in the repo and the shell loads on every `cd`; [nix-direnv](https://github.com/nix-community/nix-direnv) is optional and caches it. Without direnv, `nix develop` opens the same shell.
+
 ```bash
 bun install
 
