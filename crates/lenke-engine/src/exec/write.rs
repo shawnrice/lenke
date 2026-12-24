@@ -6,7 +6,6 @@
 //! is what lets an insert skip the external-id map. `is_write` is the predicate the rest of
 //! `exec` uses to decide that a plan mutates — keep it in step with the arms above it.
 
-use super::evaluator::*;
 use super::*;
 use crate::batch::{Batch, Col};
 use crate::store::Store;

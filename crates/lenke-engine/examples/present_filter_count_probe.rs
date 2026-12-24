@@ -94,6 +94,8 @@ fn main() {
     // graph with one self-loop, `out()` is 2 and `both()` is 4), so its count is exactly
     // `2*|E_t|` and needs NO self-loop fact. GQL's `-[:K]-` sets `double_loops: false` and is
     // `2*|E_t| - loops(t)`, which does.
+    // A one-row table so another spelling is one more row.
+    #[allow(clippy::single_element_loop)]
     for (label, q) in [("G1 gremlin both().count", "g.V().both('KNOWS').count()")] {
         match time_query(q, true, &store, cfg.reps) {
             Ok((us, _)) => {

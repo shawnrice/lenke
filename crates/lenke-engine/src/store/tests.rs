@@ -4075,7 +4075,7 @@ fn edge_unique_check_on_touched_edges_matches_the_scan() {
             "value an S edge holds",
             vec![
                 format!("{}SET e.w = 100", r(3)),
-                format!("MATCH ()-[e:S]->() SET e.w = 100"),
+                "MATCH ()-[e:S]->() SET e.w = 100".to_string(),
             ],
             true,
         ),

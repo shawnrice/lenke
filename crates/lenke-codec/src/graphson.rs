@@ -294,7 +294,7 @@ fn decode_typed(node: &Json) -> CodeResult<Value> {
                         return Err(shape("g:Map value must have an even number of entries"));
                     }
                     let mut pairs = Vec::with_capacity(arr.len() / 2);
-                    for ch in arr.chunks_exact(2) {
+                    for ch in arr.as_chunks::<2>().0 {
                         let key = match decode_typed(&ch[0])? {
                             Value::Str(s) => s,
                             _ => return Err(shape("a stored g:Map key must be a string")),
@@ -359,7 +359,7 @@ fn decode_typed_ref<'a>(node: &'a Json<'a>) -> CodeResult<DecVal<'a>> {
                         return Err(shape("g:Map value must have an even number of entries"));
                     }
                     let mut pairs = Vec::with_capacity(arr.len() / 2);
-                    for ch in arr.chunks_exact(2) {
+                    for ch in arr.as_chunks::<2>().0 {
                         let key = match decode_typed_ref(&ch[0])? {
                             DecVal::Str(s) => s,
                             _ => return Err(shape("a stored g:Map key must be a string")),

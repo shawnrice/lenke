@@ -5701,8 +5701,8 @@ impl Store {
         let sub = &path[1..];
         let mut map: HashMap<Vec<u8>, Vec<u32>> = HashMap::new();
         if let Some(col) = self.props.get(&path[0]) {
-            for id in 0..self.node_count {
-                if !self.deleted[id] && col.present_at(id) {
+            for (id, &dead) in self.deleted.iter().enumerate().take(self.node_count) {
+                if !dead && col.present_at(id) {
                     let v = resolve_path(&col.read(id), sub);
                     // A NULL IS NOT SEEK-INDEXED, and this build path was the one place that did
                     // not know it (audit item 368). `apply_set_prop` states the policy in its own
@@ -6015,8 +6015,8 @@ impl Store {
         }
         let mut map: BTreeMap<OrdVal, Vec<u32>> = BTreeMap::new();
         if let Some(col) = self.props.get(key) {
-            for id in 0..self.node_count {
-                if !self.deleted[id] && col.present_at(id) {
+            for (id, &dead) in self.deleted.iter().enumerate().take(self.node_count) {
+                if !dead && col.present_at(id) {
                     let v = col.read(id);
                     if !v.is_null() {
                         map.entry(OrdVal(v)).or_default().push(id as u32);

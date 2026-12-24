@@ -387,6 +387,8 @@ impl Bsi {
         let words = f.rows.div_ceil(64);
         let mut slices = vec![vec![0u64; words]; bits];
 
+        // Indexed on purpose: this probe's layouts are compared as written, so the loop shape stays.
+        #[allow(clippy::needless_range_loop)]
         for i in 0..f.rows {
             let (w, b) = (i / 64, i % 64);
             let key = f.keys[i];

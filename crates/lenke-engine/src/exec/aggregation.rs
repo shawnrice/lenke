@@ -9,7 +9,6 @@
 //! across rows. Summation order is fixed for byte-identity: `sum`/`avg` must fold in the same
 //! order as the TypeScript engine, so these folds are not free to be reassociated.
 
-use super::evaluator::*;
 use super::order::FRONTIER_FOLD_MIN;
 use super::*;
 use crate::batch::{Batch, Col};

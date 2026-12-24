@@ -4205,7 +4205,7 @@ pub(super) fn try_varlen_distinct_count(
         mode,
         until,
         body_filter,
-        double_loops: _, // a distinct endpoint set is blind to edge multiplicity
+        // `double_loops` is ignored: a distinct endpoint set is blind to edge multiplicity.
         ..
     } = input
     else {
@@ -4297,7 +4297,7 @@ pub(super) fn try_varlen_distinctby_count(
             mode,
             until,
             body_filter,
-            double_loops: _, // a distinct endpoint set is blind to edge multiplicity
+            // `double_loops` is ignored: a distinct endpoint set is blind to edge multiplicity.
             ..
         } => {
             // See the note on `set_reachability_is_exact`: a TRAIL is safe here at one hop, or

@@ -28,7 +28,7 @@ jobs:
       # tests actually run (not silently skip). No clippy/rustfmt components: this
       # job builds, the `rust` job lints.
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.96.0
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: wasm32-unknown-unknown
 
@@ -132,7 +132,7 @@ jobs:
       # `components:` is required — the action installs a MINIMAL profile, which has
       # neither clippy nor rustfmt.
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.96.0
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy, rustfmt
 
@@ -228,7 +228,7 @@ jobs:
         with:
           bun-version: 1.5.0
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.96.0
+        uses: dtolnay/rust-toolchain@1.100.1
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:

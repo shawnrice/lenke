@@ -1041,7 +1041,7 @@ fn lex(s: &str) -> Result<Lexed, String> {
                         }
                         let digits: String = b[start..j].iter().collect();
                         let v = u64::from_str_radix(&digits, radix)
-                            .map_err(|_| format!("bad radix literal `{}`", &digits))?;
+                            .map_err(|_| format!("bad radix literal `{}`", digits))?;
                         out.push(Tok::Num(v as f64));
                         i = j;
                         continue;

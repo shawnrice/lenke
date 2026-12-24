@@ -1,0 +1,9 @@
+# The one place the Rust version is set. rustup reads this file, and so does the flake's dev
+# shell (flake.nix). CI's dtolnay/rust-toolchain steps name the same version in their ref,
+# because that action cannot read this file: change all three ci.yml refs with it.
+[toolchain]
+channel = "1.100.1"
+profile = "default"
+components = ["rust-src", "rust-analyzer"]
+# wasm32 is for the build-wasm targets.
+targets = ["wasm32-unknown-unknown"]

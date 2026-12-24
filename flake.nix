@@ -30,15 +30,8 @@
         let
           inherit (pkgs) lib;
           isLinux = pkgs.stdenv.hostPlatform.isLinux;
-          # Keep in step with dtolnay/rust-toolchain@1.96.0 in .github/workflows/ci.yml.
-          # wasm32 is for the build-wasm targets.
-          rust = pkgs.rust-bin.stable."1.96.0".default.override {
-            targets = [ "wasm32-unknown-unknown" ];
-            extensions = [
-              "rust-src"
-              "rust-analyzer"
-            ];
-          };
+          # The version, targets and components are rust-toolchain.toml's.
+          rust = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
           # Keep in step with "packageManager" in package.json and bun-version in ci.yml.
           # nixpkgs lags Bun releases, so the version is pinned here; the hashes are the ones
           # in the release's SHASUMS256.txt.
