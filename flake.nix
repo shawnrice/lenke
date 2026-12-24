@@ -39,6 +39,26 @@
               "rust-analyzer"
             ];
           };
+          # Keep in step with "packageManager" in package.json and bun-version in ci.yml.
+          # nixpkgs lags Bun releases, so the version is pinned here; the hashes are the ones
+          # in the release's SHASUMS256.txt.
+          bun = pkgs.bun.overrideAttrs (
+            final: prev: {
+              version = "1.5.0";
+              passthru = prev.passthru // {
+                sources = {
+                  aarch64-darwin = pkgs.fetchurl {
+                    url = "https://github.com/oven-sh/bun/releases/download/bun-v${final.version}/bun-darwin-aarch64.zip";
+                    hash = "sha256-8ZTCyXwYzzseVbW+hrzG8x2PthThltomaYbfRAJ+bmc=";
+                  };
+                  x86_64-linux = pkgs.fetchurl {
+                    url = "https://github.com/oven-sh/bun/releases/download/bun-v${final.version}/bun-linux-x64-baseline.zip";
+                    hash = "sha256-leV+7L4V1FcLA1O60Onu4zZWyKTlM67oZ3ga2+LacB0=";
+                  };
+                };
+              };
+            }
+          );
         in
         {
           default = pkgs.mkShell {
@@ -46,7 +66,6 @@
               with pkgs;
               [
                 rust
-                # package.json pins bun@1.4.0; this is the 1.4.x that flake.lock carries.
                 bun
                 # @lenke/node is tested with `node --test`.
                 nodejs
