@@ -20,7 +20,9 @@ export default defineConfig({
   webServer: [
     { command: 'node server.ts', port: 8787, reuseExistingServer: true, stdout: 'pipe' },
     {
-      command: 'bun run dev -- --port 5199 --strictPort',
+      // vite itself, not `bun run dev`: dev.ts also starts the ws server, which
+      // the entry above already runs, so the second listener died on 8787.
+      command: 'bunx vite --port 5199 --strictPort',
       port: 5199,
       reuseExistingServer: false,
       stdout: 'pipe',
