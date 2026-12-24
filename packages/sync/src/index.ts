@@ -12,8 +12,9 @@
  *   per-collection completeness, demand-fill loaders, push ingestion, and the
  *   optimistic write-back queue. `engine.createHost()` wires a host into it.
  *
- * Persistence (OPFS snapshot + encryption) is the next layer; the engine is
- * deliberately persistence-agnostic (hydrate the store before building it).
+ * Persistence: {@link createSnapshotStore} (the OPFS snapshot, warmth only) and
+ * {@link openWriteJournal} (the pending-write journal, which is truth). The
+ * engine stays persistence-agnostic: hydrate the store, hand it the journal.
  */
 
 export {
@@ -69,6 +70,14 @@ export {
   type ReconnectingConnect,
   type ReconnectingConnection,
 } from './reconnect.js';
+export {
+  decodeJournal,
+  encodeJournal,
+  openWriteJournal,
+  type RestoredJournal,
+  type WriteJournal,
+  type WriteJournalOptions,
+} from './journal.js';
 export {
   createSnapshotStore,
   decodeSnapshot,

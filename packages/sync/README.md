@@ -150,7 +150,9 @@ Semantics worth knowing:
 
 ## Snapshots (warm boot)
 
-The load-bearing rule: the local snapshot is **warmth, never truth** — every failure mode (eviction, tamper, wrong key, version/user mismatch, corruption) reads as _absent_ and the app cold-boots. The one exception is the **pending-write queue** (truth-on-client until acked), which rides inside the snapshot.
+The load-bearing rule: the local snapshot is **warmth, never truth** — every failure mode (eviction, tamper, wrong key, version/user mismatch, corruption) reads as _absent_ and the app cold-boots. The one thing on the client that IS truth — the **pending-write queue**, unsynced until upstream acks it — therefore lives outside the snapshot, in a **write journal** (`openWriteJournal`): a small per-user file the engine appends to as it queues a write and trims as upstream settles one. A version bump, a corrupt snapshot or `snapshots.clear()` leave it alone, so an offline edit survives an app release.
+
+The two meet through one number. The journal numbers every write; each snapshot records the journal position its graph was read at (`header.journalSeq`), and `save` waits for the journal to be on disk before writing the snapshot. On boot, journal entries below that mark are already in the snapshot's graph and are only re-queued (`initialWrites`); entries at or above it were made after the snapshot and are applied, then queued (`replayWrites`). On a cold boot every entry is queued without being applied: the graph is about to fill from upstream, and those writes are on their way there.
 
 `createSnapshotStore` is the enforced path — the **key decides where the snapshot lives**, so plaintext can't reach disk:
 
@@ -166,7 +168,7 @@ await snapshots.save(engine.store, {
   userId: session.userId,
   serverCursor: stream.cursor, // resume point for the app's sync stream
   collections: ['people'], // scopes this snapshot covers
-  pendingWrites: engine.queuedWrites(), // unsynced changes survive the reload
+  journal, // stamps the journal position; save waits for the journal to land first
 });
 
 // Boot:
@@ -176,11 +178,20 @@ const store = createStore(
     ? graphFromSnapshot(backend, snap) // warm: restores data AND schema (constraints/indexes)
     : createEmptyGraph(backend),
 ); // cold: demand-fill does the rest
+// The pending writes, split against the snapshot (same key; one file per user).
+const { journal, initialWrites, replayWrites } = await openWriteJournal({
+  filename: 'lenke.journal',
+  userId: session.userId,
+  key,
+  snapshot: snap,
+});
 const engine = createSyncEngine({
   store,
   collections,
   initiallyComplete: snap?.header.collections ?? [],
-  initialWrites: snap?.pendingWrites ?? [], // stranded writes resume replication immediately
+  journal, // the engine keeps it in step with the queue
+  initialWrites, // already in the snapshot's graph: re-queued, not re-applied
+  replayWrites, // made after the snapshot: applied, then queued
   upstream,
 });
 // resume the push stream from snap?.header.serverCursor ?? '' — a cursor-too-old

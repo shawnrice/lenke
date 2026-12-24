@@ -5,26 +5,30 @@
  * it (eviction, corruption, tampering, a version bump, a different user) must
  * degrade to a cold boot, never to data loss or a lie — so `readSnapshot`
  * answers `null` for *every* failure mode and the caller cold-syncs. The one
- * exception is the **pending-write queue** (truth-on-client until acked),
- * which rides inside the snapshot so unsynced changes survive a reload.
+ * thing on the client that IS truth — the **pending-write queue**, unsynced
+ * until acked — therefore does NOT ride in here: it lives in its own write
+ * journal (`journal.ts`), which a version bump, a corrupt snapshot or a
+ * cleared snapshot leave alone. The header's `journalSeq` says which journal
+ * entries this snapshot's graph already contains.
  *
- * ## Format (`LNKS2`)
+ * ## Format (`LNKS` v4)
  *
  * ```
  * [magic "LNKS" | version u8] [u32 headerLen LE] [header JSON] [flag u8] [payload]
  * flag    = 0x01 encrypted | 0x00 plaintext — a WRITE-TIME guard so a durable
  *           sink can refuse plaintext without a key; not a decrypt signal.
- * payload = gzip( [u32 ndjsonLen LE] [graph NDJSON]
- *                 [u32 writesLen LE] [pending-writes JSON] [schema-ops JSON] )
+ * payload = gzip( [u32 ndjsonLen LE] [graph NDJSON] [schema-ops JSON] )
  *         …optionally wrapped as [12-byte IV][AES-GCM ciphertext]
  * The trailing schema-ops section (v3) carries the graph's constraints /
  * validators / invariants / indexes — data NDJSON can't — so a cold boot restores
  * them via `applySchemaOp`. NDJSON stays pure data (node/edge records only).
+ * v4 dropped the pending-writes section (now the journal's) and added
+ * `journalSeq` to the header.
  * ```
  *
  * The **header is plaintext by design** — it is the invalidation tier, checked
  * before any decryption: `{ formatVersion, schemaVersion, userId,
- * serverCursor, collections }`. A mismatch on any expectation → dump and
+ * serverCursor, collections, journalSeq }`. A mismatch on any expectation → dump and
  * cold-sync (this is also the different-user-same-machine check, which the
  * per-user key already fails cryptographically). `collections` names the
  * scopes the snapshot covers — feed it to the engine's `initiallyComplete`.
@@ -63,26 +67,28 @@ import {
   applySchemaOp,
   graphFromNdjson,
   type Backend,
-  type QueryParams,
   type RustGraph,
   type SchemaOp,
   type Store,
 } from '@lenke/native';
 
-import type { SyncWrite } from './engine.js';
-
 const MAGIC = [0x4c, 0x4e, 0x4b, 0x53] as const; // "LNKS"
-const FORMAT_VERSION = 3; // v2 = crypto-flag byte; v3 = schema section (below)
+// v2 = crypto-flag byte; v3 = schema section; v4 = pending writes moved out to
+// the journal, `journalSeq` in the header.
+const FORMAT_VERSION = 4;
 const IV_BYTES = 12;
 
 // Byte offset where the header JSON begins: MAGIC(4) + version(1) + headerLen u32(4).
-const HEADER_OFFSET = 9;
+export const HEADER_OFFSET = 9;
 // One byte between the header and the payload records how the payload is
 // protected, so a durable sink (opfsStorage) can refuse plaintext WITHOUT a key.
 // It rides outside the AEAD binding — purely a write-time guard, not a decrypt
 // signal (decode still keys off the caller's crypto choice).
-const PLAINTEXT_FLAG = 0x00;
-const ENCRYPTED_FLAG = 0x01;
+export const PLAINTEXT_FLAG = 0x00;
+export const ENCRYPTED_FLAG = 0x01;
+// The write journal (journal.ts) uses the same framing under its own magic,
+// LNKJ, so the durable sink's plaintext guard covers it too.
+const JOURNAL_MAGIC_LAST = 0x4a; // the J of LNKJ
 
 /** The plaintext invalidation header, written ahead of the payload. */
 export type SnapshotHeader = {
@@ -95,6 +101,12 @@ export type SnapshotHeader = {
   serverCursor: string;
   /** Collections this snapshot covers → the engine's `initiallyComplete`. */
   collections: readonly string[];
+  /**
+   * The write journal's `nextSeq` when this snapshot was taken: every journal
+   * entry below it is already in this graph, every entry at or above it is not.
+   * 0 when no journal was passed to the save.
+   */
+  journalSeq: number;
 };
 
 /** What the app asserts about a snapshot before trusting it. */
@@ -109,7 +121,13 @@ export type SnapshotSaveMeta = {
   userId: string;
   serverCursor?: string;
   collections?: readonly string[];
-  pendingWrites?: readonly SyncWrite[];
+  /**
+   * The write journal (from `openWriteJournal`). Pass it on every save once you
+   * use one: its position is stamped into the header, and the store's `save`
+   * waits for the journal to be on disk before writing the snapshot, so a
+   * snapshot can never contain a write its journal does not.
+   */
+  journal?: { readonly nextSeq: number; flush: () => Promise<void> };
   /**
    * Labels marking **ephemeral** nodes (presence, cursors, session-scoped state)
    * to exclude from the snapshot — a durable warm-boot must not resurrect a peer
@@ -140,7 +158,7 @@ export type SnapshotCrypto =
 // (neither a key nor an explicit plaintext opt-out) at runtime — the union bars
 // it for TS callers, this bars it for JS ones. `undefined` means "write
 // plaintext, on purpose."
-const resolveKey = (crypto: SnapshotCrypto): CryptoKey | undefined => {
+export const resolveKey = (crypto: SnapshotCrypto): CryptoKey | undefined => {
   // Optional chaining so a JS caller passing nothing/undefined lands on the
   // coded error below, not a raw "cannot read 'key' of undefined" TypeError.
   if (crypto?.key) {
@@ -163,8 +181,6 @@ export type Snapshot = {
   /** Graph NDJSON — feed to `graphFromNdjson` (or use {@link graphFromSnapshot},
    *  which also replays `schema`). */
   ndjson: Uint8Array;
-  /** The persisted pending-write queue → the engine's `initialWrites`. */
-  pendingWrites: SyncWrite[];
   /**
    * The graph's active schema (constraints / validators / invariants / indexes) at
    * save time. Data NDJSON can't carry these, so a warm boot must replay them —
@@ -212,7 +228,12 @@ export type SnapshotStorage = {
 // `null` when the bytes are too short/malformed to locate it. Used by the
 // durable sink to reject plaintext before it can reach disk.
 const cryptoFlagOf = (bytes: Uint8Array): number | null => {
-  if (bytes.byteLength < HEADER_OFFSET || MAGIC.some((b, i) => bytes[i] !== b)) {
+  // LNKS (snapshot) or LNKJ (journal): same framing, same guard.
+  const magicOk = MAGIC.every(
+    (b, i) => bytes[i] === b || (i === 3 && bytes[i] === JOURNAL_MAGIC_LAST),
+  );
+
+  if (bytes.byteLength < HEADER_OFFSET || !magicOk) {
     return null;
   }
 
@@ -322,14 +343,14 @@ const pipeThrough = async (
   return new Uint8Array(await new Response(stream).arrayBuffer());
 };
 
-const u32le = (n: number): Uint8Array => {
+export const u32le = (n: number): Uint8Array => {
   const out = new Uint8Array(4);
   new DataView(out.buffer).setUint32(0, n, true);
 
   return out;
 };
 
-const concat = (...parts: Uint8Array[]): Uint8Array => {
+export const concat = (...parts: Uint8Array[]): Uint8Array => {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
   let at = 0;
 
@@ -392,7 +413,7 @@ const stripEphemeral = (ndjson: Uint8Array, labels: readonly string[] = []): Uin
 };
 
 /**
- * Serialize a store (graph + pending writes) into snapshot bytes. `crypto`
+ * Serialize a store (graph + schema) into snapshot bytes. `crypto`
  * chooses the at-rest posture: `{ key }` to encrypt (compress-then-encrypt) or
  * `{ unencrypted: true }` to persist plaintext deliberately. Ephemeral nodes
  * (`meta.ephemeralLabels`) are stripped so presence never persists.
@@ -403,30 +424,27 @@ export const encodeSnapshot = async (
   crypto: SnapshotCrypto,
 ): Promise<Uint8Array> => {
   const key = resolveKey(crypto);
+  // Everything up to the first `await` runs synchronously, so the journal
+  // position and the graph below are read in the same tick: no write can land
+  // between them and be counted in one but not the other.
   const header: SnapshotHeader = {
     formatVersion: FORMAT_VERSION,
     schemaVersion: meta.schemaVersion,
     userId: meta.userId,
     serverCursor: meta.serverCursor ?? '',
     collections: meta.collections ?? [],
+    journalSeq: meta.journal?.nextSeq ?? 0,
   };
   const encoder = new TextEncoder();
   const headerBytes = encoder.encode(JSON.stringify(header));
 
   const ndjson = stripEphemeral(store.graph.toNdjson(), meta.ephemeralLabels);
-  const writesBytes = encoder.encode(JSON.stringify(meta.pendingWrites ?? []));
   // The active schema (constraints/validators/invariants/indexes) — read straight
   // from the engine, the single source of truth, so it can never drift from the
   // data it constrains. NDJSON stays data-only; schema rides its own section.
   const schemaBytes = encoder.encode(JSON.stringify(store.graph.dumpSchema()));
   let payload = await pipeThrough(
-    concat(
-      u32le(ndjson.byteLength),
-      ndjson,
-      u32le(writesBytes.byteLength),
-      writesBytes,
-      schemaBytes,
-    ),
+    concat(u32le(ndjson.byteLength), ndjson, schemaBytes),
     new CompressionStream('gzip'),
   );
 
@@ -476,7 +494,8 @@ export const peekHeader = (bytes: Uint8Array): SnapshotHeader | null => {
 
     return typeof header.formatVersion === 'number' &&
       typeof header.schemaVersion === 'string' &&
-      typeof header.userId === 'string'
+      typeof header.userId === 'string' &&
+      typeof header.journalSeq === 'number'
       ? header
       : null;
   } catch {
@@ -532,45 +551,14 @@ export const decodeSnapshot = async (
     const innerView = new DataView(inner.buffer, inner.byteOffset, inner.byteLength);
     const ndjsonLen = innerView.getUint32(0, true);
     const ndjson = inner.subarray(4, 4 + ndjsonLen);
-    // v3 layout: after the NDJSON, a u32-framed pending-writes section, then the
-    // schema-ops section runs to the end. (v2 had writes run to the end with no
-    // frame — but a v2 snapshot is already rejected by the formatVersion check.)
-    const writesLen = innerView.getUint32(4 + ndjsonLen, true);
-    const writesStart = 8 + ndjsonLen;
-    const decoder = new TextDecoder();
-    const writesJson = decoder.decode(inner.subarray(writesStart, writesStart + writesLen));
+    // v4 layout: the schema-ops section runs from the end of the NDJSON to the end.
     const schema = JSON.parse(
-      decoder.decode(inner.subarray(writesStart + writesLen)),
+      new TextDecoder().decode(inner.subarray(4 + ndjsonLen)),
     ) as SchemaOp[];
-    const raw = JSON.parse(writesJson) as {
-      text?: string;
-      gql?: string;
-      lang?: 'gql' | 'gremlin';
-      params?: QueryParams;
-    }[];
-
-    if (!Array.isArray(raw)) {
-      return null;
-    }
-
-    // Normalize to SyncWrite, tolerating pre-`lang` snapshots that stored the
-    // write text under `gql` — so offline edits queued before an upgrade aren't
-    // dropped on warm boot. A write with NEITHER key (a truncated or hand-edited
-    // snapshot) is dropped here: letting `text: undefined` through would poison
-    // the write-back queue on warm boot (the push fails forever under a
-    // park-don't-drop retry policy) instead of failing at decode time.
-    const pendingWrites: SyncWrite[] = raw
-      .filter((w) => typeof (w.text ?? w.gql) === 'string')
-      .map((w) => ({
-        text: w.text ?? (w.gql as string),
-        ...(w.lang === 'gremlin' ? { lang: 'gremlin' as const } : {}),
-        ...(w.params !== undefined ? { params: w.params } : {}),
-      }));
 
     return {
       header,
       ndjson: ndjson.slice(),
-      pendingWrites,
       schema: Array.isArray(schema) ? schema : [],
     };
   } catch {
@@ -612,7 +600,7 @@ export type SnapshotStore = {
   save: (store: Store, meta: SnapshotSaveMeta) => Promise<void>;
   /** Read + validate the latest snapshot, or `null` to cold-boot. */
   load: (expect: SnapshotExpectation) => Promise<Snapshot | null>;
-  /** Drop the persisted snapshot. */
+  /** Drop the persisted snapshot. The write journal is untouched. */
   clear: () => Promise<void>;
 };
 
@@ -650,7 +638,12 @@ export const createSnapshotStore = (config: {
   return {
     durable: key !== undefined,
     save: async (store, meta) => {
-      await storage.write(await encodeSnapshot(store, meta, crypto));
+      const bytes = await encodeSnapshot(store, meta, crypto);
+      // The journal must cover every write this snapshot contains before the
+      // snapshot lands; otherwise a crash between the two leaves a write in the
+      // graph that no journal will ever send upstream.
+      await meta.journal?.flush();
+      await storage.write(bytes);
     },
     load: (expect) => readSnapshot(storage, expect, crypto),
     clear: () => storage.delete(),

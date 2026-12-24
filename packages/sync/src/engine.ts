@@ -36,6 +36,7 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 import type { QueryParams, Store } from '@lenke/native';
 
 import { createSyncHost, type SyncHost, type SyncHostOptions } from './host.js';
+import type { WriteJournal } from './journal.js';
 import { runWrite, toWireError, type SyncWrite, type WireError } from './protocol.js';
 
 export type { SyncWrite } from './protocol.js';
@@ -114,6 +115,18 @@ export type SyncEngineOptions = {
    * so they re-enqueue for upstream without re-applying locally.
    */
   initialWrites?: readonly SyncWrite[];
+  /**
+   * Pending writes restored from the journal that the snapshot's graph does NOT
+   * contain (made after it was taken). Applied to the store, in order, then
+   * queued behind `initialWrites`. `openWriteJournal` computes both lists.
+   */
+  replayWrites?: readonly SyncWrite[];
+  /**
+   * The durable write journal (`openWriteJournal`). The engine appends each write
+   * it queues and settles each one upstream acks or drops, so the journal always
+   * mirrors the queue. Restored writes are already in it and are not appended.
+   */
+  journal?: Pick<WriteJournal, 'append' | 'settle'>;
   /** Where local writes replicate to. Omit for a local-only engine. */
   upstream?: {
     push: (write: SyncWrite) => Promise<void>;
@@ -128,11 +141,10 @@ export type SyncEngineOptions = {
    * Backpressure cap on the write-back queue (default 1000). When the queue is
    * full, `mutate` REFUSES the write (a coded `E_RESOURCE_EXHAUSTED` throw,
    * before the optimistic local apply) rather than growing without bound — a
-   * runaway write loop hits a wall instead of an infinite queue, and every
-   * queued write stops bloating each snapshot. Sized for human-scale offline
-   * editing; raise it if your app legitimately batches more. Restored
-   * `initialWrites` are exempt (they are truth already applied to the
-   * snapshot's graph); the cap gates NEW writes only.
+   * runaway write loop hits a wall instead of an infinite queue (and an
+   * unbounded journal). Sized for human-scale offline editing; raise it if your
+   * app legitimately batches more. Restored `initialWrites` and `replayWrites`
+   * are exempt (they are truth from the journal); the cap gates NEW writes only.
    */
   maxPendingWrites?: number;
   /**
@@ -194,7 +206,7 @@ export type SyncEngine = {
   ingest: (writes: readonly SyncWrite[]) => void;
   /** Queued-or-in-flight write count (feeds the status message). */
   pendingWrites: () => number;
-  /** The queue's current contents — persist these in the snapshot. */
+  /** The queue's current contents, oldest first (the journal persists them). */
   queuedWrites: () => readonly SyncWrite[];
   /** Loads and queue-length changes re-notify here (hosts refresh on it). */
   onChange: (cb: () => void) => () => void;
@@ -539,9 +551,27 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
 
   // ---- write-back ------------------------------------------------------
 
-  // Restored writes re-enqueue as-is: their effects are already in the
-  // snapshot's graph, they just never reached upstream.
-  const queue: SyncWrite[] = [...(options.initialWrites ?? [])];
+  // Restored writes re-enqueue as-is: the initial ones' effects are already in
+  // the snapshot's graph; the replayed ones are applied here first, in order,
+  // because they were made after it. Both are already in the journal.
+  const { journal } = options;
+  const replay = options.replayWrites ?? [];
+
+  if (replay.length > 0) {
+    store.mutate((g) => {
+      for (const w of replay) {
+        try {
+          runWrite(g, w);
+        } catch {
+          // It applied once, on this same state plus whatever was ingested
+          // since. If it no longer does locally, upstream is still the arbiter:
+          // keep it queued and let the push settle it.
+        }
+      }
+    });
+  }
+
+  const queue: SyncWrite[] = [...(options.initialWrites ?? []), ...replay];
   let pumping = false;
 
   // Side-channel callbacks (a user `onWriteError`, and `notifyChange` → host
@@ -598,6 +628,7 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
         }
 
         queue.shift();
+        journal?.settle();
         safeNotify();
       }
     } finally {
@@ -640,6 +671,7 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
     // Version-gated enqueue: a write that changed nothing replicates nothing.
     if (upstream && store.version !== before) {
       queue.push(write);
+      journal?.append(write);
       notifyChange();
       void pump();
     }

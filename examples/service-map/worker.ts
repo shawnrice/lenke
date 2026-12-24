@@ -18,6 +18,7 @@ import {
   createReconnectingClient,
   createSnapshotStore,
   createSyncEngine,
+  openWriteJournal,
   serveSharedWorker,
   type CollectionDefinition,
   type SyncWrite,
@@ -48,6 +49,13 @@ const boot = async () => {
   // real app hands a per-user CryptoKey ({ key }) → sealed + durable on disk.
   const snapshots = createSnapshotStore({ filename: 'service-map.lnks' });
   const snap = await snapshots.load({ schemaVersion: SCHEMA_VERSION, userId: USER_ID });
+  // Unsynced writes live in their own journal, split against the snapshot: the
+  // ones it already holds re-queue, the ones made after it replay.
+  const { journal, initialWrites, replayWrites } = await openWriteJournal({
+    filename: 'service-map.journal',
+    userId: USER_ID,
+    snapshot: snap,
+  });
 
   const backend = await createWasmEngineBackend(fetch(wasmUrl));
   const store = createStore(
@@ -143,7 +151,9 @@ const boot = async () => {
       name: 'services',
       scope: { cluster },
     })),
-    initialWrites: snap?.pendingWrites ?? [],
+    journal,
+    initialWrites,
+    replayWrites,
     // `pushWrite` forwards the whole SyncWrite — text, params, AND lang —
     // together, so a Gremlin write can't lose its language and get parsed as
     // GQL on the server (which would park it in the queue forever).
@@ -151,30 +161,26 @@ const boot = async () => {
     retry: { attempts: Number.MAX_SAFE_INTEGER, baseMs: 500, maxMs: 5000 }, // outage ≠ poison: park, don't drop
   });
 
-  // Snapshot on a debounce whenever anything moved (version, queue, loads).
-  // "Moved" = the version OR the queue length changed since the last save —
-  // every enqueue bumps the version (writes are version-gated) and every drain
-  // drops the count, so the pair captures all queue movement. Comparing against
-  // the last SAVE (not `> 0`) matters: a stuck offline queue would otherwise
-  // re-encode the entire graph every tick for the whole outage.
+  // Snapshot on a debounce whenever the graph moved. The queue no longer needs
+  // a snapshot (the journal persists it on every change), so a stuck offline
+  // queue costs nothing here. Comparing against the last SAVE matters: it keeps
+  // an idle graph from re-encoding every tick.
   let lastSaved = -1;
-  let lastSavedPending = -1;
   const save = async (): Promise<void> => {
     const loaded = CLUSTERS.filter(
       (c) => engine.collectionState('services', { cluster: c }) === 'complete',
     );
     lastSaved = store.version;
-    lastSavedPending = engine.pendingWrites();
     await snapshots.save(store, {
       schemaVersion: SCHEMA_VERSION,
       userId: USER_ID,
       collections: loaded,
-      pendingWrites: engine.queuedWrites(),
+      journal,
     });
   };
 
   setInterval(() => {
-    if (store.version !== lastSaved || engine.pendingWrites() !== lastSavedPending) {
+    if (store.version !== lastSaved) {
       void save();
     }
   }, 3000);

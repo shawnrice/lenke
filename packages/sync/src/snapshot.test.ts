@@ -1,15 +1,15 @@
 // Proves the warm-boot layer honors its load-bearing rule — the snapshot is
 // warmth, never truth: every failure mode (tamper, truncation, wrong key,
 // version/user mismatch, garbage bytes) reads as ABSENT and the caller cold
-// boots. Plus the one exception: the pending-write queue rides the snapshot
-// and resumes replication on boot. Run: bun test packages/sync/src/snapshot.test.ts
+// boots. The pending-write queue is NOT in the snapshot: it lives in the write
+// journal (journal.test.ts), and the warm-boot suite here proves the two meet.
+// Run: bun test packages/sync/src/snapshot.test.ts
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 
 import { createStore, graphFromNdjson, type Store } from '@lenke/native';
 import { createFfiEngineBackend } from '@lenke/native/ffi-engine';
 
-import { createSyncEngine, type SyncWrite } from './engine.js';
 import {
   createSnapshotStore,
   decodeSnapshot,
@@ -69,16 +69,15 @@ const KEY_BYTES = new Uint8Array(32).map((_, i) => i * 7 + 1);
 const PLAIN = { unencrypted: true } as const;
 
 suite('@lenke/sync snapshot · codec', () => {
-  test('plaintext round-trip: graph, header, and queue survive', async () => {
+  test('plaintext round-trip: graph and header survive', async () => {
     const store = newStore();
-    const writes: SyncWrite[] = [{ text: 'INSERT (:Person {name: $n})', params: { n: 'queued' } }];
     const bytes = await encodeSnapshot(
       store,
       {
         ...EXPECT,
         serverCursor: 'cursor-42',
         collections: ['people'],
-        pendingWrites: writes,
+        journal: { nextSeq: 7, flush: () => Promise.resolve() },
       },
       PLAIN,
     );
@@ -86,13 +85,13 @@ suite('@lenke/sync snapshot · codec', () => {
     const snap = await decodeSnapshot(bytes, EXPECT, PLAIN);
     expect(snap).not.toBeNull();
     expect(snap!.header).toMatchObject({
-      formatVersion: 3,
+      formatVersion: 4,
       schemaVersion: 'v1',
       userId: 'shawn',
       serverCursor: 'cursor-42',
       collections: ['people'],
+      journalSeq: 7, // the journal position, stamped at encode time
     });
-    expect(snap!.pendingWrites).toEqual(writes);
 
     // The NDJSON payload actually reconstructs the graph.
     const restored = newStore(new TextDecoder().decode(snap!.ndjson));
@@ -135,24 +134,6 @@ suite('@lenke/sync snapshot · codec', () => {
     expect(decodeSnapshot(bytes, EXPECT, {} as { unencrypted: true })).rejects.toThrow(
       /refusing to silently write/,
     );
-  });
-
-  test('legacy and malformed persisted writes normalize safely', async () => {
-    const store = newStore();
-    // Simulate a pre-`lang` snapshot ({gql}) and a corrupted write (neither
-    // key) riding in the persisted queue — the cast models old/damaged bytes.
-    const persisted = [
-      { gql: 'INSERT (:Person {name: $n})', params: { n: 'legacy' } },
-      { params: { n: 'garbage' } }, // no text, no gql → must be dropped
-      { text: "g.addV('Person')", lang: 'gremlin' },
-    ] as unknown as SyncWrite[];
-    const bytes = await encodeSnapshot(store, { ...EXPECT, pendingWrites: persisted }, PLAIN);
-
-    const snap = await decodeSnapshot(bytes, EXPECT, PLAIN);
-    expect(snap!.pendingWrites).toEqual([
-      { text: 'INSERT (:Person {name: $n})', params: { n: 'legacy' } }, // gql → text
-      { text: "g.addV('Person')", lang: 'gremlin' }, // lang survives
-    ]); // the text-less write is gone, not { text: undefined } poisoning the queue
   });
 
   test('encrypted round-trip; wrong key and missing key read as absent', async () => {
@@ -328,65 +309,7 @@ suite('@lenke/sync snapshot · createSnapshotStore (keyed routing)', () => {
   });
 });
 
-suite('@lenke/sync snapshot · warm boot', () => {
-  test('save → boot: graph, completeness, cursor, and queue all resume', async () => {
-    // Session 1: a loaded engine with one write stuck in the queue.
-    const held: SyncWrite[] = [];
-    const session1 = createSyncEngine({
-      store: newStore(),
-      collections: { people: { labels: ['Person'], load: () => Promise.resolve([]) } },
-      initiallyComplete: ['people'],
-      upstream: { push: () => new Promise(() => {}) }, // upstream never answers
-    });
-    session1.mutate('INSERT (:Person {name: $n})', { n: 'offline-edit' });
-    expect(session1.pendingWrites()).toBe(1);
-
-    const storage = memorySnapshotStorage();
-    await storage.write(
-      await encodeSnapshot(
-        session1.store,
-        {
-          ...EXPECT,
-          serverCursor: 'resume-here',
-          collections: ['people'],
-          pendingWrites: session1.queuedWrites(),
-        },
-        PLAIN,
-      ),
-    );
-
-    // Session 2 (the "reload"): boot from the snapshot.
-    const snap = await readSnapshot(storage, EXPECT, PLAIN);
-    expect(snap).not.toBeNull();
-    expect(snap!.header.serverCursor).toBe('resume-here'); // the app resumes its stream here
-
-    const store2 = newStore(new TextDecoder().decode(snap!.ndjson));
-    const session2 = createSyncEngine({
-      store: store2,
-      collections: { people: { labels: ['Person'], load: () => Promise.resolve([]) } },
-      initiallyComplete: snap!.header.collections,
-      initialWrites: snap!.pendingWrites,
-      upstream: {
-        push: (w) => {
-          held.push(w);
-
-          return Promise.resolve();
-        },
-      },
-    });
-
-    // The optimistic edit is IN the graph (not replayed, not lost)…
-    expect(store2.graph.vertexCount).toBe(3);
-    // …the collection is warm (no demand-fill)…
-    expect(session2.isComplete(['Person'])).toBe(true);
-    // …and the stranded write resumes replication immediately.
-    await new Promise((r) => {
-      setTimeout(r, 10);
-    });
-    expect(held).toEqual([{ text: 'INSERT (:Person {name: $n})', params: { n: 'offline-edit' } }]);
-    expect(session2.pendingWrites()).toBe(0);
-  });
-});
+// The warm-boot round trip (snapshot + journal + engine) lives in journal.test.ts.
 
 // A snapshot carries the graph's schema (constraints/validators/invariants/indexes)
 // in its own section — data NDJSON can't — so a COLD BOOT restores a graph that
@@ -402,7 +325,7 @@ suite('@lenke/sync snapshot · schema restore', () => {
       g.query("_MERGE (u:User {email: 'a@b.com', age: 30})");
     });
 
-    const bytes = await encodeSnapshot(store, { ...EXPECT, pendingWrites: [] }, PLAIN);
+    const bytes = await encodeSnapshot(store, EXPECT, PLAIN);
     const snap = await decodeSnapshot(bytes, EXPECT, PLAIN);
     expect(snap).not.toBeNull();
     // The schema section decoded as structured ops (not write-language text).
@@ -438,7 +361,7 @@ suite('@lenke/sync snapshot · schema restore', () => {
 
   test('a schema-less graph round-trips with an empty schema section', async () => {
     const store = newStore(); // two Persons, no constraints
-    const bytes = await encodeSnapshot(store, { ...EXPECT, pendingWrites: [] }, PLAIN);
+    const bytes = await encodeSnapshot(store, EXPECT, PLAIN);
     const snap = await decodeSnapshot(bytes, EXPECT, PLAIN);
     expect(snap!.schema).toEqual([]);
     // Data still restores fine through the complete-boot helper.
