@@ -13,9 +13,17 @@ import { type GraphEdge, ServiceGraph } from './ServiceGraph.tsx';
 // wiring: one SharedWorker for the whole origin; this tab is one connection
 // ---------------------------------------------------------------------------
 
+// `?demoKey=<64 hex>&demoServer=<ws url>` is the e2e suite's hook into the
+// durable, encrypted path (see worker.ts); it rides the worker name because the
+// worker URL must stay static for the bundler. Never a pattern for a real key.
+const params = new URLSearchParams(location.search);
+const demo = {
+  key: params.get('demoKey') ?? undefined,
+  server: params.get('demoServer') ?? undefined,
+};
 const worker = new SharedWorker(new URL('../worker.ts', import.meta.url), {
   type: 'module',
-  name: 'lenke-service-map',
+  name: demo.key || demo.server ? `lenke-service-map#${JSON.stringify(demo)}` : 'lenke-service-map',
 });
 
 // `connectSharedWorker` wires the port both ways AND installs the tab-side

@@ -9,8 +9,8 @@
 //
 // Offline is not a special mode: while the socket is down, upstream.push
 // simply doesn't settle — the engine's write stays queued (and counted in
-// every tab's status bar), OPFS snapshots keep it across reloads, and the
-// queue drains on reconnect.
+// every tab's status bar) and the queue drains on reconnect. Whether it also
+// survives the worker exiting depends on the key: see `boot` below.
 
 import { createStore, graphFromNdjson } from '@lenke/native';
 import { createWasmEngineBackend } from '@lenke/native/wasm-engine';
@@ -18,6 +18,7 @@ import {
   createReconnectingClient,
   createSnapshotStore,
   createSyncEngine,
+  importSnapshotKey,
   openWriteJournal,
   serveSharedWorker,
   type CollectionDefinition,
@@ -28,9 +29,27 @@ import {
 import wasmUrl from '../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm?url';
 import { CLUSTERS } from './datagen.ts';
 
-const SERVER_URL = 'ws://localhost:8787';
 const SCHEMA_VERSION = 'service-map-v1';
 const USER_ID = 'demo'; // a real app: the authenticated user, + a key for AES-GCM
+
+// A test hook, not a pattern: the tab may put a hex AES key and a server URL in
+// the worker's name (see main.tsx), so the e2e suite can run the durable,
+// encrypted path and an offline session. A real app delivers the key at login,
+// over the port, and never puts it in a URL.
+const demoOptions = ((): { key?: string; server?: string } => {
+  const name = (globalThis as { name?: string }).name ?? '';
+  const at = name.indexOf('#');
+
+  try {
+    return at < 0 ? {} : (JSON.parse(name.slice(at + 1)) as { key?: string; server?: string });
+  } catch {
+    return {};
+  }
+})();
+const SERVER_URL = demoOptions.server ?? 'ws://localhost:8787';
+
+const hexBytes = (hex: string): Uint8Array =>
+  Uint8Array.from(hex.match(/../g) ?? [], (h) => Number.parseInt(h, 16));
 
 // ---------------------------------------------------------------------------
 // boot
@@ -43,17 +62,22 @@ const USER_ID = 'demo'; // a real app: the authenticated user, + a key for AES-G
 // callback below — open a socket, wire its lifecycle, hand back send/close.
 
 const boot = async () => {
-  // Demo data, no login → no key, so snapshots stay in memory and never touch
-  // OPFS. This is a SharedWorker, so that memory warms every tab across reloads
-  // for as long as the worker lives (closing every tab drops it → cold boot). A
-  // real app hands a per-user CryptoKey ({ key }) → sealed + durable on disk.
-  const snapshots = createSnapshotStore({ filename: 'service-map.lnks' });
+  // Demo data, no login → normally no key. Without one the snapshot store and the
+  // journal keep their bytes in memory and never touch OPFS, and since `boot`
+  // runs once per worker, nothing ever reads them back: they persist nothing.
+  // A reload looks warm only because the SharedWorker outlives the tab while any
+  // other tab is open; close them all and the next visit is cold, unsynced
+  // writes included. With a key (a real app's per-user CryptoKey, or the e2e
+  // hook above) both are sealed and written to OPFS, and they survive.
+  const key = demoOptions.key ? await importSnapshotKey(hexBytes(demoOptions.key)) : undefined;
+  const snapshots = createSnapshotStore({ filename: 'service-map.lnks', key });
   const snap = await snapshots.load({ schemaVersion: SCHEMA_VERSION, userId: USER_ID });
   // Unsynced writes live in their own journal, split against the snapshot: the
   // ones it already holds re-queue, the ones made after it replay.
   const { journal, initialWrites, replayWrites } = await openWriteJournal({
     filename: 'service-map.journal',
     userId: USER_ID,
+    key,
     snapshot: snap,
   });
 
