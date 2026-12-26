@@ -54,7 +54,19 @@ export {
   type Row,
   type SchemaOp,
 } from './graph.js';
-export { createStore, inferDeps, type Store, type LiveQuery } from './store.js';
+export {
+  createStackedGraph,
+  type BaseGraph,
+  type EdgeData,
+  type ElementData,
+  type ElementIds,
+  type ElementPatch,
+  type NodeData,
+  type OpenTransaction,
+  type StackedGraph,
+  type StackedTx,
+} from './stacked.js';
+export { createStore, inferDeps, type LiveQuery, type StackedStore, type Store } from './store.js';
 // The engine-backed builder + thin ABI shape, re-exported so an out-of-tree host
 // (the `@lenke/node` napi adapter) can drive the same `Backend`-assembling logic
 // over its own `lnk_*` transport instead of reimplementing it.

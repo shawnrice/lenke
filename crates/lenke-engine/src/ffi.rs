@@ -225,6 +225,9 @@ fn run_algo_command(
         }
         None
     });
+    if write_prop.is_some() {
+        base_only(store, "an algorithm's `writeProperty`")?;
+    }
     if let Some(prop) = &write_prop {
         for (node, val) in &results {
             store.set_prop(*node, prop, val.clone());
@@ -256,6 +259,33 @@ fn prepared_handle(input: Option<&str>) -> Result<u64, String> {
         return Err("prepared_free payload must be a JSON object".into());
     };
     parse_handle_field(&fields)
+}
+
+/// Refuse `what` on a stacked store unless its base is being written.
+fn base_only(store: &Store, what: &str) -> Result<(), String> {
+    if store.stack().is_some_and(|s| !s.in_base()) {
+        return Err(format!(
+            "E_INVALID_GRAPH_OP: {what} on a stacked graph is only possible inside base()"
+        ));
+    }
+    Ok(())
+}
+
+/// Report a parse failure. It is `E_SYNTAX` unless the message carries a more specific code as a prefix: an unknown
+/// function, a supplied-but-missing `$param`, a static type error, a `math()` failure. `E_NOT_IMPLEMENTED` is valid
+/// syntax the parser sees and declines: coding it `E_SYNTAX` would tell the user they made a typo when they did not.
+fn set_parse_error(e: &str) {
+    const CODED: &[&str] = &[
+        "E_UNKNOWN_FUNCTION",
+        "E_MISSING_PARAMETER",
+        "E_INVALID_VALUE",
+        "E_RESOURCE_EXHAUSTED",
+        "E_NOT_IMPLEMENTED",
+    ];
+    match e.split_once(": ") {
+        Some((code, rest)) if CODED.contains(&code) => crate::ffi_error::set(code, rest),
+        _ => crate::ffi_error::set("E_SYNTAX", e),
+    }
 }
 
 /// Report a write/eval error on the error channel with its canonical wire code.
@@ -502,6 +532,7 @@ pub unsafe extern "C" fn lnk_close(s: *mut Store) {
 }
 
 /// Deep-copy a `Store`: what a read sees now, with no transaction open even if `s` has one. Null on error.
+/// A STACKED store is copied whole, still stacked: finish with the `stack` command's `flatten`.
 ///
 /// # Safety
 /// `s` must be a valid handle (or null).
@@ -513,7 +544,13 @@ pub unsafe extern "C" fn lnk_clone(s: *const Store) -> *mut Store {
         crate::ffi_error::set("E_FFI", "null store handle");
         return std::ptr::null_mut();
     };
-    Box::into_raw(Box::new(store.copy_visible()))
+    // A stacked store is copied with its stack, so the host can then say what to keep (`stack` op `flatten`).
+    let copy = if store.is_stacked() {
+        store.clone()
+    } else {
+        store.copy_visible()
+    };
+    Box::into_raw(Box::new(copy))
 }
 
 /// Set a resource limit by its stable [`ConfigId`](crate::store::ConfigId). Returns
@@ -682,27 +719,7 @@ pub unsafe extern "C" fn lnk_query(
             let plan = match guarded(|| crate::parse_cache::parse_for_run(q, &params, max_depth)) {
                 Ok(plan) => plan,
                 Err(e) => {
-                    // A genuine parse error is E_SYNTAX; a more specific code carried as a
-                    // prefix (unknown function, a supplied-but-missing `$param`, or a
-                    // static boolean-context type error from the plan-time check) is routed
-                    // to its own wire code.
-                    if let Some(rest) = e.strip_prefix("E_UNKNOWN_FUNCTION: ") {
-                        crate::ffi_error::set("E_UNKNOWN_FUNCTION", rest);
-                    } else if let Some(rest) = e.strip_prefix("E_MISSING_PARAMETER: ") {
-                        crate::ffi_error::set("E_MISSING_PARAMETER", rest);
-                    } else if let Some(rest) = e.strip_prefix("E_INVALID_VALUE: ") {
-                        crate::ffi_error::set("E_INVALID_VALUE", rest);
-                    } else if let Some(rest) = e.strip_prefix("E_RESOURCE_EXHAUSTED: ") {
-                        crate::ffi_error::set("E_RESOURCE_EXHAUSTED", rest);
-                    } else if let Some(rest) = e.strip_prefix("E_NOT_IMPLEMENTED: ") {
-                        // RECOGNIZED but unbuilt — valid syntax the parser sees and
-                        // declines. Coding it `E_SYNTAX` would tell the user they
-                        // made a typo when they did not, and `E_UNSUPPORTED` would
-                        // say it is never coming.
-                        crate::ffi_error::set("E_NOT_IMPLEMENTED", rest);
-                    } else {
-                        crate::ffi_error::set("E_SYNTAX", &e);
-                    }
+                    set_parse_error(&e);
                     return std::ptr::null_mut();
                 }
             };
@@ -730,22 +747,7 @@ pub unsafe extern "C" fn lnk_query(
             let plan = match guarded(|| crate::parse_cache::parse_gremlin_for_run(q)) {
                 Ok(plan) => plan,
                 Err(e) => {
-                    // A genuine parse error is E_SYNTAX; a more specific code carried as a
-                    // prefix routes to its own wire code: an unknown function name (caught
-                    // while resolving the call), or a math() evaluation failure (unknown
-                    // function/variable/malformed expression) which is a value error to
-                    // match the pure-TS engine.
-                    if let Some(rest) = e.strip_prefix("E_UNKNOWN_FUNCTION: ") {
-                        crate::ffi_error::set("E_UNKNOWN_FUNCTION", rest);
-                    } else if let Some(rest) = e.strip_prefix("E_INVALID_VALUE: ") {
-                        crate::ffi_error::set("E_INVALID_VALUE", rest);
-                    } else if let Some(rest) = e.strip_prefix("E_RESOURCE_EXHAUSTED: ") {
-                        crate::ffi_error::set("E_RESOURCE_EXHAUSTED", rest);
-                    } else if let Some(rest) = e.strip_prefix("E_NOT_IMPLEMENTED: ") {
-                        crate::ffi_error::set("E_NOT_IMPLEMENTED", rest);
-                    } else {
-                        crate::ffi_error::set("E_SYNTAX", &e);
-                    }
+                    set_parse_error(&e);
                     return std::ptr::null_mut();
                 }
             };
@@ -794,6 +796,10 @@ pub unsafe extern "C" fn lnk_tx(s: *mut Store, action: u8) -> i32 {
         crate::ffi_error::set("E_FFI", "null store handle");
         return -1;
     };
+    if store.is_stacked() {
+        set_exec_error(&crate::stack::tx_control_refused());
+        return -1;
+    }
     match action {
         0 => {
             // A query can have opened one (`START TRANSACTION`), which the host's own depth does not show.
@@ -842,6 +848,10 @@ pub unsafe extern "C" fn lnk_schema_apply(
         crate::ffi_error::set("E_FFI", "null store handle or non-UTF-8 payload");
         return -1;
     };
+    if let Err(e) = base_only(store, "a schema change") {
+        set_exec_error(&e);
+        return -1;
+    }
     use crate::schema_op::SchemaError;
     // The exec layer is the single schema entry point: it handles validator /
     // invariant ops (which need the query evaluator) and delegates the rest. Behind a
@@ -1021,6 +1031,10 @@ pub unsafe extern "C" fn lnk_command(
                 crate::ffi_error::set("E_FFI", "merge requires an NDJSON payload as input");
                 return std::ptr::null_mut();
             };
+            if let Err(e) = base_only(store, "a bulk merge") {
+                set_exec_error(&e);
+                return std::ptr::null_mut();
+            }
             // A bare auto-commit merge must be a CHECKED transaction, exactly like an
             // auto-commit INSERT: wrap it so the deferred declared-constraint checks run
             // against the merged graph and a violation rolls the WHOLE merge back. Without
@@ -1256,7 +1270,26 @@ pub unsafe extern "C" fn lnk_command(
             match guarded(|| run_algo_command(store, &fields)) {
                 Ok(json) => unsafe { out_string(json, out_len) },
                 Err(e) => {
-                    crate::ffi_error::set("E_INVALID_VALUE", &e);
+                    set_exec_error(&e);
+                    std::ptr::null_mut()
+                }
+            }
+        }
+        // Stacked transactions (`crate::stack`): one JSON op in, JSON out.
+        "stack" => {
+            let Some(text) = input else {
+                crate::ffi_error::set("E_FFI", "stack requires an {op, …} JSON payload");
+                return std::ptr::null_mut();
+            };
+            match crate::stack::command(store, text) {
+                // SAFETY: out_len is writable per this fn's contract.
+                Ok(json) => unsafe { out_string(json, out_len) },
+                Err(crate::stack::RunError::Parse(e)) => {
+                    set_parse_error(&e);
+                    std::ptr::null_mut()
+                }
+                Err(crate::stack::RunError::Exec(e)) => {
+                    set_exec_error(&e);
                     std::ptr::null_mut()
                 }
             }

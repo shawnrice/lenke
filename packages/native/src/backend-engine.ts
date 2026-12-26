@@ -351,6 +351,7 @@ export const buildEngineBackend = (abi: EngineAbi): Backend => {
     beginTransaction: (handle) => abi.tx(handle, TX_BEGIN),
     commitTransaction: (handle) => abi.tx(handle, TX_COMMIT),
     rollbackTransaction: (handle) => abi.tx(handle, TX_ROLLBACK),
+    stack: (handle, op) => abi.command(handle, 'stack', op),
 
     vertexIndexes: (handle) => indexKeys(abi.schemaDump(handle), 'vertex'),
     edgeIndexes: (handle) => indexKeys(abi.schemaDump(handle), 'edge'),

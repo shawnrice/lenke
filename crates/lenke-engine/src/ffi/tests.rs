@@ -688,3 +688,34 @@ fn beginning_twice_is_a_coded_error() {
         lnk_close(s);
     }
 }
+
+/// The host copies a stacked graph in two steps, `lnk_clone` and then `flatten`, so the first must keep the stack.
+#[test]
+fn a_stacked_copy_is_flattened_to_its_base_or_to_what_is_visible() {
+    unsafe {
+        let s = lnk_open(std::ptr::null(), 0, 0, 1);
+        let stack = |s: *mut Store, op: &str| {
+            let mut len = 0;
+            let p =
+                crate::ffi::lnk_command(s, "stack".as_ptr(), 5, op.as_ptr(), op.len(), &mut len);
+            assert!(!p.is_null(), "{op}");
+            lnk_free(p, len);
+        };
+        stack(s, r#"{"op":"enable"}"#);
+        stack(s, r#"{"op":"begin"}"#);
+        stack(
+            s,
+            r#"{"op":"run","lang":"gql","text":"INSERT (:P {id: 'a'})"}"#,
+        );
+        stack(s, r#"{"op":"end","keep":true}"#);
+        for (base, nodes) in [(true, 0), (false, 1)] {
+            let copy = lnk_clone(s);
+            stack(copy, &format!(r#"{{"op":"flatten","base":{base}}}"#));
+            assert_eq!(lnk_stat(copy, 0), nodes);
+            assert_eq!(lnk_tx(copy, 0), 0, "the copy is an ordinary graph");
+            lnk_close(copy);
+        }
+        assert_eq!(lnk_stat(s, 0), 1);
+        lnk_close(s);
+    }
+}

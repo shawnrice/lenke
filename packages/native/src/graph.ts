@@ -203,7 +203,7 @@ const isRowSet = (doc: unknown): doc is RowSetJson =>
   Array.isArray((doc as RowSetJson).columns) &&
   Array.isArray((doc as RowSetJson).rows);
 
-const decodeRows = (payload: Uint8Array | string): Row[] => {
+export const decodeRows = (payload: Uint8Array | string): Row[] => {
   const doc = parseJson(payload, 'query');
 
   if (!isRowSet(doc)) {
@@ -263,7 +263,7 @@ export type QueryParams = Record<string, unknown>;
  * own `$name`s. Templates own the `$p<n>` namespace — don't hand-write `$p0`
  * inside a template that also has `${}` substitutions.
  */
-const compileGql = (
+export const compileGql = (
   q: string | TemplateStringsArray,
   subs: unknown[],
   clock?: Clock,
@@ -1140,6 +1140,21 @@ const makePrepared = <R extends Row = Row>(
   };
 };
 
+// How `stacked.ts` reaches a graph's handle: through the same freed / busy gate every member uses.
+const liveHandles = new WeakMap<RustGraph, () => GraphHandle>();
+
+export const liveHandle = (graph: RustGraph): GraphHandle => {
+  const live = liveHandles.get(graph);
+
+  if (!live) {
+    throw new LenkeError('lenke: not a graph from attachGraph()', {
+      code: ErrorCode.InvalidGraphOp,
+    });
+  }
+
+  return live();
+};
+
 export const attachGraph = (backend: Backend, handle: GraphHandle): RustGraph => {
   ensureDisposeSymbol(); // so the [Symbol.dispose] key below resolves on any runtime
 
@@ -1414,6 +1429,7 @@ export const attachGraph = (backend: Backend, handle: GraphHandle): RustGraph =>
     [Symbol.dispose]: free,
   };
 
+  liveHandles.set(graph, live);
   reclaim?.register(graph, reclaimThunk(backend, handle, state), token);
 
   return graph;

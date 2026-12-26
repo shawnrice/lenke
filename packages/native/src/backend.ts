@@ -187,6 +187,11 @@ export type Backend = {
   beginTransaction: (handle: GraphHandle) => void;
   commitTransaction: (handle: GraphHandle) => void;
   rollbackTransaction: (handle: GraphHandle) => void;
+  /**
+   * One stacked-transaction operation (`{op: …}` JSON in, JSON out). The vocabulary is in docs/abi.md;
+   * {@link createStackedGraph} is the surface over it.
+   */
+  stack: (handle: GraphHandle, op: string) => Uint8Array;
   /** The currently-indexed vertex / edge property keys (sorted). */
   vertexIndexes: (handle: GraphHandle) => string[];
   edgeIndexes: (handle: GraphHandle) => string[];

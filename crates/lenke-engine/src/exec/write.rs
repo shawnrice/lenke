@@ -276,7 +276,14 @@ pub(super) fn execute_merge(
         None => {
             let props_ref: Vec<(&str, Value)> =
                 props.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            let id = store.add_node(&[label], &props_ref);
+            // As an INSERT: a string `id` is the node's identity, and is refused when taken (item 3753).
+            let id = match insert_node_with_identity(store, &[label], &props_ref) {
+                Ok(id) => id,
+                Err(e) => {
+                    stmt_rollback(store, scope);
+                    return Err(e);
+                }
+            };
             merged_id = id;
             let batch = Batch::of(vec![Col::Nodes(vec![id])]);
             let writes: Result<Vec<(String, Value)>, String> = on_create
@@ -386,13 +393,13 @@ pub(super) fn execute_merge_edge(
 
     let (eid, created) = match existing {
         Some(e) => (e, false),
-        None => {
-            let e = store.add_edge(from, to, etype);
-            for (k, v) in edge_props {
-                store.set_edge_prop(e, k, v.clone());
+        None => match create_edge(store, from, to, etype, edge_props) {
+            Ok(e) => (e, true),
+            Err(e) => {
+                stmt_rollback(store, scope);
+                return Err(e);
             }
-            (e, true)
-        }
+        },
     };
 
     // slot 0 = start node, slot 1 = end node, slot 2 = edge — the disposition
@@ -510,6 +517,7 @@ fn insert_node_with_identity(
         let ext: std::sync::Arc<str> = std::sync::Arc::from(id.as_ref());
         return Ok(store.add_node_with_id(&ext, labels, props));
     }
+    crate::stack::check_insert_id(store)?;
     Ok(store.add_node(labels, props))
 }
 
@@ -532,8 +540,28 @@ fn insert_edge_with_identity(
         let ext: std::sync::Arc<str> = std::sync::Arc::from(id.as_ref());
         store.add_edge_with_id(&ext, from, to, etype)
     } else {
+        crate::stack::check_insert_id(store)?;
         store.add_edge(from, to, etype)
     };
+    for (k, v) in props {
+        store.set_edge_prop(eid, k, v.clone());
+    }
+    Ok(eid)
+}
+
+/// Create an edge for `addE` or an edge `_MERGE`. Those take a string `id` as a plain property and mint the edge's
+/// identity, in both engines, except in a stacked transaction, where a minted one would change on every rerun.
+pub(super) fn create_edge(
+    store: &mut Store,
+    from: u32,
+    to: u32,
+    etype: &str,
+    props: &[(String, Value)],
+) -> Result<u32, String> {
+    if store.is_stacked() {
+        return insert_edge_with_identity(store, from, to, etype, props);
+    }
+    let eid = store.add_edge(from, to, etype);
     for (k, v) in props {
         store.set_edge_prop(eid, k, v.clone());
     }

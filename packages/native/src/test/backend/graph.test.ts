@@ -34,6 +34,7 @@ const countingBackend = (): { backend: Backend; freed: GraphHandle[] } => {
     beginTransaction: () => {},
     commitTransaction: () => {},
     rollbackTransaction: () => {},
+    stack: () => new Uint8Array(),
     vertexIndexes: () => [],
     edgeIndexes: () => [],
     dumpSchema: () => [],

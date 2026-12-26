@@ -40,6 +40,7 @@ const fakeStore = () => {
     beginTransaction: () => {},
     commitTransaction: () => {},
     rollbackTransaction: () => {},
+    stack: () => new Uint8Array(),
     vertexIndexes: () => [],
     edgeIndexes: () => [],
     dumpSchema: () => [],

@@ -17,6 +17,7 @@ behaviour pinned by items 2542–2544 rather than described from intent, and
   (added at item 2542, after ~1,360 lines of this surface turned out to be outside both gates).
 - A handle is an opaque `*mut Store` from `lnk_open` or `lnk_clone`, released with `lnk_close`.
 - `lnk_clone` copies what a read sees at that moment. The copy has no transaction open, even when `s` does.
+  A stacked graph is copied with its stack; finish with the `stack` command's `flatten`.
 - **Fallible calls keep their return for data and report errors out of band.** The data return is
   never an error union, so a binary carrier (Arrow) rides its own channel unaffected.
 - Every fallible entry calls `begin()` on entry, which **clears** any prior report, so a `null` /
@@ -83,7 +84,7 @@ open question rather than settled behaviour.
 ## `lnk_command` — the named-operation channel
 
 A command takes a UTF-8 **name** plus a command-specific payload, so a new operation fills an arm
-rather than exporting a new symbol. **Seven names are implemented:**
+rather than exporting a new symbol. **Eight names are implemented:**
 
 | name               | payload                                                           |
 | ------------------ | ----------------------------------------------------------------- |
@@ -94,6 +95,21 @@ rather than exporting a new symbol. **Seven names are implemented:**
 | `prepared_run`     | `{handle, params}`                                                |
 | `prepared_free`    | `{handle}`                                                        |
 | `algo`             | `{name, config}`                                                  |
+| `stack`            | `{op, …}`, one stacked-transaction operation; returns JSON        |
+
+The `stack` operations are below. [Stacked transactions](design/transactions.md#stacked-transactions) has their rules.
+
+| `op`        | other fields                                                         | returns                                               |
+| ----------- | -------------------------------------------------------------------- | ----------------------------------------------------- |
+| `enable`    | none; makes the graph stacked, for good                              | `{}`                                                  |
+| `begin`     | none                                                                 | `{token}`                                             |
+| `run`       | `lang` (`gql` or `gremlin`), `text`, `params?`                       | what `lnk_query` returns as JSON                      |
+| `end`       | `keep`; `false` discards the transaction                             | `{created: {nodes, edges}, changed: {nodes, edges}}`  |
+| `rollback`  | `token`                                                              | `{hidden: [token, …]}`                                |
+| `baseBegin` | none                                                                 | `{}`                                                  |
+| `write`     | `elements: [{op, type, id, labels?, properties?, from?, to?}, …]`    | `{}`; an element's `op` is `put`, `merge` or `delete` |
+| `baseEnd`   | `commit`, `settles: [token, …]`                                      | `{hidden: [token, …]}`                                |
+| `flatten`   | `base`; makes a clone ordinary, holding the base or all that is seen | `{}`                                                  |
 
 **Reading the two failure codes apart matters:**
 

@@ -538,8 +538,8 @@ fn render_col_into(col: Col, store: &Store, out: &mut [Value], c: usize, ncols: 
 enum StmtScope {
     /// No transaction was open: this scope owns an implicit begin/commit.
     Implicit,
-    /// A transaction was already open: a savepoint at this undo-log mark.
-    Nested(usize),
+    /// A transaction was already open: undo back to this savepoint.
+    Nested(crate::store::Savepoint),
 }
 
 fn stmt_begin(store: &mut Store) -> StmtScope {
@@ -615,6 +615,9 @@ pub(crate) fn run_tx_control(
     kind: TxKind,
     read_only: bool,
 ) -> Result<Rows, String> {
+    if store.is_stacked() {
+        return Err(crate::stack::tx_control_refused());
+    }
     match kind {
         TxKind::Start => {
             if store.in_transaction() {
@@ -651,6 +654,12 @@ pub(crate) fn run_tx_control(
 /// applies. Called by the FFI write path (a read is always allowed). Matches the TS engine's
 /// `enforce_read_only`.
 pub(crate) fn enforce_read_only(store: &Store) -> Result<(), String> {
+    if store.stack().is_some_and(|s| !s.writable()) {
+        return Err(
+            "E_INVALID_GRAPH_OP: write statement rejected: a stacked graph is written through begin() and base()"
+                .into(),
+        );
+    }
     if store.tx_read_only() {
         return Err(
             "E_INVALID_GRAPH_OP: write statement rejected: the active transaction is READ ONLY"
@@ -793,10 +802,7 @@ pub fn execute(plan: &Plan, store: &mut Store) -> Result<Rows, String> {
                     "addE: endpoint out of range or deleted ({from} -> {to})"
                 ));
             }
-            let eid = store.add_edge(*from, *to, etype);
-            for (k, v) in props {
-                store.set_edge_prop(eid, k, v.clone());
-            }
+            write::create_edge(store, *from, *to, etype, props)?;
             Ok(empty_rows())
         }
         Plan::AddVertexStep { tail, .. } => {
@@ -916,11 +922,7 @@ fn write_frontier(plan: &Plan, store: &mut Store) -> Result<Batch, String> {
             drop(batch);
             let mut eids: Vec<u32> = Vec::with_capacity(pairs.len());
             for (f, t) in pairs {
-                let eid = store.add_edge(f, t, etype);
-                for (k, v) in props {
-                    store.set_edge_prop(eid, k, v.clone());
-                }
-                eids.push(eid);
+                eids.push(write::create_edge(store, f, t, etype, props)?);
             }
             Ok(Batch::single(Col::Edges(eids)))
         }

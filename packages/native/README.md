@@ -142,7 +142,27 @@ Pass a plain string only when it is a constant. To build traversal text for some
 
 `createStore(graph)` builds a framework-agnostic store designed for React's `useSyncExternalStore` (the package has no React dependency). `store.liveQuery(text, { deps, params? })` returns a `{ subscribe, getSnapshot }` pair whose snapshot reference is stable until a relevant mutation occurs; `store.mutate(fn)` runs a mutating callback and notifies subscribers only if the graph's `version` actually changed. `deps` is required — the label / edge-type / property-key tokens whose epochs re-run the query (`null` = recompute on any change); `inferDeps(text)` best-effort extracts them from a query string. `params` binds `$name` placeholders safely.
 
-Release the store (and its underlying graph handle) with a `using` binding or an explicit `store[Symbol.dispose]()` — the store has no `free()` method (unlike the raw graph); disposing it frees the graph.
+Release the store with `store.free()` or a `using` binding. Either also frees the graph.
+
+## Stacked transactions
+
+For an application that shows a change before its server has confirmed it. `createStackedGraph(backend, ndjson)` returns a graph that can hold several transactions open at once, on top of a base of confirmed data:
+
+```ts
+import { createStackedGraph } from '@lenke/native';
+
+const graph = createStackedGraph(backend, ndjson);
+
+// Show the change now, and send the call.
+const edit = graph.begin((tx) => tx.query`MATCH (t:Task {id: ${id}}) SET t.status = ${status}`);
+
+// If the call fails, only this change goes away:
+//   edit.rollback();
+// If it succeeds, write what the server returned and drop the guess:
+graph.base((g) => g.merge({ type: 'node', id, properties: { status } }), { settles: [edit] });
+```
+
+An open transaction never becomes part of the base, so `graph.copyBase()` is always safe to save. The rules and costs are in [Stacked transactions](../../docs/design/transactions.md#stacked-transactions).
 
 ## License
 

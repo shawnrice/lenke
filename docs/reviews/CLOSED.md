@@ -134162,6 +134162,33 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3755: BUILT (native engine only) — stacked transactions: several open at once over a base of confirmed data. One server change with 100 one-`SET` transactions open costs 0.21 ms on wasm at 100k nodes / 200k edges
+
+`crates/lenke-engine/src/stack.rs`, the `stack` ABI command, and `createStackedGraph` in `@lenke/native`. Rules, costs and
+the test are in `docs/design/transactions.md`. A model-based fuzzer rebuilds the graph after every step (60,000 seeds pass). All mutants
+that can change an answer are caught. NOT DONE: `()-[r:R {id: $id}]->()` still scans every edge, 6.7 ms per rerun on wasm
+at 200k edges, where naming one endpoint costs nothing measurable. The pure-TS engine has no stacked graph.
+
+## Item 3754: FIXED (STALE LIVE QUERIES, native) — adding or removing a label, and deleting a node or an edge, now move the epoch of every token they touch
+
+A live query with `deps` reruns when one of their epochs moves. Native moved none for `SET n:L` / `REMOVE n:L`, and a
+`DETACH DELETE` moved only the node's labels: not the types of the edges that went with it, nor any property key. So
+such a query kept its old rows. The TS engine moved them all. Edge property keys and secondary types share one mark per
+delete (`edge_delete_version`), because finding which the edge had is what item 3723 removed: a delete can rerun
+a query it did not affect. Cost: 2,000 single deletes +3-4%, deleting all 20k nodes at once 12.7 → 14.5 ms, edge deletes and label writes
+unchanged within noise.
+
+## Item 3753: FIXED (WRONG IDENTITY, native) — `_MERGE (:T {id: 'x'})` creates a node whose id IS `x`, as `INSERT` and the TS engine do
+
+It minted `0` instead, so a later `INSERT` with id `x` was not refused and lookups by id missed the node. An id that is
+taken now raises `E_UNIQUE`.
+
+## Item 3752: FIXED (native process abort) — a failed statement caught inside a transaction no longer leaves its changes in the commit's list
+
+Undoing one statement cut the change list at the UNDO log's length. The two have not been one to one since item 3695, so
+after an unchanged write the list kept entries for elements that no longer existed, and the commit aborted on them. A
+`Savepoint` now records both lengths.
+
 ## Item 3751: FIXED (native memory leak) — undoing an edge INSERT gives its slot back. 2,000,000 rolled-back edge inserts grew RSS by 65-70 MB for good; now 0. Node inserts already did this
 
 `Undo::AddEdge` deleted the edge and left its slot, about 35 bytes plus the id. The undo log replays in reverse, so the undone

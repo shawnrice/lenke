@@ -779,7 +779,7 @@ impl Column {
 /// captured with just enough prior state to reverse it exactly. Applied in
 /// reverse order on rollback, with logging disabled so undos do not re-log.
 /// One change a committed transaction made — the unit of the observation-only CDC
-/// stream. Recorded alongside the undo log (1:1 with each mutation) and handed to
+/// stream. Recorded alongside the undo log (a write that changes nothing is not reported) and handed to
 /// observers AFTER commit, so it can never veto a write. Ids reference the store's
 /// dense node ids / monotonic edge ids.
 #[derive(Clone, Debug, PartialEq)]
@@ -854,6 +854,13 @@ enum Undo {
         labels: Vec<String>,
         props: Vec<(String, bool, Value)>,
     },
+}
+
+/// A point in the open transaction to undo back to (see [`Store::savepoint`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Savepoint {
+    undo: usize,
+    changes: usize,
 }
 
 /// The DECLARATIVE schema captured the first time a schema op runs inside a transaction,
@@ -1433,6 +1440,12 @@ pub struct Store {
     /// from here, so a number is never given to two different data states (item 3749) and `version` alone can key a
     /// cache, here (`count_memo`) and in a host.
     last_version: u64,
+    /// The `version` of the last edge delete, read by [`epoch`](Store::epoch) for every edge property key and secondary
+    /// edge type. Finding which of those the deleted edge had means probing each key's map at a scattered eid, which
+    /// is what made a delete cost 3-4x (item 3723), and moving one too many epochs only reruns a live query.
+    edge_delete_version: u64,
+    /// Stacked transactions (`crate::stack`), for a store built with them.
+    stack: Option<Box<crate::stack::Stack>>,
     /// Item 2794: keyless `count(*)` results of pure topology chains, keyed by the chain's plan text and stamped with
     /// the `version` they were computed at; a stale stamp is a miss. Interior mutability for the same
     /// reason as `etype_loops`: every reader holds `&Store`. Bounded — cleared whole past `COUNT_MEMO_CAP` entries.
@@ -1580,7 +1593,7 @@ pub struct Store {
     undo_key: Option<std::sync::Arc<str>>,
     /// the active transaction's change list (observation-only CDC), `Some` exactly
     /// when a transaction is open; moved to `last_commit` on commit, dropped on
-    /// rollback. Grows 1:1 with the undo log.
+    /// rollback. Shorter than the undo log when a write changed nothing (item 3695).
     changes: Option<Vec<Change>>,
     /// the change list of the MOST RECENT committed transaction — what an observer
     /// reads after a write. Empty until the first commit.
@@ -1594,7 +1607,7 @@ pub struct Store {
     /// change counters ADVANCED after a rolled-back transaction (spuriously invalidating
     /// every subscriber even though nothing effectively changed). `Some` only inside a
     /// transaction. Matches the pure-TS engine, which likewise leaves them untouched.
-    tx_snapshot: Option<(u64, FnvMap<String, u64>)>,
+    tx_snapshot: Option<(u64, FnvMap<String, u64>, u64)>,
     /// The declarative schema captured at the FIRST schema op inside a transaction (see
     /// [`SchemaSnapshot`]), restored on `rollback` so a `createIndex` / constraint /
     /// validator / invariant declared in a transaction reverts with it. `None` until a
@@ -1783,6 +1796,8 @@ impl Clone for Store {
             // the comment above keeps complete on purpose, so the choice is recorded here.
             etype_loops: std::sync::RwLock::new(None),
             last_version: self.last_version,
+            edge_delete_version: self.edge_delete_version,
+            stack: self.stack.clone(),
             count_memo: std::sync::RwLock::new(FnvMap::default()), // a cache: the clone recomputes
             out_adj: self.out_adj.clone(),
             in_adj: self.in_adj.clone(),
@@ -1961,7 +1976,17 @@ impl Store {
     /// `token` re-reads when this rises. See the `epochs` field.
     #[must_use]
     pub fn epoch(&self, token: &str) -> u64 {
-        self.epochs.get(token).copied().unwrap_or(0)
+        let own = self.epochs.get(token).copied().unwrap_or(0);
+        if self.edge_delete_version > own
+            && (self.edge_props.contains_key(token)
+                || self
+                    .etype_ids
+                    .get(token)
+                    .is_some_and(|t| self.secondary_etypes.contains(t)))
+        {
+            return self.edge_delete_version;
+        }
+        own
     }
 
     /// Keys carrying a hash (equality) node index, each rendered as a dotted path.
@@ -3354,7 +3379,9 @@ impl Store {
     /// already violates it (you cannot declare a constraint the graph breaks).
     pub fn create_unique_constraint(&mut self, label: &str, keys: &[&str]) -> Result<(), String> {
         let keys: Vec<String> = keys.iter().map(|s| (*s).to_string()).collect();
-        self.check_label_unique(label, &keys)?;
+        if !self.is_stacked() {
+            self.check_label_unique(label, &keys)?;
+        }
         // A UNIQUE CONSTRAINT IS INDEX-BACKED (owner ruling 2026-12-13, item 2767 lever 2), as the TS engine's
         // `createUniqueConstraint` is and as other databases do: without an index on the key, every write statement
         // to the label re-validated the WHOLE label (`check_label_unique_touched` falls back to the scan), ~6 ns per
@@ -3581,7 +3608,9 @@ impl Store {
     /// Declare a required-property constraint on `(label, key)`. Errors if the
     /// CURRENT data already violates it (a labelled node missing the property).
     pub fn create_required_constraint(&mut self, label: &str, key: &str) -> Result<(), String> {
-        self.check_label_required(label, key)?;
+        if !self.is_stacked() {
+            self.check_label_required(label, key)?;
+        }
         self.required.push((label.to_string(), key.to_string()));
         Ok(())
     }
@@ -3737,7 +3766,9 @@ impl Store {
         keys: &[&str],
     ) -> Result<(), String> {
         let keys: Vec<String> = keys.iter().map(|s| (*s).to_string()).collect();
-        self.check_etype_unique(etype, &keys)?;
+        if !self.is_stacked() {
+            self.check_etype_unique(etype, &keys)?;
+        }
         self.e_unique.push((etype.to_string(), keys));
         Ok(())
     }
@@ -3851,7 +3882,9 @@ impl Store {
         etype: &str,
         key: &str,
     ) -> Result<(), String> {
-        self.check_etype_required(etype, key)?;
+        if !self.is_stacked() {
+            self.check_etype_required(etype, key)?;
+        }
         self.e_required.push((etype.to_string(), key.to_string()));
         Ok(())
     }
@@ -3976,7 +4009,9 @@ impl Store {
         edge: bool,
     ) -> Result<(), String> {
         let (ty, not_null) = parse_type_spec(type_name)?;
-        self.check_target_type(target, key, &ty, not_null, edge, true)?;
+        if !self.is_stacked() {
+            self.check_target_type(target, key, &ty, not_null, edge, true)?;
+        }
         let rule = TypeRule {
             target: target.to_string(),
             key: key.to_string(),
@@ -4130,7 +4165,9 @@ impl Store {
         min: u32,
         max: Option<u32>,
     ) -> Result<(), String> {
-        self.check_cardinality_rule(label, etype, direction, min, max, true)?;
+        if !self.is_stacked() {
+            self.check_cardinality_rule(label, etype, direction, min, max, true)?;
+        }
         if let Some(r) = self
             .cardinality
             .iter_mut()
@@ -4701,6 +4738,9 @@ impl Store {
                 *self.etype_ids.entry((*name).to_string()).or_insert(next)
             })
             .collect();
+        for name in extra_names {
+            self.bump_epoch(name);
+        }
         for id in &ids {
             self.secondary_etypes.insert(*id);
         }
@@ -5051,7 +5091,7 @@ impl Store {
     /// over `0` IS a change; a NaN over a NaN is not), equal strings / booleans / nulls, and lists equal element-wise
     /// under the same rule. Anything else (a map, a record, a temporal) counts as a change: a missed suppression is one
     /// redundant record, a false one would drop a real change. Callers evaluate it only while changes are collected.
-    fn same_stored(a: &Value, b: &Value) -> bool {
+    pub(crate) fn same_stored(a: &Value, b: &Value) -> bool {
         match (a, b) {
             (Value::Null, Value::Null) => true,
             (Value::Bool(x), Value::Bool(y)) => x == y,
@@ -5349,6 +5389,7 @@ impl Store {
             return;
         }
         self.touch();
+        self.bump_epoch(label);
         self.apply_add_label(node, label);
         if let Some(log) = &mut self.undo {
             log.push(Undo::AddLabel {
@@ -5366,6 +5407,7 @@ impl Store {
             return;
         }
         self.touch();
+        self.bump_epoch(label);
         self.apply_remove_label(node, label);
         if let Some(log) = &mut self.undo {
             log.push(Undo::RemoveLabel {
@@ -5744,6 +5786,9 @@ impl Store {
     /// constraint first (mirrors the TS engine, which keeps a unique constraint's
     /// backing index an invariant).
     pub fn drop_vertex_index(&mut self, key: &str) -> Result<(), String> {
+        if key == "id" && self.is_stacked() {
+            return Err("E_INVALID_GRAPH_OP: a stacked graph keeps its index on `id`".to_string());
+        }
         if self
             .unique
             .iter()
@@ -6467,6 +6512,7 @@ impl Store {
         // branches found it, and a live edge has exactly one `out_adj` entry.
         let mut cells = Vec::new();
         if let Some(et) = dropped_etype {
+            self.edge_delete_version = self.version;
             self.bump_etype_count(et, -1);
             // No edge property anywhere means no cell to reclaim, so no bookkeeping (see `edge_dead`).
             if !replay && !self.edge_props.is_empty() {
@@ -6942,6 +6988,22 @@ impl Store {
         // A self-loop appears in both `out` and `inc`; its mirror was in this
         // node's own lists, already emptied by the takes above — nothing dangling.
 
+        // The edges went too, so their types changed, as in `delete_edge` (item 3754).
+        if !(out.is_empty() && inc.is_empty()) {
+            self.edge_delete_version = self.version;
+            let mut types: Vec<u32> = Vec::new();
+            for a in out.iter().chain(&inc) {
+                if !types.contains(&a.etype) {
+                    types.push(a.etype);
+                }
+            }
+            for t in types {
+                if let Some(name) = self.etype_name(t) {
+                    self.bump_epoch(&name);
+                }
+            }
+        }
+
         // Every incident edge is deleted with the node (see `edge_dead`; item 3724).
         // `out` then `inc`, the order `RestoreNode` matches them in; a self-loop is in both and is
         // pushed twice, which the match expects and the sweep does not mind. Nothing when no edge
@@ -6987,7 +7049,15 @@ impl Store {
         // the asymmetry: it moves a per-DELETE cost onto the per-READ property path, which item
         // 216/224/230 worked on precisely because it is the hot one, and reads outnumber deletes by
         // orders of magnitude in every fixture here. Measure it before believing otherwise.
-        for col in self.props.values_mut() {
+        for (key, col) in &mut self.props {
+            if col.present_at(i) && !self.loading {
+                // `bump_epoch`, on the one field it writes: `props` is borrowed.
+                if let Some(e) = self.epochs.get_mut(key) {
+                    *e = self.version;
+                } else {
+                    self.epochs.insert(key.clone(), self.version);
+                }
+            }
             col.set_absent(i);
         }
         // Unconditional: the early return above already bailed if `deleted[i]` was set,
@@ -7084,7 +7154,7 @@ impl Store {
         self.changes = Some(Vec::new());
         // Capture the reactive counters so a rollback can restore them: the undo replay
         // re-touches every reverted cell, which would otherwise leave them advanced.
-        self.tx_snapshot = Some((self.version, self.epochs.clone()));
+        self.tx_snapshot = Some((self.version, self.epochs.clone(), self.edge_delete_version));
     }
 
     /// Commit: the changes stand, the undo log is discarded, and the transaction's
@@ -7108,13 +7178,120 @@ impl Store {
     #[must_use]
     pub fn copy_visible(&self) -> Self {
         let mut copy = self.clone();
-        if copy.in_transaction() {
-            // Closing it also makes the slots it freed reusable. It is not a commit of the copy's own.
-            copy.commit();
-            copy.last_commit.clone_from(&self.last_commit);
-            copy.tx_read_only = false;
-        }
+        copy.keep_visible();
         copy
+    }
+
+    /// Close whatever transaction is open and keep its writes, without that being a commit of this store's own.
+    pub(crate) fn keep_visible(&mut self) {
+        if self.in_transaction() {
+            // `commit` also makes the slots it freed reusable.
+            let last = std::mem::take(&mut self.last_commit);
+            self.commit();
+            self.last_commit = last;
+            self.tx_read_only = false;
+        }
+    }
+
+    // --- Stacked transactions (`crate::stack`) -----------------------------
+
+    #[must_use]
+    pub fn stack(&self) -> Option<&crate::stack::Stack> {
+        self.stack.as_deref()
+    }
+
+    pub(crate) fn stack_mut(&mut self) -> Option<&mut crate::stack::Stack> {
+        self.stack.as_deref_mut()
+    }
+
+    pub(crate) fn set_stack(&mut self, stack: Option<Box<crate::stack::Stack>>) {
+        self.stack = stack;
+    }
+
+    /// Whether the store takes stacked transactions, and so enforces no declared constraint.
+    #[must_use]
+    pub fn is_stacked(&self) -> bool {
+        self.stack.is_some()
+    }
+
+    /// Undo back to `mark` as a CHANGE of the data, not as if nothing had happened: reads saw the undone writes. So
+    /// `version` goes up, and so does the epoch of every token written since `version` was the one given.
+    pub(crate) fn undo_forward(&mut self, mark: Savepoint, version: u64) {
+        if self.savepoint().undo == mark.undo {
+            return;
+        }
+        self.rollback_to(mark);
+        self.advance_version(1);
+        let now = self.version;
+        for e in self
+            .epochs
+            .values_mut()
+            .chain(std::iter::once(&mut self.edge_delete_version))
+            .filter(|e| **e > version)
+        {
+            *e = now;
+        }
+    }
+
+    /// Close a transaction whose every write has been undone. Neither a commit nor a rollback: `version` stays.
+    pub(crate) fn close_empty_transaction(&mut self) {
+        debug_assert!(
+            self.savepoint().undo == 0 && self.freed_in_tx.is_empty() && self.undo_cells.is_empty(),
+            "a transaction closed with writes in it"
+        );
+        self.undo = None;
+        self.changes = None;
+        self.tx_snapshot = None;
+        self.maybe_sweep_dead_edge_cells();
+    }
+
+    /// The external ids of what the open transaction created and changed since `mark`.
+    pub(crate) fn touched_since(&self, mark: Savepoint) -> crate::stack::Touched {
+        use std::collections::BTreeMap;
+        // The last of created / changed / deleted wins, except that a change to a created element leaves it created.
+        #[derive(Clone, Copy, PartialEq)]
+        enum How {
+            Created,
+            Changed,
+            CreatedAndDeleted,
+        }
+        fn note(m: &mut BTreeMap<u32, How>, id: u32, added: bool, deleted: bool) {
+            let was = m.get(&id).copied();
+            let now = match was {
+                Some(How::Created) if deleted => How::CreatedAndDeleted,
+                Some(h) => h,
+                None if added => How::Created,
+                None => How::Changed,
+            };
+            m.insert(id, now);
+        }
+        let (mut nodes, mut edges) = (BTreeMap::new(), BTreeMap::new());
+        for c in self.changes.iter().flatten().skip(mark.changes) {
+            match c {
+                Change::NodeAdded(n) => note(&mut nodes, *n, true, false),
+                Change::NodeDeleted(n) => note(&mut nodes, *n, false, true),
+                Change::NodeProp { node: n, .. } | Change::NodeLabel(n) => {
+                    note(&mut nodes, *n, false, false);
+                }
+                Change::EdgeAdded(e) => note(&mut edges, *e, true, false),
+                Change::EdgeDeleted(e) => note(&mut edges, *e, false, true),
+                Change::EdgeProp { eid, .. } => note(&mut edges, *eid, false, false),
+            }
+        }
+        let pick = |m: &BTreeMap<u32, How>, how: How, ext: &dyn Fn(u32) -> Option<String>| {
+            m.iter()
+                .filter(|(_, h)| **h == how)
+                .filter_map(|(id, _)| ext(*id))
+                .collect::<Vec<String>>()
+        };
+        let node = |id: u32| self.node_ext_id_ref(id).map(str::to_string);
+        let edge = |id: u32| self.edge_ext_id_ref(id).map(str::to_string);
+        crate::stack::Touched {
+            created_nodes: pick(&nodes, How::Created, &node),
+            created_edges: pick(&edges, How::Created, &edge),
+            changed_nodes: pick(&nodes, How::Changed, &node),
+            changed_edges: pick(&edges, How::Changed, &edge),
+        }
     }
 
     /// Capture the declarative schema the FIRST time a schema op runs inside a
@@ -7250,9 +7427,10 @@ impl Store {
         // Restore the reactive counters to their pre-transaction values (LAST, so neither
         // the undo replay nor the interval rebuild leaves them advanced) — a rolled-back
         // transaction is observed to have changed nothing, so it must invalidate nothing.
-        if let Some((version, epochs)) = self.tx_snapshot.take() {
+        if let Some((version, epochs, edge_delete_version)) = self.tx_snapshot.take() {
             self.version = version;
             self.epochs = epochs;
+            self.edge_delete_version = edge_delete_version;
         }
         // `last_version` stays: the next write must not land on a number used inside this transaction (item 3749).
     }
@@ -7320,28 +7498,31 @@ impl Store {
     }
 
     /// Record a change into the active transaction's list (no-op outside a txn).
-    /// Grows 1:1 with the undo log, so `rollback_to` can truncate both by length.
+    /// NOT 1:1 with the undo log: a write that leaves a value unchanged is undone but not reported (item 3695).
     fn record_change(&mut self, c: Change) {
         if let Some(ch) = &mut self.changes {
             ch.push(c);
         }
     }
 
-    /// A mark for per-statement atomicity: the current undo-log length. Zero
-    /// outside a transaction.
+    /// A mark for per-statement atomicity: where the undo log and the change list are now. Zero outside a transaction.
     #[must_use]
-    pub fn savepoint(&self) -> usize {
-        self.undo.as_ref().map_or(0, Vec::len)
+    pub fn savepoint(&self) -> Savepoint {
+        Savepoint {
+            undo: self.undo.as_ref().map_or(0, Vec::len),
+            changes: self.changes.as_ref().map_or(0, Vec::len),
+        }
     }
 
     /// Undo every change recorded after `mark`, keeping the transaction open and
     /// the changes up to `mark`. Used to roll back a single failed statement.
-    pub fn rollback_to(&mut self, mark: usize) {
-        // The change list grows 1:1 with the undo log, so it truncates to the same
-        // mark — the undone statement's changes vanish from the CDC stream too.
+    pub fn rollback_to(&mut self, mark: Savepoint) {
+        // The undone statement's changes vanish from the CDC stream too. By the list's OWN length: cutting it at the
+        // undo log's left some behind, and one naming a node whose slot was popped aborted the commit (item 3752).
         if let Some(ch) = &mut self.changes {
-            ch.truncate(mark);
+            ch.truncate(mark.changes);
         }
+        let mark = mark.undo;
         let mut interval_touched = false;
         if let Some(mut log) = self.undo.take() {
             let mut undone = Vec::new();
@@ -7814,6 +7995,8 @@ impl Builder {
             stale_reads: 0,
             etype_loops: std::sync::RwLock::new(None),
             last_version: 0,
+            edge_delete_version: 0,
+            stack: None,
             count_memo: std::sync::RwLock::new(FnvMap::default()),
             out_adj,
             in_adj,

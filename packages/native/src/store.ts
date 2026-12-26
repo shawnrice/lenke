@@ -2,6 +2,7 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import { ensureDisposeSymbol } from './dispose.js';
 import type { QueryParams, RustGraph, Row } from './graph.js';
+import { type StackedGraph, watchStack } from './stacked.js';
 
 /**
  * A framework-agnostic reactive store over a {@link RustGraph}, built for React's
@@ -95,6 +96,16 @@ export type Store = {
   [Symbol.dispose]: () => void;
 };
 
+/**
+ * A {@link Store} over a {@link StackedGraph}. Subscribers are told once after each `begin`, `base` and `rollback()`,
+ * wherever it was called: on the store, on the graph, or on a transaction's handle.
+ */
+export type StackedStore = Store & {
+  readonly graph: StackedGraph;
+  begin: StackedGraph['begin'];
+  base: StackedGraph['base'];
+};
+
 /** Canonical, key-sorted JSON string of a value — a collision-free identity. */
 const canonical = (v: unknown): string => {
   if (v === null || typeof v !== 'object') {
@@ -111,7 +122,9 @@ const canonical = (v: unknown): string => {
     .join(',')}}`;
 };
 
-export const createStore = (graph: RustGraph): Store => {
+export function createStore(graph: StackedGraph): StackedStore;
+export function createStore(graph: RustGraph): Store;
+export function createStore(graph: RustGraph): Store {
   ensureDisposeSymbol(); // so the [Symbol.dispose] key below resolves on any runtime
 
   // A Set of per-subscription ENTRIES, not of the callbacks themselves: two
@@ -132,6 +145,14 @@ export const createStore = (graph: RustGraph): Store => {
     }
   };
 
+  // A stacked graph reports its own changes. `mutate` notifies once for everything inside it, so it mutes them.
+  let mutating = false;
+  const unwatch = watchStack(graph, () => {
+    if (!mutating) {
+      notify();
+    }
+  });
+
   // Deterministic release: sever subscriptions (so a still-mounted live query never
   // calls into the freed graph on its next getSnapshot) then free the handle.
   // Idempotent — the graph's own freed-once guard makes a double free a no-op too.
@@ -141,6 +162,7 @@ export const createStore = (graph: RustGraph): Store => {
     }
 
     disposed = true;
+    unwatch?.();
     listeners.clear();
     graph.free();
   };
@@ -255,7 +277,7 @@ export const createStore = (graph: RustGraph): Store => {
     params?: QueryParams,
   ): string => canonical([kind, deps === null ? null : [...deps].sort(), params ?? null, text]);
 
-  return {
+  const store: Store = {
     graph,
     get version() {
       return graph.version;
@@ -268,7 +290,16 @@ export const createStore = (graph: RustGraph): Store => {
       }
 
       const before = graph.version;
-      const result = fn(graph);
+      const outer = mutating;
+      mutating = true;
+
+      let result: ReturnType<typeof fn>;
+
+      try {
+        result = fn(graph);
+      } finally {
+        mutating = outer;
+      }
 
       if (graph.version !== before) {
         notify();
@@ -288,7 +319,15 @@ export const createStore = (graph: RustGraph): Store => {
     free,
     [Symbol.dispose]: free,
   };
-};
+
+  if (unwatch === null) {
+    return store;
+  }
+
+  const { begin, base } = graph as StackedGraph;
+
+  return Object.defineProperties(store, Object.getOwnPropertyDescriptors({ begin, base }));
+}
 
 /**
  * Best-effort extraction of a query's dependency tokens — the `:Label` / `:TYPE`

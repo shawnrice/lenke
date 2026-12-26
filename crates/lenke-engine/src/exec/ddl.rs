@@ -78,10 +78,11 @@ pub(crate) fn declare_validator(
     let vplan = crate::gql::parse(&vq).map_err(SchemaError::Syntax)?;
     let eplan = crate::gql::parse(&eq).map_err(SchemaError::Syntax)?;
     for plan in [&vplan, &eplan] {
-        if !try_run(plan, store)
-            .map_err(SchemaError::Rejected)?
-            .rows
-            .is_empty()
+        if !store.is_stacked()
+            && !try_run(plan, store)
+                .map_err(SchemaError::Rejected)?
+                .rows
+                .is_empty()
         {
             return Err(SchemaError::Rejected(
                 "existing data already violates the validator being declared".into(),
@@ -110,7 +111,9 @@ pub(crate) fn declare_invariant(
 ) -> Result<(), crate::schema_op::SchemaError> {
     use crate::schema_op::SchemaError;
     let plan = crate::gql::parse(query).map_err(SchemaError::Syntax)?;
-    if rows_have_false(&try_run(&plan, store).map_err(SchemaError::Rejected)?) {
+    if !store.is_stacked()
+        && rows_have_false(&try_run(&plan, store).map_err(SchemaError::Rejected)?)
+    {
         return Err(SchemaError::Rejected(format!(
             "existing data already violates the invariant '{name}'"
         )));

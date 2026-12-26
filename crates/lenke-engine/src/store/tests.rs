@@ -4932,3 +4932,76 @@ fn a_minted_edge_id_avoids_one_supplied_into_a_returned_slot() {
         );
     }
 }
+
+/// Item 3752: the change list is cut at its own length, not the undo log's. A write that changes nothing is undone but
+/// not reported, so the two lengths differ; the undone statement's changes stayed behind, and one naming a popped
+/// node slot aborted the commit's constraint checks.
+#[test]
+fn undoing_a_statement_after_an_unchanged_write_drops_its_changes() {
+    let mut st = Builder::default().build();
+    let a = st.add_node(&["P"], &[("k", n(1.0))]);
+    st.begin();
+    for _ in 0..3 {
+        st.set_prop(a, "k", n(1.0));
+    }
+    let mark = st.savepoint();
+    st.add_node(&["P"], &[]);
+    st.set_prop(a, "k", n(2.0));
+    st.rollback_to(mark);
+    st.run_deferred_checks().expect("nothing is constrained");
+    st.commit();
+    assert!(
+        st.last_commit_changes().is_empty(),
+        "{:?}",
+        st.last_commit_changes()
+    );
+}
+
+/// Item 3754: every token a write takes data away from, or gives it to, moves its epoch. A label change moved none and a
+/// delete only the element's own label or type, so a live query declaring the others kept its old rows.
+#[test]
+fn labels_and_deletes_move_the_epoch_of_every_token_they_touch() {
+    let tokens = ["P", "V", "k", "R", "S", "w", "other"];
+    let build = || {
+        let mut st = Builder::default().build();
+        let a = st.add_node(&["P"], &[("k", n(1.0))]);
+        let b = st.add_node(&["P"], &[]);
+        st.add_node(&["P"], &[("other", n(1.0))]);
+        let e = st.add_edge(a, b, "R");
+        st.set_edge_extra_labels(e, &["S"]);
+        st.set_edge_prop(e, "w", n(1.0));
+        (st, a, b, e)
+    };
+    type Write = fn(&mut Store, u32, u32, u32);
+    let cases: [(Write, &[&str]); 6] = [
+        (|st, a, _, _| st.add_label(a, "V"), &["V"]),
+        (|st, a, _, _| st.remove_label(a, "P"), &["P"]),
+        (|st, a, _, _| st.delete_node(a), &["P", "k", "R", "S", "w"]),
+        (|st, _, b, _| st.delete_node(b), &["P", "R", "S", "w"]),
+        (|st, a, b, e| st.delete_edge(a, b, e), &["R", "S", "w"]),
+        (
+            |st, a, b, _| {
+                let e = st.add_edge(a, b, "R");
+                st.set_edge_extra_labels(e, &["S"]);
+            },
+            &["R", "S"],
+        ),
+    ];
+    for (i, (write, want)) in cases.iter().enumerate() {
+        let (mut st, a, b, e) = build();
+        let before = tokens.map(|t| st.epoch(t));
+        let moved = |st: &Store| -> Vec<&str> {
+            (0..tokens.len())
+                .filter(|&t| st.epoch(tokens[t]) > before[t])
+                .map(|t| tokens[t])
+                .collect()
+        };
+        st.begin();
+        write(&mut st, a, b, e);
+        assert_eq!(moved(&st), *want, "case {i}");
+        st.rollback();
+        assert!(moved(&st).is_empty(), "case {i}: a rollback restores them");
+        write(&mut st, a, b, e);
+        assert_eq!(moved(&st), *want, "case {i}, outside a transaction");
+    }
+}

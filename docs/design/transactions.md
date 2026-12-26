@@ -78,10 +78,10 @@ behaves identically whether the store is TS or Rust.
   (no new global reserved words); `READ ONLY` rejects a write statement; nesting a
   `START`, or `COMMIT`/`ROLLBACK` with no active transaction, is a coded error.
 
-## Proposed: stacked transactions
+## Stacked transactions
 
-Status: **design, not built.** Captured 2026-12-25; revised after two reviews, then trimmed to online writes
-only.
+Status: **built in the native engine** (item 3755), for the ffi and wasm backends. The pure-TS engine has none.
+The rules live in `crates/lenke-engine/src/stack.rs`; `packages/native/src/stacked.ts` is the surface over them.
 
 ### Why
 
@@ -89,8 +89,8 @@ An application using lenke as its browser-side store shows a write at once and s
 call may fail, and several are in flight at a time, finishing in any order. Each needs its own
 transaction, open for as long as its call takes.
 
-v1 has one transaction per graph. A library above the engine can imitate several by occupying that one, but
-the graph is then never outside a transaction, so nothing else can use one.
+An ordinary graph has one transaction. A library above the engine could imitate several by occupying that one, but
+the graph would then never be outside a transaction, so nothing else could use one.
 
 ### The model
 
@@ -111,40 +111,51 @@ Stacking is chosen when the graph is constructed, so its rules do not depend on 
 happens to be open.
 
 ```ts
+const graph = createStackedGraph(backend, ndjson); // the NDJSON is the base
+
 const a = graph.begin((tx) => tx.query("MATCH (t:Task {id: 't1'}) SET t.status = 'review'"));
 const b = graph.begin((tx) => tx.query("MATCH (t:Task {id: 't1'}) SET t.status = 'done'"));
 
 a.rollback(); // the call failed: t1 is still 'done'
-graph.base((g) => applyServerData(g), { settles: [b] }); // the call succeeded
+
+// The call succeeded: write what the server returned, and drop the guess.
+graph.base((g) => g.merge({ type: 'node', id: 't1', properties: { status: 'done' } }), {
+  settles: [b],
+});
 ```
 
-- **`begin(fn)`** runs `fn` synchronously. Its statements form one unit, and the transaction stays open
-  after `fn` returns. If `fn` throws, nothing is kept. It returns a handle with `rollback()`, `hidden`,
-  and the ids of the elements it created and changed.
-- **`base(fn, { settles })`** undoes every open transaction, runs `fn` against the base inside one v1
+- **`begin(fn)`** runs `fn` synchronously. `fn` gets `query` and `gremlin`. Its statements form one unit, and the
+  transaction stays open after `fn` returns. If `fn` throws, nothing is kept. It returns a handle with `rollback()`,
+  `open`, `hidden`, and the ids of the elements it created and changed when it was begun.
+- **`base(fn, { settles })`** undoes every open transaction, runs `fn` against the base inside one ordinary
   transaction, removes the transactions in `settles`, and reruns the rest. If `fn` throws, the base is
   unchanged, `settles` is ignored, everything open is rerun, and the error is rethrown.
-- **`rollback()`** undoes back to that transaction, removes it, and reruns the later ones.
-- **`copyBase()`** returns an independent graph holding only the base, by copying the graph and undoing
-  the open transactions in the copy. The live graph is not touched. Saving a snapshot uses it.
-- **`put`, `merge` and `delete` by id**, usable inside `base`, for server data. `put` replaces an
-  element's labels and properties. `merge` sets only the properties given, and creates the element if it
-  is missing. Deleting a node deletes its edges. `put` on an edge whose endpoints or type changed replaces the edge. An edge whose endpoint is not in the base throws. Nothing existing does this: `mergeNdjson` keeps the old values, and `_MERGE` needs a unique
-  constraint.
+- **`rollback()`** undoes back to that transaction, removes it, and reruns the later ones. It does nothing if the
+  transaction is no longer open, because the base may have settled it first.
+- **`copyBase()`** returns an independent, ordinary graph holding only the base. The live graph is not touched. Saving a
+  snapshot uses it. `copy()` returns an ordinary graph holding everything a read sees.
+- **`put`, `merge` and `delete` by id**, on the graph that `base` passes, for server data. `put` replaces an
+  element's labels and properties. `merge` sets only what is given, and creates the element if it
+  is missing. Deleting a node deletes its edges, and deleting something already gone does nothing. An edge whose endpoints
+  or type changed is replaced. An edge whose endpoint does not exist throws `E_MISSING_VERTEX`. Each call applies whole
+  or not at all. A value that did not change is not written, so it reruns no live query.
+
+A callback that returns a promise is undone and throws, because the transaction would close before the promise resolved.
 
 Open transactions exist only in memory. They do not survive a restart.
 
-The same operations exist on `Store`, which notifies subscribers once per call, after the rerun.
+`createStore` over a stacked graph has the same `begin` and `base`. It notifies subscribers once per operation, after the
+rerun, wherever the operation was called.
 
-On a stacked graph every write goes through `begin` or `base`. A direct write, `graph.transaction()`,
-`tx()`, `beginTransaction()` and `START TRANSACTION` outside `base` are refused with
-`E_INVALID_GRAPH_OP`. Inside `base`, `graph.transaction()` joins as it does today, and schema changes and
-bulk loads work.
+Every write goes through `begin` or `base`. A direct write, `transaction()`, `tx()`, `beginTransaction()` and
+`START TRANSACTION` outside `base` are refused with `E_INVALID_GRAPH_OP`. Inside `base`, `transaction()` joins, schema
+changes and bulk loads work, and rolling back a joined transaction fails the whole `base`.
 
 ### Rerunning
 
-For each statement the engine keeps its text, parameters, undo records and the `$__now` it first ran
-with. A rerun uses the same `$__now`. Transactions always rerun in the order they were begun.
+All open transactions share one engine transaction, whose undo log holds their writes in order. For each statement that
+wrote, the engine keeps the text and parameters. The host's `$__now` is one of the parameters, so a rerun reads the same
+time. Transactions always rerun in the order they were begun.
 
 A rerun is all or nothing for each transaction. If any statement fails, the whole transaction is undone
 and marked `hidden`. It keeps its place and is tried again at every later rerun. A statement that matches
@@ -156,10 +167,11 @@ rows from the first run. Either way the result is still a guess.
 ### Rules for statements in `begin`
 
 - An inserted node or edge must have a string `id` property. An engine-assigned id would change on every
-  rerun, and a later statement naming it could then change a different element. An insert without one
-  throws and the transaction is discarded.
-- Only GQL and Gremlin statements. Schema changes, `truncate()`, `mergeNdjson` and algorithms that write
-  a property are refused.
+  rerun, and a later statement naming it could then change a different element. An insert without one throws
+  `E_INVALID_GRAPH_OP`.
+- Only GQL and Gremlin statements. Schema changes, `mergeNdjson` and algorithms that write a property are refused.
+
+A statement that fails changes nothing. If `fn` catches the error and returns, its other statements are kept.
 
 ### Constraints
 
@@ -176,42 +188,38 @@ an early answer can query for it.
 ### `version`
 
 On a stacked graph `version` and the epochs only move forward. After an undo and rerun, `version` and the
-epoch of every label, type and key touched are higher than any value seen before. This needs new work:
-undoing most writes does not bump either today, because v1 restores them. A new write already gets a number no
-earlier state had (item 3749).
+epoch of every label, type and key touched are higher than any value seen before. An ordinary rollback restores them
+instead, because nothing outside the transaction saw its writes.
 
 ### Cost
 
-Measured 2026-12-25 on wasm in Bun, imitating a stack with one v1 transaction, at 100k nodes / 250k edges
-and 300k / 750k. Not measured in a browser. Excludes live queries that rerun.
+Measured 2026-12-26 in Bun, 2 edges per node, medians of 9. Not measured in a browser. Excludes live queries
+that rerun.
 
-| operation                                                       | cost             |
-| --------------------------------------------------------------- | ---------------- |
-| undo 100 simple statements                                      | under 0.05 ms    |
-| rerun 100 simple statements, with a hash index on `id`          | about 0.3-0.8 ms |
-| rerun 100 `SET`s by `id`, **without** that index, at 100k nodes | about 14 ms      |
-| rerun one statement updating 1% of nodes                        | 0.14-0.35 ms     |
-| rerun 100 statements that find an edge only by its `id`         | about 800 ms     |
-| copy the graph                                                  | 13 ms and 47 ms  |
+| operation, at 100k nodes                                     | wasm    | native  |
+| ------------------------------------------------------------ | ------- | ------- |
+| begin a one-`SET` transaction and roll it back, nothing open | 0.11 ms | 0.02 ms |
+| write one node to the base, nothing open                     | 0.02 ms | 0.01 ms |
+| write 1,000 nodes to the base, nothing open                  | 0.70 ms | 0.66 ms |
+| write one node to the base, 100 one-`SET` transactions open  | 0.21 ms | 0.09 ms |
+| the same, plus one that finds an edge through a node         | 0.17 ms | 0.09 ms |
+| the same, plus one that finds an edge by its `id` alone      | 6.7 ms  | 4.3 ms  |
+| `copyBase()`                                                 | 14 ms   | 17 ms   |
 
-A stacked graph therefore always has the hash index on `id`. That index covers nodes only. A pattern such as `()-[r:R {id: $id}]->()` scans every edge, so it must either be answered from the engine's existing map of edge ids, or reach the edge through a node. `copyBase` briefly needs memory for a second
-graph, and wasm memory does not shrink afterwards.
+A stacked graph always has the hash index on `id`, and refuses to drop it. That index covers nodes only: **a pattern such
+as `()-[r:R {id: $id}]->()` still scans every edge, at every rerun.** Name one of its nodes instead:
+`(:Task {id: $from})-[r:R {id: $id}]->()`. `put`, `merge` and `delete` find an edge by id directly.
 
-Memory for open transactions is about 104 bytes per changed value, which v1 already holds, plus each
-statement's parameters. A transaction that stays open costs only its own entries, however often it is rerun: undoing an insert gives its
-slot back, for nodes and for edges (item 3751).
+`copyBase` briefly needs memory for a second graph, and wasm memory does not shrink afterwards.
 
-### Scope
-
-Native engine first, since the browser use is wasm. The pure-TS engine refuses to construct a stacked
-graph until it has the same behavior.
+A transaction that stays open costs its own undo entries and statements, however often it is rerun: undoing an insert
+gives its slot back, for nodes and for edges (item 3751).
 
 ### Tests
 
-A model-based fuzzer: random `begin`, `rollback`, `base` and `copyBase` calls, against a model that
-rebuilds the graph from the base and the open list after every step. The visible graph, `copyBase()` and
-every live query must match. Mutants must include: skipping a rerun, rerunning in another order, keeping
-half of a failed transaction, moving `version` without the epoch, leaving a settled guess in the base, and leaking a slot on rerun.
+`random_stacks_match_a_graph_built_from_scratch` in `crates/lenke-engine/src/stack/tests.rs` runs random operations
+against a model that rebuilds the graph from the base and the open list after every step. The visible graph, the base, the
+hidden set and every live query must match. `LENKE_STACK_FUZZ_SEEDS=60000` takes about a minute.
 
 ## Not in scope (follow-ups)
 

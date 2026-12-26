@@ -58,6 +58,7 @@ mod parallel;
 pub mod parse_cache;
 pub mod prepared;
 pub mod schema_op;
+pub mod stack;
 pub mod store;
 
 // Foundational types live in the `lenke-engine-core` leaf crate so they compile and
