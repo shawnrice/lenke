@@ -78,7 +78,10 @@ class Simulation {
   client!: SyncClient;
   requests: Request[] = [];
   made: Made[] = [];
+  /** What is on disk. */
   saved: { ndjson: Uint8Array; position: number } | undefined;
+  /** A save that has read the data and is not on disk yet. */
+  writing: { finish: () => void; fail: () => void } | undefined;
   /** What was found wrong where throwing would only have failed a call. */
   wrong: string[] = [];
   private names = 0;
@@ -129,6 +132,9 @@ class Simulation {
       idleTimeout: 3000,
       retry: { baseMs: 100, maxMs: 1000 },
       timers: this.clock,
+      saveInterval: 500,
+      onError: () => {},
+      saved: { save: (store, position) => this.write(store, position) },
     });
     const host = this.engine.createHost({ send: (m) => this.client.receive(structuredClone(m)) });
     this.client = createSyncClient({ send: (m) => host.receive(structuredClone(m)) });
@@ -370,16 +376,57 @@ class Simulation {
     this.count('restart');
     this.engine.close();
     this.store.free();
+
+    if (this.writing) {
+      this.count('restart during a save');
+
+      if (this.below(2) === 0) {
+        this.writing.finish();
+      }
+
+      this.writing = undefined;
+    }
+
     this.start();
   }
 
-  save(): void {
-    const { position } = this.engine;
+  /** The engine saves. The data is read now, and is on disk when the test says so. */
+  write(store: StackedStore, position: number): Promise<void> {
+    using base = store.graph.copyBase();
+    const ndjson = base.toNdjson();
+    this.count(this.made.some((m) => !m.outcome) ? 'saved with guesses open' : 'saved');
 
-    if (position !== undefined) {
-      using base = this.store.graph.copyBase();
-      this.count(this.made.some((m) => !m.outcome) ? 'saved with guesses open' : 'saved');
-      this.saved = { ndjson: base.toNdjson(), position };
+    if (this.writing) {
+      this.wrong.push('two saves at once');
+    }
+
+    if (shownGraph(base) !== this.server.history.get(position)) {
+      this.wrong.push(`saved something else than the data at ${position}`);
+    }
+
+    return new Promise((resolve, reject) => {
+      const over = (act: () => void) => () => {
+        this.writing = undefined;
+        act();
+      };
+      this.writing = {
+        finish: over(() => {
+          this.saved = { ndjson, position };
+          resolve();
+        }),
+        fail: over(() => {
+          this.count('save failed');
+          reject(new Error('disk full'));
+        }),
+      };
+    });
+  }
+
+  disk(): void {
+    if (this.below(4) === 0) {
+      this.writing?.fail();
+    } else {
+      this.writing?.finish();
     }
   }
 
@@ -394,7 +441,8 @@ class Simulation {
       [4, 'a little time', () => this.clock.advance(1 + this.below(120))],
       [1, 'much time', () => this.clock.advance(1100)],
       [1, 'break', () => this.breakConnection()],
-      [1, 'save', () => this.save()],
+      [2, 'disk', () => this.disk()],
+      [1, 'save', () => void this.engine.save().catch(() => {})],
     ];
 
     if (this.below(12) === 0) {
@@ -452,6 +500,7 @@ class Simulation {
       this.answer();
       this.server.sendCopy();
       this.server.sendFeed();
+      this.writing?.finish();
       await this.clock.advance(20);
       const caughtUp = this.engine.position === this.server.position;
 
@@ -484,6 +533,16 @@ class Simulation {
       sim.check(end);
       // No guess is left: what is shown is the base, and the base is the server's.
       expect([end, shownGraph(sim.store.graph)]).toEqual([end, shown(sim.server.view())]);
+      // Nothing new is left unsaved once the interval has passed.
+
+      for (let i = 0; i < 3; i += 1) {
+        sim.writing?.finish(); // one may have to wait for another
+        await sim.clock.advance(500);
+      }
+
+      sim.writing?.finish();
+      using onDisk = newStore(sim.saved?.ndjson);
+      expect([end, shownGraph(onDisk.graph)]).toEqual([end, shown(sim.server.view())]);
       sim.engine.close();
       sim.store.free();
       await drain();
@@ -511,6 +570,8 @@ class Simulation {
         'a guess hidden',
         'sent together',
         'saved with guesses open',
+        'save failed',
+        'restart during a save',
         'access lost',
         'access gained',
       ]) {

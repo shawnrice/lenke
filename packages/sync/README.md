@@ -204,13 +204,43 @@ The feed, one ordered log of changes to what this user can see:
 - **Every change**, including the user's own calls and changes made outside the API. Gaining access to an element sends it, and losing access sends a deletion. The browser cannot detect a missing change.
 - **Positions are integers that only go up, in the order changes become visible.** Numbers from a Postgres sequence are not enough on their own: transactions can commit in another order, and a browser that has passed a number never sees the late one. One fix is a lock held from taking the number until commit.
 - **A heartbeat, `{ position, changes: [] }`**, as soon as the feed opens and then whenever there has been nothing to send for a while. It says that nothing at or before `position` is still to come. Without the position, a call that changed nothing this user can see would never settle.
+- **Positions are never used twice**, not even after the server is restored from a backup: go on from above the highest one ever sent. A browser may still hold a position from before, and could not tell the new changes from the old.
 - **`{ tooFarBehind: true }`** if it no longer has the changes after the position asked for.
 
 The full copy, everything the user can see now: any number of `{ elements: […] }`, then `{ position }`. **The data and the position must come from the same moment**, for example from one `REPEATABLE READ` transaction. The position comes last, so a copy that was cut off is not mistaken for a whole one.
 
 Calls: one that succeeds returns a position that includes its effect, and one that fails changes nothing. New elements use the ids the browser sends, and creating the same id twice is refused. A call changes only the fields it names, because the last write to a field wins.
 
+### Keeping the data in the browser
+
+`createSavedCopy` keeps the confirmed data and its feed position in one encrypted file in OPFS, so a start shows data at once and fetches only what it missed. Load from it, then give it to the engine, which saves to it:
+
+```ts
+const key = await importSnapshotKey(rawKey); // the user's own, delivered at sign-in
+const saved = createSavedCopy({ userId, key, version: '1' });
+const { graph, position, error } = await saved.load(backend);
+const engine = createFeedEngine({
+  store: createStore(graph),
+  position,
+  saved,
+  feed,
+  fullCopy,
+  calls,
+});
+```
+
+- **It is a cache.** If the file is missing, damaged, or from another version, user or key, the graph is empty and the engine takes a full copy. `error` says why, for your logs. It never holds a guess.
+- **When it saves:** right after a full copy, then at most once per `saveInterval` (a minute), and only if data changed. Closing the last tab does not save, because the browser ends the worker first. That costs a little catching up at the next start. A save that fails goes to `onError` and is tried again.
+- **`version`** is yours. Change it when a new build cannot use what an old one saved, for example because the server now sends another field on every element.
+- **Indexes are not saved.** Create them after `load`: `graph.base((base) => base.createIndex({ on: 'vertex', kind: 'hash', keys: ['id'] }))`.
+- **Users.** Each user has a directory, `lenke/<hash of the user id>/`. Two tabs signed in as different users also need two workers, so put the hash in the worker's name: `new SharedWorker(url, { name: await userDirectory(userId) })`.
+- **Signing out:** `await engine.save()` if you want the newest data kept, then `engine.close()` and forget the key. The file stays, unreadable without the key, so the next sign-in is quick. `saved.delete()` removes it.
+
+Browsers may delete stored files when space runs out, and Safari does after seven days without a visit. `navigator.storage.persist()`, called from a page, makes that less likely. Where a browser cannot write files from a SharedWorker, every save fails and every start takes a full copy.
+
 ### Cost
+
+Starting from the saved copy with 100,000 nodes and 250,000 edges took 0.32 s in Chromium on a Linux desktop, from opening the page to the first complete result. A full copy from a server on the same machine took 1.2 s. A save blocks the worker for about 0.13 s at that size and 0.5 s at three times that, while the data is read. The rest runs in the background.
 
 Applying one server transaction costs what [`base`](../../docs/design/transactions.md#cost) does. A first full copy of 100,000 nodes and 250,000 edges takes about 0.75 s on wasm in Bun, and a later one writes only what differs. Messages that arrive together are applied together.
 

@@ -93,6 +93,19 @@ const manual = () => {
   };
 };
 
+/** A disk whose writes end when the test says so. */
+const manualDisk = () => {
+  const saves: { position: number; resolve: () => void; reject: (e: unknown) => void }[] = [];
+
+  return {
+    saves,
+    save: (_store: unknown, position: number) =>
+      new Promise<void>((resolve, reject) => {
+        saves.push({ position, resolve, reject });
+      }),
+  };
+};
+
 const setN = (
   tx: { query: (text: string, params: Record<string, unknown>) => unknown },
   n: number,
@@ -389,6 +402,106 @@ const setN = (
     await t.clock.advance(60_000);
     expect([t.feeds.length, t.clock.size]).toEqual([1, 0]);
     t.store.free();
+  });
+
+  test('saving: at once after a full copy, then once per interval, and only when something changed', async () => {
+    const disk = manualDisk();
+    using t = await start({ saved: disk, saveInterval: 5000, idleTimeout: 100_000 });
+    expect(disk.saves.map((s) => s.position)).toEqual([10]);
+    disk.saves[0].resolve();
+    await t.send({ position: 11, changes: [] });
+    await t.clock.advance(20_000);
+    expect(disk.saves.length).toBe(1); // a heartbeat alone is not worth it
+
+    await t.send({ position: 12, changes: [{ op: 'put', ...node('a', { n: 2 }) }] });
+    await t.clock.advance(4000);
+    await t.send({ position: 13, changes: [{ op: 'put', ...node('a', { n: 3 }) }] });
+    expect(disk.saves.length).toBe(1);
+    await t.clock.advance(1000);
+    expect(disk.saves.map((s) => s.position)).toEqual([10, 13]);
+
+    // It is slow. A change that comes meanwhile gets the next save, which waits for this one.
+    await t.send({ position: 14, changes: [{ op: 'put', ...node('a', { n: 4 }) }] });
+    await t.clock.advance(20_000);
+    expect(disk.saves.length).toBe(2);
+    disk.saves[1].resolve();
+    await drain();
+    expect(disk.saves.map((s) => s.position)).toEqual([10, 13, 14]);
+
+    // It fails. That is reported, and tried again.
+    disk.saves[2].reject(new Error('disk full'));
+    await drain();
+    expect(t.errors).toEqual(['disk full']);
+    await t.clock.advance(5000);
+    expect(disk.saves.map((s) => s.position)).toEqual([10, 13, 14, 14]);
+    disk.saves[3].resolve();
+    await t.clock.advance(20_000);
+    await t.engine.save();
+    expect(disk.saves.length).toBe(4); // nothing new
+  });
+
+  test('saving: on request', async () => {
+    const disk = manualDisk();
+    using t = await start({ position: 10, saved: disk });
+    await t.send({ position: 11, changes: [] });
+    const first = t.engine.save();
+    expect(disk.saves.map((s) => s.position)).toEqual([11]); // even if only the position moved
+    disk.saves[0].resolve();
+    await first;
+
+    await t.send({ position: 12, changes: [{ op: 'delete', type: 'node', id: 'a' }] });
+    let done = false;
+    const asked = t.engine.save().then(() => {
+      done = true;
+    });
+    await drain();
+    expect([disk.saves.length, done]).toEqual([2, false]);
+    disk.saves[1].resolve();
+    await asked;
+    await t.send({ position: 13, changes: [{ op: 'put', ...node('a') }] });
+    const failing = t.engine.save();
+    disk.saves[2].reject(new Error('disk full'));
+    expect(await failing.catch((error: Error) => error.message)).toBe('disk full');
+    await t.clock.advance(60_000);
+    expect(disk.saves.length).toBe(4); // tried again without being asked
+    disk.saves[3].resolve();
+    await t.send({ position: 14, changes: [{ op: 'put', ...node('b') }] });
+    t.engine.close();
+    await t.engine.save();
+    expect(disk.saves.length).toBe(4);
+  });
+
+  test('saving: not while the data may be wrong, and always after it is repaired', async () => {
+    const disk = manualDisk();
+    // The repair is at the very position that is already on disk, where the wrong data is.
+    const fixed: FullCopyMessage[] = [{ elements: [node('a')] }, { position: 12 }];
+    using t = await start({ copies: [fixed], position: 10, saved: disk });
+    await t.send({ position: 12, changes: [{ op: 'put', ...node('b') }] });
+    void t.engine.save();
+    expect(disk.saves.length).toBe(1);
+    const bad = { op: 'put', type: 'edge', id: 'e', from: 'a', to: 'zz', labels: ['R'] };
+    await t.send({ position: 13, changes: [] });
+    await t.send({ position: 14, changes: [bad] });
+    disk.saves[0].resolve(); // this one was begun before
+    await t.engine.save();
+    expect(disk.saves.length).toBe(1);
+    await t.clock.advance(100);
+    expect([t.copies(), disk.saves.map((s) => s.position)]).toEqual([1, [12, 12]]);
+  });
+
+  test('saving: a full copy does not wait for the interval, and closing leaves no timer', async () => {
+    const disk = manualDisk();
+    using t = await start({ copies: [[COPY[0], { position: 20 }]], position: 10, saved: disk });
+    await t.send({ position: 11, changes: [{ op: 'put', ...node('b') }] });
+    await t.send({ tooFarBehind: true });
+    await t.clock.advance(100);
+    expect(disk.saves.map((s) => s.position)).toEqual([20]);
+    disk.saves[0].resolve();
+    await t.send({ position: 21, changes: [{ op: 'put', ...node('b') }] });
+    await t.send({ position: 22, changes: [{ op: 'put', ...node('b') }] });
+    t.engine.close();
+    await drain();
+    expect(t.clock.size).toBe(0);
   });
 
   test('tabs: calls by name, `after` across tabs, and what each tab is told', async () => {

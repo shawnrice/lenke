@@ -1,7 +1,13 @@
 /** A simulated server and a clock the test controls, for the feed engine's tests. */
 import { existsSync } from 'node:fs';
 
-import { createStackedGraph, createStore, type RustGraph, type StackedStore } from '@lenke/native';
+import {
+  type Backend,
+  createStackedGraph,
+  createStore,
+  type RustGraph,
+  type StackedStore,
+} from '@lenke/native';
 import { createFfiEngineBackend } from '@lenke/native/ffi-engine';
 
 import type { FeedChange, FeedMessage, FullCopyMessage } from '../../feed/messages.js';
@@ -20,8 +26,10 @@ if (!hasLib) {
   console.warn(`[feed tests] skipping: ${LIB} not found — run \`bun run build:rust\` first.`);
 }
 
+export const newBackend = (): Backend => createFfiEngineBackend(LIB);
+
 export const newStore = (ndjson: string | Uint8Array = ''): StackedStore =>
-  createStore(createStackedGraph(createFfiEngineBackend(LIB), ndjson));
+  createStore(createStackedGraph(newBackend(), ndjson));
 
 /** Let everything that is already due run: promises, however long the chain. */
 export const drain = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));

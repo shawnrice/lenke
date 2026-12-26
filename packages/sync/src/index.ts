@@ -14,8 +14,10 @@
  *   per-collection completeness, demand-fill loaders, push ingestion, and the
  *   optimistic write-back queue. `engine.createHost()` wires a host into it.
  *
- * Persistence: {@link createSnapshotStore} (the OPFS snapshot, warmth only) and
- * {@link openWriteJournal} (the pending-write journal, which is truth). The
+ * Persistence for the feed engine is {@link createSavedCopy}: the confirmed data and
+ * its feed position, in OPFS. For the older engine:
+ * {@link createSnapshotStore} (the OPFS snapshot, warmth only) and
+ * {@link openWriteJournal} (the pending-write journal, which is truth). That
  * engine stays persistence-agnostic: hydrate the store, hand it the journal.
  */
 
@@ -43,6 +45,12 @@ export {
   type FeedEngineOptions,
   type FeedStatus,
 } from './feed/engine.js';
+export {
+  createSavedCopy,
+  type SavedCopy,
+  type SavedCopyOptions,
+  userDirectory,
+} from './feed/saved.js';
 export type { CallDefinition, CallDefinitions } from './feed/calls.js';
 export type { FeedChange, FeedMessage, FullCopyMessage } from './feed/messages.js';
 export { createSyncHost, type SyncHost, type SyncHostOptions } from './host.js';

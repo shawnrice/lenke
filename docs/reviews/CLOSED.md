@@ -134162,6 +134162,18 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3758: BUILT — `createSavedCopy` in `@lenke/sync`: the confirmed data and its feed position in one encrypted OPFS file per user
+
+`packages/sync/src/feed/saved.ts`. In Chromium at 100k nodes / 250k edges a start takes 0.32 s from it, against 1.2 with a full copy from the
+same machine. Settled on the way:
+
+- **Saving when the last tab closes: REMOVED.** Chromium ended the SharedWorker first 10 times out of 10, even with 3 nodes, and on a reload it only
+  delayed the new page. A save per interval is enough, because an older file only means more to catch up on.
+- **Reading a file while another worker replaces it can fail** in Chromium with `NotFoundError` or `NotReadableError`, though the handle was found. It is
+  read again; without that, a reload at the wrong moment took a full copy. Contents were never mixed or cut short.
+- **Not built: writing the NDJSON in parts.** A save blocks the worker 0.13 s at 100k nodes and 0.5 at 300k (`toNdjson`; `copyBase` is 13 ms and adds no
+  memory). The copy is frozen, so it could be done between other work if it is ever felt.
+
 ## Item 3757: BUILT — `createFeedEngine` in `@lenke/sync`: an authoritative server's feed, full copies, and calls that show a guess until their outcome is known
 
 `packages/sync/src/feed/`; the server's side of the contract is in `packages/sync/README.md`. Tested against a simulated server with random

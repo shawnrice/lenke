@@ -23,6 +23,7 @@ import {
   replaceAll,
   unknownMessage,
 } from './messages.js';
+import type { SavedCopy } from './saved.js';
 import { type Messages, readStream, realTimers, type Timers } from './stream.js';
 
 export type FeedEngineOptions = {
@@ -39,13 +40,23 @@ export type FeedEngineOptions = {
   calls?: CallDefinitions;
   /** The feed position of the data already in `store`. Leave it out when there is none, to start with a full copy. */
   position?: number | undefined;
+  /**
+   * Where to keep the confirmed data for the next start, from `createSavedCopy`. Pass the `position` that its `load()`
+   * returned too. Without this nothing is saved.
+   */
+  saved?: Pick<SavedCopy, 'save'>;
+  /**
+   * Milliseconds from a change to the save that includes it, and so also between saves. Reading the data blocks the worker
+   * for a moment, and an old copy only means more to catch up on. Default 60,000.
+   */
+  saveInterval?: number;
   /** Milliseconds a call waits for its answer, unless it sets its own `timeout`. Default 10,000. */
   callTimeout?: number;
   /** Milliseconds without a message before a connection counts as dead. Longer than two heartbeats. Default 30,000. */
   idleTimeout?: number;
   /** Delay before connecting again: `baseMs`, doubled for each failure in a row, up to `maxMs`. Default 250 and 30,000. */
   retry?: { baseMs?: number; maxMs?: number };
-  /** Told about every lost connection and every unusable message. The engine has already dealt with it. */
+  /** Told about every lost connection, every unusable message and every failed save. The engine has already dealt with it. */
   onError?: (error: unknown) => void;
   /** For tests. */
   timers?: Timers;
@@ -73,7 +84,12 @@ export type FeedEngine = {
   ) => Promise<CallOutcome>;
   /** Serve one tab. */
   createHost: (opts: { send: (message: HostMessage) => void }) => SyncHost;
-  /** Disconnect, and give every call an outcome. Close the engine before freeing its store. */
+  /**
+   * Save now, for example before signing out. Resolves when it is on disk, or at once if there is nothing new or the data
+   * is known to be wrong. Rejects if it could not be written.
+   */
+  save: () => Promise<void>;
+  /** Disconnect, and give every call an outcome. A save that has started is finished, but no other is made. Close the engine before freeing its store. */
   close: () => void;
 };
 
@@ -86,6 +102,7 @@ class NeedsFullCopy extends Error {}
 export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
   const { store, timers = realTimers, onError = () => {} } = options;
   const { baseMs = 250, maxMs = 30_000 } = options.retry ?? {};
+  const { saveInterval = 60_000 } = options;
   const read = { idleMs: options.idleTimeout ?? 30_000, timers };
 
   let { position } = options;
@@ -159,11 +176,63 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
     store.base(
       (base) => {
         write(base);
+        moves += 1;
         position = to; // last, so only if all of it was written, and before any subscriber looks
       },
       { settles },
     );
     calls.forgetClosed();
+  };
+
+  // ------------------------------------------------------------------- saving ---
+
+  /**
+   * How often the position or the data has moved, and what that was at the last save. Not the position: a full copy that
+   * repairs the data can have the position of the wrong data it replaces.
+   */
+  let moves = 0;
+  let savedMoves = 0;
+  let saving: Promise<void> | undefined;
+  let saveTimer: unknown;
+
+  const save = async (): Promise<void> => {
+    // One at a time: of two running at once, the older could be written last.
+    while (saving) {
+      await saving.catch(() => undefined);
+    }
+
+    // `needsCopy` and `stopped`: the local data may be wrong, and what is on disk may still be right.
+    if (!options.saved || needsCopy || moves === savedMoves || closing.signal.aborted) {
+      return;
+    }
+
+    timers.clear(saveTimer);
+    saveTimer = undefined;
+    const now = moves;
+    saving = options.saved.save(store, position as number);
+
+    try {
+      await saving;
+      savedMoves = now;
+    } catch (error) {
+      saveLater(saveInterval);
+
+      throw error;
+    } finally {
+      saving = undefined;
+    }
+  };
+
+  const saveLater = (ms: number): void => {
+    if (!options.saved || closing.signal.aborted) {
+      return;
+    }
+
+    // Closing the last tab is no occasion to save: Chromium ends the worker at once, before a save can finish.
+    saveTimer ??= timers.set(() => {
+      saveTimer = undefined;
+      save().catch(onError);
+    }, ms);
   };
 
   // ------------------------------------------------------------------ the feed ---
@@ -203,7 +272,8 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
     }
 
     if (batch.changes.length === 0 && calls.settledBy(batch.to).length === 0) {
-      position = batch.to; // a heartbeat
+      moves += 1;
+      position = batch.to; // a heartbeat, which is not worth a save of its own
 
       return;
     }
@@ -216,6 +286,7 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
 
     if (batch.changes.length > 0) {
       repairing = false;
+      saveLater(saveInterval);
     }
   };
 
@@ -345,6 +416,9 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
     }
 
     needsCopy = false;
+    timers.clear(saveTimer);
+    saveTimer = undefined;
+    saveLater(0); // it was the slowest thing to get
 
     if (first) {
       // An empty copy changes no rows, but it does change what an empty result means.
@@ -430,6 +504,7 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
 
       return () => statusListeners.delete(listener);
     },
+    save,
     run: (name, args, { id, after = [] }) => calls.run(name, args, id, after),
     createHost: ({ send }) => {
       const host = createSyncHost(store, {
@@ -461,6 +536,7 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
         new LenkeError('lenke: the sync engine was closed', { code: ErrorCode.Offline }),
       );
       timers.clear(flushTimer);
+      timers.clear(saveTimer);
       connected = false;
       calls.close();
       hosts.clear();
