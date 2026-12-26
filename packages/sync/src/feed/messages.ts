@@ -68,37 +68,6 @@ export const applyChanges = (base: BaseGraph, changes: readonly FeedChange[]): v
   }
 };
 
-/** Elements per write, which bounds the JSON text a large copy is turned into at any one time. */
-const CHUNK = 5000;
-
-const inChunks = <T>(list: readonly T[], write: (part: readonly T[]) => void): void => {
-  for (let i = 0; i < list.length; i += CHUNK) {
-    write(list.slice(i, i + CHUNK));
-  }
-};
-
-/**
- * Make the base exactly `elements`. What is already right is not written, so a live query over it does not run again.
- */
-export const replaceAll = (base: BaseGraph, elements: readonly ElementData[]): void => {
-  const nodes = elements.filter((element) => element.type === 'node');
-  const edges = elements.filter((element) => element.type === 'edge');
-  inChunks(nodes, base.put);
-  inChunks(edges, base.put);
-
-  const drop = (type: 'node' | 'edge', kept: readonly ElementData[], all: string): void => {
-    const keep = new Set(kept.map((element) => element.id));
-    const gone = base.query<{ id: string }>(all).filter((row) => !keep.has(row.id));
-    inChunks(
-      gone.map(({ id }) => ({ type, id })),
-      base.delete,
-    );
-  };
-
-  drop('edge', edges, 'MATCH ()-[e]->() RETURN element_id(e) AS id');
-  drop('node', nodes, 'MATCH (n) RETURN element_id(n) AS id');
-};
-
 /** The error for a message this build does not understand. */
 export const unknownMessage = (message: unknown): LenkeError => {
   const text = JSON.stringify(message) ?? String(message);

@@ -530,6 +530,165 @@ impl Rng {
     }
 }
 
+#[test]
+fn a_new_base_is_swapped_in_whole_and_moves_only_what_differs() {
+    const A: &str = r#"{"op":"put","type":"node","id":"a","labels":["T"],"properties":{"k":1}}"#;
+    const B: &str = r#"{"op":"put","type":"node","id":"b","labels":["U"],"properties":{"m":1}}"#;
+    const E: &str = r#"{"op":"put","type":"edge","id":"e","from":"a","to":"b","labels":["R"]}"#;
+    let all = |list: &[&str]| json(&format!("[{}]", list.join(",")));
+    let mut st = stacked();
+    base(&mut st, &format!("[{A},{B},{E}]"), &[]).unwrap();
+    let g = guess(&mut st, &["MATCH (b {id:'b'}) SET b.guess = 1"]).unwrap();
+    let tokens = ["T", "k", "U", "m", "R", "id", "guess"];
+    let epochs = |st: &Store| tokens.map(|t| st.epoch(t));
+
+    // The same data: nothing moves but what the guess writes again.
+    let before = (epochs(&st), lines(&st));
+    next_begin(&mut st).unwrap();
+    next_put(&mut st, &all(&[A, B, E])).unwrap();
+    sweep(&mut st, 1).unwrap();
+    next_end(&mut st, &[]).unwrap();
+    assert_eq!(lines(&st), before.1);
+    assert_eq!(epochs(&st)[..6], before.0[..6]);
+
+    // One label's data differs, and another's does not.
+    let before = epochs(&st);
+    next_begin(&mut st).unwrap();
+    next_put(&mut st, &all(&[&A.replace(":1}", ":2}"), B, E])).unwrap();
+    sweep(&mut st, 100).unwrap();
+    assert_eq!(epochs(&st), before, "nothing shows yet");
+    next_end(&mut st, &[g]).unwrap();
+    let after = epochs(&st);
+    assert!(after[1] > before[1] && after[6] > before[6]);
+    assert_eq!(
+        [after[0], after[2], after[3], after[4]],
+        [before[0], before[2], before[3], before[4]]
+    );
+    assert_eq!(after[1], st.version());
+
+    // What was not put is gone, with its epochs moved.
+    let before = epochs(&st);
+    next_begin(&mut st).unwrap();
+    next_put(&mut st, &all(&[A])).unwrap();
+    sweep(&mut st, 1).unwrap();
+    next_end(&mut st, &[]).unwrap();
+    assert_eq!(st.live_node_count(), 1);
+    assert!(epochs(&st)[2..5]
+        .iter()
+        .zip(&before[2..5])
+        .all(|(a, b)| a > b));
+    next_free(&mut st).unwrap();
+}
+
+#[test]
+fn a_new_base_and_the_transactions_around_it() {
+    let put = |k: u64| {
+        json(&format!(
+            r#"[{{"op":"put","type":"node","id":"a","labels":["T"],"properties":{{"k":{k}}}}}]"#
+        ))
+    };
+    let mut st = stacked();
+    base_begin(&mut st).unwrap();
+    write_elements(&mut st, &put(1)).unwrap();
+    base_end(&mut st, true, &[]).unwrap();
+
+    // The server now says what a guess said, and the guess goes.
+    let g = guess(&mut st, &["MATCH (a {id:'a'}) SET a.k = 2"]).unwrap();
+    next_begin(&mut st).unwrap();
+    next_put(&mut st, &put(2)).unwrap();
+    sweep(&mut st, 9).unwrap();
+    next_end(&mut st, &[g]).unwrap();
+    assert_eq!(
+        shown(&read(&st, "MATCH (a:T) RETURN a.k")),
+        shown(&[vec![Value::Num(2.0)]])
+    );
+
+    // More happens on the shown base than on the new one, with a property only guesses have.
+    next_begin(&mut st).unwrap();
+    for _ in 0..50 {
+        let g = guess(&mut st, &["MATCH (a {id:'a'}) SET a.late = 1"]).unwrap();
+        rollback(&mut st, g).unwrap();
+    }
+    let (version, late) = (st.version(), st.epoch("late"));
+    next_put(&mut st, &put(3)).unwrap();
+    sweep(&mut st, 9).unwrap();
+    next_end(&mut st, &[]).unwrap();
+    assert!(st.version() > version);
+    assert_eq!(st.epoch("late"), late);
+}
+
+#[test]
+fn a_new_base_that_cannot_be_used_is_dropped() {
+    let node = json(r#"[{"op":"put","type":"node","id":"a","labels":["T"]}]"#);
+    let edge = json(r#"[{"op":"put","type":"edge","id":"e","from":"a","to":"b","labels":["R"]}]"#);
+    let mut st = stacked();
+    let gone = |st: &mut Store| {
+        assert!(next_put(st, &[]).unwrap_err().contains("no new base"));
+        assert!(next_sweep(st, 1).unwrap_err().contains("no new base"));
+        assert!(next_end(st, &[]).unwrap_err().contains("no new base"));
+        assert!(!st.in_transaction());
+    };
+    gone(&mut st);
+
+    // An edge without its node.
+    next_begin(&mut st).unwrap();
+    assert!(next_put(&mut st, &edge)
+        .unwrap_err()
+        .starts_with("E_MISSING_VERTEX"));
+    gone(&mut st);
+
+    // The same, but the old base still has the node.
+    base(
+        &mut st,
+        r#"[{"op":"put","type":"node","id":"b","labels":["T"]}]"#,
+        &[],
+    )
+    .unwrap();
+    next_begin(&mut st).unwrap();
+    next_put(&mut st, &node).unwrap();
+    next_put(&mut st, &edge).unwrap();
+    let e = sweep(&mut st, 1).unwrap_err();
+    assert!(
+        e.starts_with("E_MISSING_VERTEX: edge 'e': its node 'b'"),
+        "{e}"
+    );
+    gone(&mut st);
+
+    // Not swept to its end, or put to after that began.
+    next_begin(&mut st).unwrap();
+    assert!(next_end(&mut st, &[]).is_err());
+    gone(&mut st);
+    next_begin(&mut st).unwrap();
+    next_put(&mut st, &node).unwrap();
+    next_sweep(&mut st, 1).unwrap();
+    assert!(next_put(&mut st, &node).is_err());
+    gone(&mut st);
+    next_begin(&mut st).unwrap();
+    assert!(next_put(
+        &mut st,
+        &json(r#"[{"op":"delete","type":"node","id":"b"}]"#)
+    )
+    .is_err());
+    gone(&mut st);
+
+    // The base was written, or its schema changed, since it was begun.
+    next_begin(&mut st).unwrap();
+    base(&mut st, r#"[{"op":"delete","type":"node","id":"b"}]"#, &[]).unwrap();
+    gone(&mut st);
+    next_begin(&mut st).unwrap();
+    base_begin(&mut st).unwrap();
+    let index = r#"{"op":"createIndex","on":"vertex","kind":"range","keys":["k"]}"#;
+    assert!(crate::exec::apply_schema_op(&mut st, index).is_ok());
+    base_end(&mut st, true, &[]).unwrap();
+    gone(&mut st);
+
+    // A clone does not carry it along.
+    next_begin(&mut st).unwrap();
+    gone(&mut st.clone());
+    begin(&mut st).unwrap();
+    assert!(next_begin(&mut st).is_err() && next_end(&mut st, &[]).is_err());
+}
+
 fn statement(r: &mut Rng) -> Written {
     let (a, b, v) = (r.below(6), r.below(6), r.below(4));
     let num = Value::Num(v as f64);
@@ -601,6 +760,39 @@ fn element(r: &mut Rng) -> String {
         ),
         _ => format!(r#"{{"op":"delete","type":"edge","id":"r{v}"}}"#),
     }
+}
+
+/// A server's whole data: nodes, then edges between them.
+fn full_copy(r: &mut Rng) -> Vec<String> {
+    let nodes: Vec<u64> = (0..6).filter(|_| r.below(3) > 0).collect();
+    let mut all: Vec<String> = nodes
+        .iter()
+        .map(|a| {
+            let v = r.below(4);
+            format!(
+                r#"{{"op":"put","type":"node","id":"n{a}","labels":["T"],"properties":{{"k":{v},"s":"srv"}}}}"#
+            )
+        })
+        .collect();
+    for v in 0..4 {
+        if !nodes.is_empty() && r.below(2) == 0 {
+            let mut end = || nodes[r.below(nodes.len() as u64) as usize];
+            let (a, b) = (end(), end());
+            all.push(format!(
+                r#"{{"op":"put","type":"edge","id":"r{v}","from":"n{a}","to":"n{b}","labels":["R"],"properties":{{"w":{v}}}}}"#
+            ));
+        }
+    }
+    all
+}
+
+fn sweep(st: &mut Store, slots: u32) -> Result<(), String> {
+    while !next_sweep(st, slots)? {}
+    Ok(())
+}
+
+fn elements(list: &[String]) -> Vec<Json> {
+    json(&format!("[{}]", list.join(",")))
 }
 
 type Written = (Lang, String, Vec<(String, Value)>);
@@ -721,7 +913,43 @@ fn random_stacks_match_a_graph_built_from_scratch() {
         let mut highest = 0;
         for step in 0..14 {
             let what;
-            match r.below(8) {
+            match r.below(9) {
+                8 => {
+                    let list = full_copy(r);
+                    let half = list.len() / 2;
+                    next_begin(&mut st).unwrap();
+                    next_put(&mut st, &elements(&list[..half])).unwrap();
+                    // Meanwhile calls end, and nothing of the copy shows.
+                    if !model.open.is_empty() && r.below(2) == 0 {
+                        let (token, _) = model.open.remove(0);
+                        rollback(&mut st, token).unwrap();
+                        *n.entry("rolled back during a copy").or_default() += 1;
+                    }
+                    if !model.open.is_empty() && r.below(3) == 0 {
+                        let (token, _) = model.open.remove(0);
+                        base_begin(&mut st).unwrap();
+                        base_end(&mut st, true, &[token]).unwrap();
+                    }
+                    let (visible, base, _) = model.build();
+                    assert_eq!(lines(&st), visible, "seed {seed}: a copy shows early");
+                    assert_eq!(base_lines(&st), base, "seed {seed}: a copy shows early");
+                    next_put(&mut st, &elements(&list[half..])).unwrap();
+                    sweep(&mut st, 1 + r.below(4) as u32).unwrap();
+                    let settles: Vec<u64> = model
+                        .open
+                        .iter()
+                        .filter(|_| r.below(3) == 0)
+                        .map(|o| o.0)
+                        .collect();
+                    next_end(&mut st, &settles).unwrap();
+                    if r.below(2) == 0 {
+                        next_free(&mut st).unwrap();
+                    }
+                    model.open.retain(|o| !settles.contains(&o.0));
+                    *n.entry("copied").or_default() += 1;
+                    what = format!("copy {list:?} settling {settles:?}");
+                    model.base = vec![list];
+                }
                 0..=3 => {
                     let list: Vec<_> = (0..1 + r.below(3)).map(|_| statement(r)).collect();
                     let token = begin(&mut st).unwrap();
@@ -798,6 +1026,8 @@ fn random_stacks_match_a_graph_built_from_scratch() {
     }
     if seeds >= 400 {
         for (what, least) in [
+            ("copied", 400),
+            ("rolled back during a copy", 50),
             ("begun", 800),
             ("begin failed", 200),
             ("rolled back", 150),

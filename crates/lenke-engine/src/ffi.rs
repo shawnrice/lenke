@@ -1275,6 +1275,31 @@ pub unsafe extern "C" fn lnk_command(
                 }
             }
         }
+        // A part of the graph's NDJSON: `{at, max}` in; out, where the next part starts (u32 LE, all ones after the
+        // last) and then the text.
+        "ndjson_part" => {
+            let number = |k: &str| {
+                let Ok(crate::ndjson::Json::Obj(f)) = crate::ndjson::parse_json(input?) else {
+                    return None;
+                };
+                match crate::ndjson::field(&f, k) {
+                    Some(crate::ndjson::Json::Num(n)) if *n >= 0.0 && *n < 4_294_967_295.0 => {
+                        Some(*n as u32)
+                    }
+                    _ => None,
+                }
+            };
+            let (Some(at), Some(max)) = (number("at"), number("max")) else {
+                crate::ffi_error::set("E_FFI", "ndjson_part requires an {at, max} JSON payload");
+                return std::ptr::null_mut();
+            };
+            let (text, next) = crate::ndjson::to_ndjson_part(store, at, max.max(1) as usize);
+            let mut bytes = Vec::with_capacity(text.len() + 4);
+            bytes.extend_from_slice(&next.unwrap_or(u32::MAX).to_le_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+            // SAFETY: out_len is writable per this fn's contract.
+            unsafe { out_bytes(bytes, out_len) }
+        }
         // Stacked transactions (`crate::stack`): one JSON op in, JSON out.
         "stack" => {
             let Some(text) = input else {

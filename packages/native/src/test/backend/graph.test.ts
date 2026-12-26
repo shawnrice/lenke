@@ -57,6 +57,7 @@ const countingBackend = (): { backend: Backend; freed: GraphHandle[] } => {
     gremlinText: () => '[]',
     algo: () => new TextEncoder().encode('{"columns":[],"rows":[]}'),
     encodeNdjson: () => new Uint8Array(),
+    encodeNdjsonPart: () => ({ bytes: new Uint8Array(), next: undefined }),
     serialize: () => new Uint8Array(),
     deserialize: () => 1,
     setConfig: () => true,

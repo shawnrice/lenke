@@ -3,7 +3,7 @@
  * guess on top of it until its outcome is known.
  */
 import { ErrorCode, isLenkeError, LenkeError } from '@lenke/errors';
-import type { ElementData, StackedStore } from '@lenke/native';
+import type { ElementData, NextBase, StackedStore } from '@lenke/native';
 
 import { createSyncHost, type SyncHost } from '../host.js';
 import {
@@ -20,7 +20,6 @@ import {
   type FullCopyMessage,
   isFeedMessage,
   isFullCopyMessage,
-  replaceAll,
   unknownMessage,
 } from './messages.js';
 import type { SavedCopy } from './saved.js';
@@ -95,6 +94,9 @@ export type FeedEngine = {
 
 /** Changes applied in one step at most. Open guesses are rerun once per step, so a catch-up is not one step per change. */
 const BATCH = 1000;
+/** Elements of a full copy written at a time, and looked at when removing what is not in it. About a millisecond each. */
+const PUT = 250;
+const SWEEP = 2000;
 
 /** Thrown out of a connection to end it because the local copy has to be replaced. */
 class NeedsFullCopy extends Error {}
@@ -346,6 +348,7 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
   };
 
   const followFeed = async (onMessage: () => void): Promise<void> => {
+    closing.signal.throwIfAborted(); // `end` below would never hear of it
     const connection = new AbortController();
     const end = (): void => connection.abort(closing.signal.reason);
     closing.signal.addEventListener('abort', end);
@@ -367,8 +370,44 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
 
   // -------------------------------------------------------------- the full copy ---
 
+  const pause = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const done = (): void => {
+        timers.clear(timer);
+        closing.signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = timers.set(done, ms);
+      closing.signal.addEventListener('abort', done);
+    });
+
+  let next: NextBase | undefined;
+
+  /**
+   * Make the base exactly these elements. It is prepared a little at a time, and shown at once by `swap`. Closing the
+   * engine meanwhile frees it, and then the next step throws.
+   */
+  const prepare = async (nodes: ElementData[], edges: ElementData[]): Promise<NextBase> => {
+    const mine = store.graph.nextBase();
+    next = mine;
+
+    for (const list of [nodes, edges]) {
+      for (let i = 0; i < list.length; i += PUT) {
+        mine.put(list.slice(i, i + PUT));
+        await timers.breathe();
+      }
+    }
+
+    while (!mine.sweep(SWEEP)) {
+      await timers.breathe();
+    }
+
+    return mine;
+  };
+
   const takeFullCopy = async (): Promise<void> => {
-    const elements: ElementData[] = [];
+    const nodes: ElementData[] = [];
+    const edges: ElementData[] = [];
     let at: number | undefined;
     await readStream(
       (signal) => options.fullCopy({ signal }),
@@ -387,7 +426,7 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
         }
 
         for (const element of message.elements) {
-          elements.push(element);
+          (element.type === 'node' ? nodes : edges).push(element);
         }
 
         return undefined;
@@ -406,12 +445,29 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
     // The server went back, for example to a backup. Calls it has forgotten will never come through the feed.
     const wentBack = !first && at < (position as number);
 
-    try {
-      advance(at, (base) => replaceAll(base, elements), calls.settledBy(wentBack ? Infinity : at));
-    } catch (error) {
-      repairing = true;
+    const to = at;
 
-      // there is nothing better to fetch
+    try {
+      const ready = await prepare(nodes, edges);
+      ready.swap({
+        settles: calls.settledBy(wentBack ? Infinity : to),
+        beforeNotify: () => {
+          moves += 1;
+          position = to; // before any subscriber looks
+        },
+      });
+      calls.forgetClosed();
+    } catch (error) {
+      next?.free();
+      next = undefined;
+
+      // Closed meanwhile. Or the app wrote to the base, for example to create an index, and the next try will do.
+      if (isLenkeError(error) && error.code === ErrorCode.InvalidGraphOp) {
+        throw error;
+      }
+
+      repairing = true; // there is nothing better to fetch
+
       throw unusable(error);
     }
 
@@ -428,20 +484,14 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
 
       statusChanged();
     }
+
+    // Freeing the old base takes a moment as well.
+    await pause(0);
+    next?.free();
+    next = undefined;
   };
 
   // --------------------------------------------------------------- the connection ---
-
-  const pause = (ms: number): Promise<void> =>
-    new Promise((resolve) => {
-      const done = (): void => {
-        timers.clear(timer);
-        closing.signal.removeEventListener('abort', done);
-        resolve();
-      };
-      const timer = timers.set(done, ms);
-      closing.signal.addEventListener('abort', done);
-    });
 
   const connect = async (): Promise<void> => {
     let failures = 0;
@@ -538,6 +588,8 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
       timers.clear(flushTimer);
       timers.clear(saveTimer);
       connected = false;
+      next?.free();
+      next = undefined;
       calls.close();
       hosts.clear();
       statusListeners.clear();

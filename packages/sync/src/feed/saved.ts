@@ -21,6 +21,7 @@ import {
 
 import type { SnapshotStorage } from '../snapshot.js';
 import { isPosition } from './messages.js';
+import { realTimers } from './stream.js';
 
 const MAGIC = [0x4c, 0x4e, 0x4b, 0x43]; // "LNKC"
 const FORMAT = 1;
@@ -52,8 +53,7 @@ export type SavedCopy = {
     opts?: Parameters<typeof createStackedGraph>[2],
   ) => Promise<{ graph: StackedGraph; position: number | undefined; error?: unknown }>;
   /**
-   * Save the base, which must be at `position` now. The data is read before this returns, so later writes do not mix
-   * in. The engine calls it.
+   * Save the base, which must be at `position` now. It is copied before this returns, so later writes do not mix in. The engine calls it.
    */
   save: (store: StackedStore, position: number) => Promise<void>;
   /** Delete the file. The next start takes a full copy. */
@@ -142,11 +142,37 @@ const userFile = (userId: string): SnapshotStorage => {
   };
 };
 
-const through = async (
-  parts: BlobPart[],
-  transform: CompressionStream | DecompressionStream,
-): Promise<Uint8Array<ArrayBuffer>> =>
-  new Uint8Array(await new Response(new Blob(parts).stream().pipeThrough(transform)).arrayBuffer());
+const gunzip = async (data: ArrayBuffer): Promise<Uint8Array<ArrayBuffer>> => {
+  const plain = new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'));
+
+  return new Uint8Array(await new Response(plain).arrayBuffer());
+};
+
+/**
+ * Compress parts that are made one at a time, letting other work run in between. Browsers compress on the thread that
+ * asks, so giving it everything at once would hold the worker for as long as it all takes.
+ */
+const gzip = async (parts: Iterable<Uint8Array<ArrayBuffer>>): Promise<ArrayBuffer> => {
+  const { readable, writable } = new CompressionStream('gzip');
+  const writer = writable.getWriter();
+  const result = new Response(readable).arrayBuffer();
+  result.catch(() => {}); // an error below reaches the caller, and this would be a second one
+
+  try {
+    for (const part of parts) {
+      await writer.write(part);
+      await realTimers.breathe();
+    }
+
+    await writer.close();
+  } catch (error) {
+    await writer.abort(error).catch(() => {});
+
+    throw error;
+  }
+
+  return result;
+};
 
 /** A user's saved copy. Give it to `createFeedEngine`, which saves to it, and start from its `load()`. */
 export const createSavedCopy = ({
@@ -187,7 +213,7 @@ export const createSavedCopy = ({
           { code: ErrorCode.InvalidShape, cause },
         );
       });
-    const plain = await through([data], new DecompressionStream('gzip'));
+    const plain = await gunzip(data);
     const position = new DataView(plain.buffer).getFloat64(0, true);
 
     return { position, ndjson: plain.subarray(8) };
@@ -220,22 +246,24 @@ export const createSavedCopy = ({
         });
       }
 
-      // No `await` before both are read. The copy shares its data with the graph, so it costs little.
+      // No `await` before both are taken. Copying the graph is quick. Writing it out is not, so that is done in parts.
       const at = new DataView(new ArrayBuffer(8));
       at.setFloat64(0, position, true);
       const base = store.graph.copyBase();
-      let ndjson: Uint8Array;
+      // oxlint-disable-next-line func-style -- a generator cannot be an arrow function
+      const parts = function* (): Generator<Uint8Array<ArrayBuffer>> {
+        yield new Uint8Array(at.buffer);
+
+        yield* base.ndjsonParts() as Generator<Uint8Array<ArrayBuffer>>;
+      };
+      let plain: ArrayBuffer;
 
       try {
-        ndjson = base.toNdjson();
+        plain = await gzip(parts());
       } finally {
         base.free();
       }
 
-      const plain = await through(
-        [at.buffer, ndjson as Uint8Array<ArrayBuffer>],
-        new CompressionStream('gzip'),
-      );
       const iv = crypto.getRandomValues(new Uint8Array(DATA_AT - IV_AT));
       const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, plain);
       const bytes = new Uint8Array(DATA_AT + data.byteLength);

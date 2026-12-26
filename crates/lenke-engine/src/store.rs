@@ -3262,7 +3262,7 @@ impl Store {
     /// bit: a deleted edge is retained out of both endpoints' adjacency lists, and the
     /// adjacency IS the live set — which is why [`all_edges`](Self::all_edges) is built
     /// from it rather than from an eid-indexed vector. O(out-degree of the source).
-    fn edge_is_live(&self, eid: u32) -> bool {
+    pub(crate) fn edge_is_live(&self, eid: u32) -> bool {
         let Some(&(from, _)) = self.edge_ends.get(eid as usize) else {
             return false;
         };
@@ -7246,6 +7246,49 @@ impl Store {
         {
             *e = now;
         }
+    }
+
+    /// Whether the open transaction has written anything, schema included.
+    pub(crate) fn has_writes(&self) -> bool {
+        self.savepoint().undo > 0 || self.tx_schema.is_some()
+    }
+
+    pub(crate) fn take_stack(&mut self) -> Option<Box<crate::stack::Stack>> {
+        self.stack.take()
+    }
+
+    /// The number of edge slots, live or not.
+    pub(crate) fn edge_slots(&self) -> u32 {
+        self.next_eid
+    }
+
+    /// Become `next`, which was cloned from this store at version `since` and then written, and return what this store
+    /// was. Reads see one change: the epoch of every token `next` wrote goes up, and that of the others stays.
+    pub(crate) fn replace_data(&mut self, mut next: Self, since: u64) -> Self {
+        next.last_version = next.last_version.max(self.last_version);
+        next.advance_version(1);
+        let now = next.version;
+        for (token, e) in &mut next.epochs {
+            *e = if *e > since {
+                now
+            } else {
+                self.epochs.get(token).copied().unwrap_or(*e)
+            };
+        }
+        // A token only guesses have used, which `next` has never heard of.
+        for (token, e) in &self.epochs {
+            if !next.epochs.contains_key(token) {
+                next.epochs.insert(token.clone(), *e);
+            }
+        }
+        next.edge_delete_version = if next.edge_delete_version > since {
+            now
+        } else {
+            self.edge_delete_version
+        };
+        next.limits = self.limits;
+        next.parallelism = self.parallelism;
+        std::mem::replace(self, next)
     }
 
     /// Close a transaction whose every write has been undone. Neither a commit nor a rollback: `version` stays.

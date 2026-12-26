@@ -71,7 +71,11 @@ const guess = (tx: StackedTx, args: Args): void => {
 class Simulation {
   private state: number;
   readonly server = new Server((n) => this.below(n) === 0);
-  readonly clock = new Clock();
+  readonly clock = new Clock(() => {
+    this.count('a break in long work');
+
+    return this.below(3) > 0;
+  });
   readonly counts = new Map<string, number>();
   store!: StackedStore;
   engine!: FeedEngine;
@@ -566,6 +570,7 @@ class Simulation {
         'not-sent',
         'done after its timeout',
         'full copy',
+        'a break in long work',
         'restart',
         'a guess hidden',
         'sent together',

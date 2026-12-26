@@ -240,9 +240,18 @@ Browsers may delete stored files when space runs out, and Safari does after seve
 
 ### Cost
 
-Starting from the saved copy with 100,000 nodes and 250,000 edges took 0.32 s in Chromium on a Linux desktop, from opening the page to the first complete result. A full copy from a server on the same machine took 1.2 s. A save blocks the worker for about 0.13 s at that size and 0.5 s at three times that, while the data is read. The rest runs in the background.
+Starting from the saved copy with 100,000 nodes and 250,000 edges took 0.32 s in Chromium on a Linux desktop, from opening the page to the first complete result. A full copy from a server on the same machine took 1.2 s.
+Long work is done a few milliseconds at a time, so that tabs are answered in between. A full copy is written out of sight and shown at once when it is whole. What a tab can still notice are the few steps that copy or free the whole graph. The longest wait measured in Chromium:
 
-Applying one server transaction costs what [`base`](../../docs/design/transactions.md#cost) does. A first full copy of 100,000 nodes and 250,000 edges takes about 0.75 s on wasm in Bun, and a later one writes only what differs. Messages that arrive together are applied together.
+|                                                         | 100,000 nodes, 250,000 edges | 300,000 nodes, 750,000 edges |
+| ------------------------------------------------------- | ---------------------------- | ---------------------------- |
+| a save, 0.35 s and 1.1 s in all                         | 38 ms                        | 122 ms                       |
+| a full copy, 0.8 s and 1.8 s in all without the network | 23 ms                        | 62 ms                        |
+| 50,000 missed changes, 0.1 s in all                     | 14 ms                        | 7 ms                         |
+
+A full copy needs memory for a second graph while it is written, and a save while it runs.
+
+Applying one server transaction costs what [`base`](../../docs/design/transactions.md#cost) does. A full copy writes only what differs. Messages that arrive together are applied together.
 
 ## Snapshots (warm boot)
 

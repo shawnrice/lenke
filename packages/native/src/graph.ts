@@ -952,6 +952,11 @@ export type RustGraph = {
   /** Serialize the graph back to NDJSON bytes. */
   toNdjson: () => Uint8Array;
   /**
+   * {@link toNdjson} in parts of about `maxBytes`, each made when it is asked for, so that other work can run in between.
+   * Together they are exactly the whole. The graph must not be written until the last one: take them from a copy.
+   */
+  ndjsonParts: (maxBytes?: number) => Generator<Uint8Array, void>;
+  /**
    * Bulk-append NDJSON bytes into this graph — a `COPY FROM` for a live store.
    * Ingests at bulk speed (no per-`INSERT` parse); a node whose id already
    * exists is first-wins-skipped, edge endpoints resolve against the graph.
@@ -1421,6 +1426,14 @@ export const attachGraph = (backend: Backend, handle: GraphHandle): RustGraph =>
       runAlgoAsync('neighborAggregate', config) as Promise<NeighborAggregateRow[]>,
     copy: () => attachGraph(backend, backend.graphClone(live())),
     toNdjson: () => backend.encodeNdjson(live()),
+    *ndjsonParts(maxBytes = 1 << 18) {
+      for (let at: number | undefined = 0; at !== undefined;) {
+        const { bytes, next } = backend.encodeNdjsonPart(live(), at, maxBytes);
+        at = next;
+
+        yield bytes;
+      }
+    },
     mergeNdjson: (bytes) => backend.mergeNdjson(live(), bytes),
     serialize: (format) => decoder.decode(backend.serialize(live(), format)),
     prepare: <R extends Row = Row>(text: string, opts?: { maxOperatorChain?: number }) =>

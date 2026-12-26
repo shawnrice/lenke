@@ -86,16 +86,17 @@ open question rather than settled behaviour.
 A command takes a UTF-8 **name** plus a command-specific payload, so a new operation fills an arm
 rather than exporting a new symbol. **Eight names are implemented:**
 
-| name               | payload                                                           |
-| ------------------ | ----------------------------------------------------------------- |
-| `last_write_scope` | the scope-key property name; returns `{"scopes":[…],"open":bool}` |
-| `merge`            | NDJSON text; first-wins bulk merge, returns a `MergeReport`       |
-| `epoch`            | the token name                                                    |
-| `prepare`          | `{query, maxDepth?}`                                              |
-| `prepared_run`     | `{handle, params}`                                                |
-| `prepared_free`    | `{handle}`                                                        |
-| `algo`             | `{name, config}`                                                  |
-| `stack`            | `{op, …}`, one stacked-transaction operation; returns JSON        |
+| name               | payload                                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------------------- |
+| `last_write_scope` | the scope-key property name; returns `{"scopes":[…],"open":bool}`                                    |
+| `merge`            | NDJSON text; first-wins bulk merge, returns a `MergeReport`                                          |
+| `epoch`            | the token name                                                                                       |
+| `prepare`          | `{query, maxDepth?}`                                                                                 |
+| `prepared_run`     | `{handle, params}`                                                                                   |
+| `prepared_free`    | `{handle}`                                                                                           |
+| `algo`             | `{name, config}`                                                                                     |
+| `ndjson_part`      | `{at, max}`; returns the next `at` (u32 LE, `0xffffffff` at the end) and about `max` bytes of NDJSON |
+| `stack`            | `{op, …}`, one stacked-transaction operation; returns JSON                                           |
 
 The `stack` operations are below. [Stacked transactions](design/transactions.md#stacked-transactions) has their rules.
 
@@ -109,6 +110,11 @@ The `stack` operations are below. [Stacked transactions](design/transactions.md#
 | `baseBegin` | none                                                                 | `{}`                                                                      |
 | `write`     | `elements: [{op, type, id, labels?, properties?, from?, to?}, …]`    | `{}`; an element's `op` is `put`, `merge` or `delete`                     |
 | `baseEnd`   | `commit`, `settles: [token, …]`                                      | `{hidden: [token, …]}`                                                    |
+| `nextBegin` | none; starts preparing another base, dropping one that was begun     | `{}`                                                                      |
+| `nextPut`   | `elements`, as in `write` but without `op`s other than `put`         | `{}`                                                                      |
+| `nextSweep` | `slots`; removes what was not put, looking at up to that many        | `{done}`                                                                  |
+| `nextEnd`   | `settles: [token, …]`; shows the new base                            | `{hidden: [token, …]}`                                                    |
+| `nextFree`  | none; frees the new base, or the one that it replaced                | `{}`                                                                      |
 | `flatten`   | `base`; makes a clone ordinary, holding the base or all that is seen | `{}`                                                                      |
 
 **Reading the two failure codes apart matters:**

@@ -197,6 +197,129 @@ const setN = (
     expect(t.engine.status().stopped?.code).toBe('E_MISSING_VERTEX');
   });
 
+  /** What the engine began to prepare, and what it freed. */
+  const countBases = (store: Awaited<ReturnType<typeof start>>['store']) => {
+    const count = { begun: 0, freed: 0 };
+    const { nextBase } = store.graph;
+    Object.defineProperty(store.graph, 'nextBase', {
+      value: () => {
+        const next = nextBase();
+        count.begun += 1;
+
+        return {
+          ...next,
+          free: () => {
+            count.freed += 1;
+            next.free();
+          },
+        };
+      },
+    });
+
+    return count;
+  };
+
+  test('a full copy is written out of sight, in steps between which the rest goes on', async () => {
+    const count = 1000;
+    const elements = Array.from({ length: count }, (_, i) => node(`x${i}`, { n: 5 }));
+    const call = manual();
+    using t = await start({
+      copies: [COPY, [{ elements }, { position: 20 }]],
+      calls: { go: { apply: (tx, n: number) => setN(tx, n), send: call.send } },
+    });
+    const live = t.store.liveQuery('MATCH (t:T) RETURN count(*) AS c', { deps: ['T'] });
+    let fired = 0;
+    live.subscribe(() => {
+      fired += 1;
+    });
+    const answered = t.engine.run('go', 7, { id: '1' });
+    await drain();
+    // As `send` does, without waiting for what follows.
+    t.feeds[0].channel.push({ tooFarBehind: true });
+    await drain();
+    await t.clock.advance(99);
+    expect(t.copies()).toBe(1);
+    const bases = countBases(t.store);
+    const pauses: (() => void)[] = [];
+    t.clock.breathe = () => new Promise((resolve) => void pauses.push(resolve));
+    await t.clock.advance(1);
+    let steps = 0;
+
+    while (pauses.length > 0) {
+      steps += 1;
+      expect([t.engine.position, live.getSnapshot()[0]]).toEqual([10, { c: 2 }]);
+
+      if (steps === 3) {
+        // The guess goes, and only the guess.
+        call.sent[0].reject(new Error('no'));
+        expect(await answered).toMatchObject({ reason: 'failed' });
+        expect(t.rows()[0]).toEqual({ id: 'a', n: 1 });
+      }
+
+      pauses.shift()?.();
+      await drain();
+    }
+
+    expect(steps).toBeGreaterThanOrEqual(count / 250);
+    expect(bases).toEqual({ begun: 1, freed: 0 });
+    await t.clock.advance(0);
+    expect(bases).toEqual({ begun: 1, freed: 1 });
+    expect([t.engine.position, live.getSnapshot()[0], fired]).toEqual([20, { c: count }, 3]); // the guess, its rollback, the copy
+  });
+
+  test('closing in the middle of a full copy, and writing the base in it', async () => {
+    using t = await start();
+    const pauses: (() => void)[] = [];
+    const bases = countBases(t.store);
+    t.feeds[0].channel.push({ tooFarBehind: true });
+    await drain();
+    t.clock.breathe = () => new Promise((resolve) => void pauses.push(resolve));
+    const resume = (): Promise<void> => {
+      pauses.shift()?.();
+
+      return drain();
+    };
+    await t.clock.advance(100);
+    await resume(); // it was reading, and is writing now
+    expect([t.copies(), pauses.length]).toEqual([2, 1]);
+    // An index declared now would be lost with the old base. So this copy is given up, and taken again.
+    t.store.base((base) => base.createIndex({ on: 'vertex', kind: 'range', keys: ['n'] }));
+    await resume();
+    expect([t.errors.at(-1), t.engine.status().stopped]).toEqual([
+      expect.stringContaining('the base was written since'),
+      undefined,
+    ]);
+    expect(bases).toEqual({ begun: 1, freed: 1 });
+    await t.clock.advance(200);
+    await resume();
+    expect([t.copies(), pauses.length]).toEqual([3, 1]);
+    t.engine.close();
+    expect(bases).toEqual({ begun: 2, freed: 2 });
+    await resume();
+    expect([t.engine.position, t.rows().length, t.clock.size]).toEqual([10, 2, 0]);
+  });
+
+  test('closing right after a full copy is shown opens no feed', async () => {
+    using t = await start();
+    const { nextBase } = t.store.graph;
+    Object.defineProperty(t.store.graph, 'nextBase', {
+      value: () => {
+        const next = nextBase();
+
+        return {
+          ...next,
+          swap: (opts: Parameters<typeof next.swap>[0]) => {
+            next.swap(opts);
+            queueMicrotask(() => t.engine.close()); // in the pause before the old base is freed
+          },
+        };
+      },
+    });
+    await t.send({ tooFarBehind: true });
+    await t.clock.advance(150);
+    expect([t.copies(), t.feeds.length, t.clock.size]).toEqual([2, 1, 0]);
+  });
+
   test('a full copy that cannot be stored stops the engine and keeps the old data', async () => {
     const broken: FullCopyMessage[] = [
       { elements: [node('c'), { type: 'edge', id: 'e', from: 'c', to: 'zz', labels: ['R'] }] },
@@ -288,6 +411,26 @@ const setN = (
     const { version } = t.store;
     await t.send({ position: 13, changes: [] });
     expect([t.engine.position, t.store.version]).toEqual([13, version]);
+  });
+
+  test('a backlog is read with breaks, and closing in one ends it', async () => {
+    using t = await start();
+    const pauses: (() => void)[] = [];
+    t.clock.breathe = () => new Promise((resolve) => void pauses.push(resolve));
+
+    for (let n = 11; n < 21; n += 1) {
+      t.feeds[0].channel.push({ position: n, changes: [{ op: 'put', ...node('a', { n }) }] });
+    }
+
+    await t.clock.advance(1);
+    expect([t.engine.position, pauses.length]).toEqual([11, 1]);
+    pauses.shift()?.();
+    await t.clock.advance(1);
+    expect([t.engine.position, pauses.length]).toEqual([12, 1]);
+    t.engine.close();
+    pauses.shift()?.();
+    await drain();
+    expect([t.engine.position, t.clock.size, t.errors]).toEqual([12, 0, []]);
   });
 
   test('changes that arrive together are one step for subscribers', async () => {

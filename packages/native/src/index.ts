@@ -63,6 +63,7 @@ export {
   type ElementPatch,
   type NodeData,
   type OpenTransaction,
+  type NextBase,
   type StackedGraph,
   type StackedTx,
 } from './stacked.js';

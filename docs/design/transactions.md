@@ -141,6 +141,12 @@ graph.base((g) => g.merge({ type: 'node', id: 't1', properties: { status: 'done'
   or type changed is replaced. An edge whose endpoint does not exist throws `E_MISSING_VERTEX`. Each call applies whole
   or not at all. A value that did not change is not written, so it reruns no live query.
 
+- **`nextBase()`** replaces the whole base without blocking for as long as that takes, for a full copy of the server's
+  data. `put` elements into it a few at a time, call `sweep(n)` until it returns true to remove what was not put, then
+  `swap({ settles })` shows it in one step and reruns the open transactions. Until then nothing of it shows, and
+  transactions begin and end as usual. An error drops it, and so does a write to the base. It starts as a copy of the
+  base, so an element that did not change is not written and reruns no live query.
+
 A callback that returns a promise is undone and throws, because the transaction would close before the promise resolved.
 
 Open transactions exist only in memory. They do not survive a restart.
@@ -211,7 +217,7 @@ A stacked graph always has the hash index on `id`, and refuses to drop it. That 
 as `()-[r:R {id: $id}]->()` still scans every edge, at every rerun.** Name one of its nodes instead:
 `(:Task {id: $from})-[r:R {id: $id}]->()`. `put`, `merge` and `delete` find an edge by id directly.
 
-`copyBase` briefly needs memory for a second graph, and wasm memory does not shrink afterwards.
+`copyBase` and `nextBase` need memory for a second graph for a while, and wasm memory does not shrink afterwards.
 
 A transaction that stays open costs its own undo entries and statements, however often it is rerun: undoing an insert
 gives its slot back, for nodes and for edges (item 3751).

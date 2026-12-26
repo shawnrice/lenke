@@ -39,28 +39,31 @@ pub fn to_ndjson(store: &Store) -> String {
     to_ndjson_threads(store, store.effective_parallelism())
 }
 
-/// The store as NDJSON, rendered with up to `threads` workers. `threads <= 1` (or a
-/// build without the `parallel` feature) runs the serial path. Output is byte-identical
-/// at any thread count — nodes then edges are split on contiguous id ranges and
-/// concatenated in order.
-#[must_use]
-pub fn to_ndjson_threads(store: &Store, threads: u32) -> String {
-    let node_keys = store.prop_keys();
-    let edge_keys = store.edge_prop_keys();
-    // Resolve each node property column ONCE, in key order — the node loop then reads
-    // cells with no hashmap lookup per node.
-    let node_cols: Vec<(&str, &crate::store::Column)> = node_keys
-        .iter()
-        .filter_map(|k| store.column(k).map(|c| (k.as_str(), c)))
-        .collect();
-    let n = u32::try_from(store.node_count()).unwrap_or(u32::MAX);
+/// Writes a store's lines: what [`to_ndjson_threads`] and [`to_ndjson_part`] share. It reads only immutable state, so
+/// disjoint id ranges can be written into private buffers and concatenated in id order.
+struct Lines<'a> {
+    store: &'a Store,
+    /// Each node property column resolved ONCE, in key order, so the node loop reads cells with no hashmap lookup.
+    node_cols: Vec<(&'a str, &'a crate::store::Column)>,
+    edge_keys: Vec<String>,
+}
 
-    // One node's line and one node's whole out-edge run, as the SINGLE source of truth
-    // for both the serial and parallel paths (so they are byte-identical). Each appends
-    // to a caller-owned buffer and reads only immutable store state, so a parallel
-    // renderer can format disjoint id ranges into private buffers and concatenate them
-    // in id order — the exact serial byte sequence (see `parallel::concat_ranges`).
-    let fmt_node = |out: &mut String, id: u32| {
+impl<'a> Lines<'a> {
+    fn new(store: &'a Store, node_keys: &'a [String]) -> Self {
+        Self {
+            store,
+            node_cols: node_keys
+                .iter()
+                .filter_map(|k| store.column(k).map(|c| (k.as_str(), c)))
+                .collect(),
+            edge_keys: store.edge_prop_keys(),
+        }
+    }
+
+    /// One node's line.
+    #[inline]
+    fn node(&self, out: &mut String, id: u32) {
+        let store = self.store;
         if !store.is_alive(id) {
             return;
         }
@@ -72,10 +75,14 @@ pub fn to_ndjson_threads(store: &Store, threads: u32) -> String {
         out.push_str(",\"labels\":");
         encode_str_array(out, &store.labels_of_refs(id));
         out.push_str(",\"properties\":");
-        encode_object_cols(out, &node_cols, id as usize);
+        encode_object_cols(out, &self.node_cols, id as usize);
         out.push_str("}\n");
-    };
-    let fmt_out_edges = |out: &mut String, from: u32| {
+    }
+
+    /// The lines of one node's outgoing edges.
+    #[inline]
+    fn out_edges(&self, out: &mut String, from: u32) {
+        let store = self.store;
         if !store.is_alive(from) {
             return;
         }
@@ -92,12 +99,46 @@ pub fn to_ndjson_threads(store: &Store, threads: u32) -> String {
             out.push_str(",\"labels\":");
             encode_str_array(out, &store.edge_labels_of_refs(eid));
             out.push_str(",\"properties\":");
-            encode_object(out, &edge_keys, |k| {
+            encode_object(out, &self.edge_keys, |k| {
                 store.has_edge_prop(eid, k).then(|| store.edge_prop(eid, k))
             });
             out.push_str("}\n");
         }
-    };
+    }
+}
+
+/// A part of [`to_ndjson`] of about `max` bytes, starting at `at`, and where the next part starts (`None` after the
+/// last). The parts in order, from 0, are exactly the whole. The store must not be written in between.
+///
+/// A place is a node slot, twice: `0..n` for the nodes, then `n..2n` for their outgoing edges.
+#[must_use]
+pub fn to_ndjson_part(store: &Store, at: u32, max: usize) -> (String, Option<u32>) {
+    let node_keys = store.prop_keys();
+    let lines = Lines::new(store, &node_keys);
+    let n = u32::try_from(store.node_count()).unwrap_or(u32::MAX);
+    let end = n.saturating_mul(2);
+    let mut out = String::with_capacity(max + max / 8);
+    let mut at = at;
+    while at < end && out.len() < max {
+        if at < n {
+            lines.node(&mut out, at);
+        } else {
+            lines.out_edges(&mut out, at - n);
+        }
+        at += 1;
+    }
+    (out, (at < end).then_some(at))
+}
+
+/// The store as NDJSON, rendered with up to `threads` workers. `threads <= 1` (or a
+/// build without the `parallel` feature) runs the serial path. Output is byte-identical
+/// at any thread count — nodes then edges are split on contiguous id ranges and
+/// concatenated in order.
+#[must_use]
+pub fn to_ndjson_threads(store: &Store, threads: u32) -> String {
+    let node_keys = store.prop_keys();
+    let lines = Lines::new(store, &node_keys);
+    let n = u32::try_from(store.node_count()).unwrap_or(u32::MAX);
 
     // Nodes (ascending id), then edges (by ascending `from`, out-adjacency order within).
     // Both sections split cleanly on contiguous id ranges, so parallel rendering
@@ -107,14 +148,14 @@ pub fn to_ndjson_threads(store: &Store, threads: u32) -> String {
         let nodes = crate::parallel::concat_ranges(threads, n, |lo, hi| {
             let mut s = String::new();
             for id in lo..hi {
-                fmt_node(&mut s, id);
+                lines.node(&mut s, id);
             }
             s
         });
         let edges = crate::parallel::concat_ranges(threads, n, |lo, hi| {
             let mut s = String::new();
             for from in lo..hi {
-                fmt_out_edges(&mut s, from);
+                lines.out_edges(&mut s, from);
             }
             s
         });
@@ -126,10 +167,10 @@ pub fn to_ndjson_threads(store: &Store, threads: u32) -> String {
     // Pre-size so the buffer does not repeatedly reallocate mid-stream (~96 B/element).
     let mut out = String::with_capacity((store.node_count() + store.edge_count()) * 96);
     for id in 0..n {
-        fmt_node(&mut out, id);
+        lines.node(&mut out, id);
     }
     for from in 0..n {
-        fmt_out_edges(&mut out, from);
+        lines.out_edges(&mut out, from);
     }
     out
 }
@@ -1887,6 +1928,36 @@ mod tests {
             "]".repeat(50)
         );
         assert!(from_ndjson(&ok).is_ok(), "depth 50 should decode fine");
+    }
+
+    #[test]
+    fn the_parts_in_order_are_the_whole() {
+        let text = (0..40)
+            .map(|i| format!("{{\"type\":\"node\",\"id\":\"n{i}\",\"labels\":[\"T\"],\"properties\":{{\"k\":{i}}}}}\n"))
+            .chain((0..90).map(|i| {
+                let (a, b) = (i % 7, i % 40);
+                format!("{{\"type\":\"edge\",\"id\":\"e{i}\",\"from\":\"n{a}\",\"to\":\"n{b}\",\"labels\":[\"R\"],\"properties\":{{}}}}\n")
+            }))
+            .collect::<String>();
+        let mut store = from_ndjson(&text).unwrap();
+        store.delete_nodes(&[3, 39]);
+        for (store, least) in [(&store, 5), (&from_ndjson("").unwrap(), 0)] {
+            for max in [1, 100, 1000, 1 << 30] {
+                let (mut all, mut at, mut parts) = (String::new(), 0, 0);
+                loop {
+                    let (part, next) = super::to_ndjson_part(store, at, max);
+                    assert!(part.len() <= max + 2000, "{}", part.len());
+                    all.push_str(&part);
+                    parts += 1;
+                    match next {
+                        Some(n) => at = n,
+                        None => break,
+                    }
+                }
+                assert_eq!(all, to_ndjson(store));
+                assert!(max > 1000 || parts > least);
+            }
+        }
     }
 
     #[test]

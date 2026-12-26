@@ -40,6 +40,16 @@ export class Clock implements Timers {
   private due = new Map<number, { at: number; fn: () => void }>();
   private next = 1;
 
+  /** `rests` is whether long work pauses at this step. Usually nothing in a test takes long. */
+  constructor(private rests: () => boolean = () => false) {}
+
+  breathe = (): Promise<void> | undefined =>
+    this.rests()
+      ? new Promise((resolve) => {
+          this.set(resolve, 0);
+        })
+      : undefined;
+
   set = (fn: () => void, ms: number): number => {
     this.due.set(this.next, { at: this.now + ms, fn });
     this.next += 1;

@@ -277,6 +277,96 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     expect(g.query('MATCH (t:Task) RETURN count(t) AS c')).toEqual([{ c: 2 }]);
   });
 
+  const node = (id: string, n: number) => ({
+    type: 'node' as const,
+    id,
+    labels: ['Task'],
+    properties: { id, status: 'new', n },
+  });
+
+  test('another base is prepared out of sight, and shown in one step', async () => {
+    const graph = await make();
+    using store = createStore(graph);
+    const gone = graph.begin(set('gone'));
+    const kept = graph.begin(set('kept'));
+    let heard = 0;
+    store.liveQuery(T1, { deps: null }).subscribe(() => {
+      heard += 1;
+    });
+    const next = graph.nextBase();
+    next.put([node('t1', 10)]);
+    next.put([node('t3', 1)]);
+
+    while (!next.sweep(1)) {
+      expect(graph.query(T1)).toEqual([{ status: 'kept', n: 3 }]);
+    }
+
+    expect(heard).toBe(0);
+    let before: number | undefined;
+    next.swap({
+      settles: [gone],
+      beforeNotify: () => {
+        before = heard;
+      },
+    });
+    expect([before, heard, gone.open, kept.open]).toEqual([0, 1, false, true]);
+    expect(graph.query(T1)).toEqual([{ status: 'kept', n: 11 }]);
+    expect(graph.query('MATCH (t:Task) RETURN t.id AS id ORDER BY id')).toEqual([
+      { id: 't1' },
+      { id: 't3' },
+    ]);
+    next.free();
+    next.free();
+    kept.rollback();
+    expect(graph.query(T1)).toEqual([{ status: 'new', n: 10 }]);
+    expect(code(() => next.put([]))).toBe('E_INVALID_GRAPH_OP');
+  });
+
+  test('a base being prepared is dropped by an error, by another one, and by a write to the base', async () => {
+    using g = await make();
+    const first = g.nextBase();
+    const second = g.nextBase();
+    first.free(); // it is not the one being prepared, so this does nothing
+    expect(code(() => first.put([]))).toBe('E_INVALID_GRAPH_OP');
+    expect(code(() => first.sweep(1))).toBe('E_INVALID_GRAPH_OP');
+    expect(code(() => first.swap())).toBe('E_INVALID_GRAPH_OP');
+    second.put([node('t1', 1)]);
+    expect(code(() => second.swap())).toBe('E_INVALID_GRAPH_OP'); // before the sweep
+    expect(code(() => second.sweep(1))).toBe('E_INVALID_GRAPH_OP');
+    const third = g.nextBase();
+    g.base((base) => base.createIndex({ on: 'vertex', kind: 'range', keys: ['n'] }));
+    expect(code(() => third.put([]))).toBe('E_INVALID_GRAPH_OP');
+    const fourth = g.nextBase();
+    g.base(() => {});
+    g.begin(set('x'));
+    fourth.put([]); // neither of these wrote to the base
+    expect(g.query(T1)).toEqual([{ status: 'x', n: 2 }]);
+  });
+
+  test('ndjsonParts() gives toNdjson() in parts', async () => {
+    using g = await make();
+    g.base((base) => {
+      base.put(Array.from({ length: 200 }, (_, i) => node(`p${i}`, i)));
+      base.put(
+        Array.from({ length: 200 }, (_, i) => ({
+          type: 'edge' as const,
+          id: `r${i}`,
+          from: `p${i % 7}`,
+          to: `p${i}`,
+          labels: ['R'],
+          properties: {},
+        })),
+      );
+    });
+    using copy = g.copyBase();
+    const text = (parts: Iterable<Uint8Array>) => Buffer.concat([...parts]).toString();
+    expect([...copy.ndjsonParts(1000)].length).toBeGreaterThan(10);
+    expect(text(copy.ndjsonParts(1000))).toBe(text([copy.toNdjson()]));
+    expect(text(copy.ndjsonParts())).toBe(text([copy.toNdjson()]));
+    using empty = createStackedGraph(await load(), '');
+    expect(text(empty.ndjsonParts())).toBe('');
+  });
+
   test('writes by id refuse what they cannot store', async () => {
     using g = await make();
     const put = (properties: Record<string, unknown>) => () =>

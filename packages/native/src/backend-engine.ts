@@ -400,6 +400,12 @@ export const buildEngineBackend = (abi: EngineAbi): Backend => {
       ),
 
     encodeNdjson: (handle) => abi.encode(handle, FMT_NDJSON),
+    encodeNdjsonPart: (handle, at, max) => {
+      const reply = abi.command(handle, 'ndjson_part', JSON.stringify({ at, max }));
+      const next = new DataView(reply.buffer, reply.byteOffset).getUint32(0, true);
+
+      return { bytes: reply.subarray(4), next: next === 0xffff_ffff ? undefined : next };
+    },
     serialize: (handle, format) => {
       if (format === 'ndjson') {
         return abi.encode(handle, FMT_NDJSON);

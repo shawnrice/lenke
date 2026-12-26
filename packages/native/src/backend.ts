@@ -253,6 +253,12 @@ export type Backend = {
 
   /** Serialize the whole graph back to NDJSON bytes. */
   encodeNdjson: (handle: GraphHandle) => Uint8Array;
+  /** About `max` bytes of the NDJSON from place `at` on, and the place after them: undefined at the end. */
+  encodeNdjsonPart: (
+    handle: GraphHandle,
+    at: number,
+    max: number,
+  ) => { bytes: Uint8Array; next: number | undefined };
 
   /** Serialize the graph in a named format (`pg-json | pg-text | graphson | csv | ndjson`). */
   serialize: (handle: GraphHandle, format: string) => Uint8Array;

@@ -5,9 +5,34 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 export type Timers = {
   set: (fn: () => void, ms: number) => unknown;
   clear: (timer: unknown) => void;
+  /**
+   * Called between the steps of long work. After a few milliseconds of it, a promise to wait for, so that what a tab asked
+   * meanwhile is answered first. Until then, undefined.
+   */
+  breathe: () => Promise<void> | undefined;
 };
 
+/** Milliseconds of work before something else gets its turn. */
+const SLICE = 5;
+let since = 0;
+
 export const realTimers: Timers = {
+  breathe: () => {
+    if (performance.now() - since < SLICE) {
+      return undefined;
+    }
+
+    // A message and not a timer, which browsers delay by 4 ms or more.
+    return new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        port1.close();
+        since = performance.now();
+        resolve();
+      };
+      port2.postMessage(undefined);
+    });
+  },
   set: (fn, ms) => setTimeout(fn, ms),
   clear: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
 };
@@ -91,6 +116,9 @@ export const readStream = async <T>(
       if (onMessage(step.value) === 'done') {
         return;
       }
+
+      // Messages that are here already would otherwise be read without a break.
+      await timers.breathe();
     }
   } finally {
     timers.clear(timer);

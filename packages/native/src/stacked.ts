@@ -88,6 +88,30 @@ export type BaseGraph = RustGraph & {
 };
 
 /**
+ * A base being prepared out of sight, to replace the whole one. {@link StackedGraph.base} blocks until all is written, and
+ * this does not have to: do each step when there is time for it.
+ *
+ * It starts as a copy of the base, so what does not differ is not written and no live query over it runs again. An error
+ * drops it, and so does a write to the base.
+ */
+export type NextBase = {
+  /** Put some of the elements it is to hold. An edge comes after its nodes. */
+  put: (elements: readonly ElementData[]) => void;
+  /** After the last `put`: remove what was not put, looking at up to `slots` elements. True once there is no more. */
+  sweep: (slots: number) => boolean;
+  /**
+   * Show it in place of the base, in one step. `settles` is as in {@link StackedGraph.base}. `beforeNotify` runs before anyone is
+   * told of the change.
+   */
+  swap: (opts?: {
+    settles?: Iterable<OpenTransaction> | undefined;
+    beforeNotify?: () => void;
+  }) => void;
+  /** Free it, or the base that it replaced, which takes a moment too. */
+  free: () => void;
+};
+
+/**
  * A graph with a base and open transactions on top. Reads see all of it. Writes go through {@link begin} or
  * {@link base}; a direct write, `transaction()` and the rest are refused outside `base`.
  *
@@ -111,6 +135,8 @@ export type StackedGraph = RustGraph & {
   ) => T;
   /** An independent, ordinary graph holding only the base: what a snapshot saves. */
   copyBase: () => RustGraph;
+  /** Prepare another base. There is one at a time: beginning one drops the one before. */
+  nextBase: () => NextBase;
 };
 
 type Touched = { created: ElementIds; changed: ElementIds; attached: readonly string[] };
@@ -292,13 +318,62 @@ export const createStackedGraph = (
   let depth = 0;
   let rolledBack = false;
 
+  const tokensOf = (settles: Iterable<OpenTransaction> | undefined): number[] =>
+    [...(settles ?? [])].map(
+      (handle) =>
+        tokens.get(handle) ??
+        fail('lenke: `settles` holds a transaction that is not from this graph'),
+    );
+
+  let preparing: NextBase | undefined;
+
+  const nextBase = (): NextBase => {
+    expectIdle('nextBase()');
+    send({ op: 'nextBegin' });
+    const mine = (what: string): void => {
+      if (preparing !== next) {
+        fail(`lenke: ${what} is not possible: this base was freed, or another was begun since`);
+      }
+    };
+    const next: NextBase = {
+      put: (elements) => {
+        mine('put()');
+        writeElements('nextPut', 'put', elements);
+      },
+      sweep: (slots) => {
+        mine('sweep()');
+
+        return send<{ done: boolean }>({ op: 'nextSweep', slots }).done;
+      },
+      swap: ({ settles, beforeNotify } = {}) => {
+        mine('swap()');
+        const settling = tokensOf(settles);
+
+        changing('swap()', () => {
+          settled(send({ op: 'nextEnd', settles: settling }));
+
+          for (const token of settling) {
+            open.delete(token);
+          }
+
+          beforeNotify?.();
+        });
+      },
+      free: () => {
+        if (preparing === next) {
+          preparing = undefined;
+          send({ op: 'nextFree' });
+        }
+      },
+    };
+    preparing = next;
+
+    return next;
+  };
+
   const base: StackedGraph['base'] = (fn, { settles } = {}) =>
     changing('base()', () => {
-      const settling = [...(settles ?? [])].map(
-        (handle) =>
-          tokens.get(handle) ??
-          fail('lenke: `settles` holds a transaction that is not from this graph'),
-      );
+      const settling = tokensOf(settles);
 
       send({ op: 'baseBegin' });
       phase = 'base';
@@ -372,6 +447,7 @@ export const createStackedGraph = (
       ...Object.getOwnPropertyDescriptors({
         begin,
         base,
+        nextBase,
         copyBase: () => {
           expectIdle('copyBase()');
 
@@ -410,13 +486,16 @@ export const createStackedGraph = (
     },
   ) as StackedGraph;
 
-  const write = (op: 'put' | 'merge' | 'delete', elements: OneOrMany<object>): void => {
-    const list = Array.isArray(elements) ? (elements as readonly object[]) : [elements];
+  const writeElements = (
+    command: 'write' | 'nextPut',
+    op: 'put' | 'merge' | 'delete',
+    list: readonly object[],
+  ): void => {
     let payload: string;
 
     try {
       payload = JSON.stringify({
-        op: 'write',
+        op: command,
         elements: list.map((element) => ({ ...element, op })),
       });
     } catch (error) {
@@ -428,6 +507,12 @@ export const createStackedGraph = (
 
     backend.stack(liveHandle(graph), payload);
   };
+  const write = (op: 'put' | 'merge' | 'delete', elements: OneOrMany<object>): void =>
+    writeElements(
+      'write',
+      op,
+      Array.isArray(elements) ? (elements as readonly object[]) : [elements],
+    );
   const baseGraph = Object.defineProperties(
     {},
     {

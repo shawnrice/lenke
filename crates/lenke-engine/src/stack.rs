@@ -44,6 +44,31 @@ enum Phase {
     Base,
 }
 
+/// A base being prepared beside the one that is shown, a few elements at a time, to replace it in one step.
+struct NextBase {
+    store: Store,
+    /// The version it started from. An epoch above it belongs to something that differs from the shown base.
+    since: u64,
+    /// The node and edge slots that were put. The sweep deletes the others.
+    seen: (Vec<bool>, Vec<bool>),
+    /// How far the sweep is: edge slots first, then node slots.
+    swept: (u32, u32),
+}
+
+/// What belongs to one store and not to its clones.
+#[derive(Default)]
+struct Own {
+    next: Option<Box<NextBase>>,
+    /// A replaced base, kept until the host has time to free it.
+    replaced: Option<Box<Store>>,
+}
+
+impl Clone for Own {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 /// The stack of a store built with [`enable`].
 #[derive(Clone)]
 pub struct Stack {
@@ -52,6 +77,7 @@ pub struct Stack {
     phase: Phase,
     /// A guess's statement is executing: the only write allowed outside the base.
     executing: bool,
+    own: Own,
 }
 
 /// Why a statement failed. The two have different default error codes.
@@ -140,6 +166,7 @@ pub fn enable(store: &mut Store) -> Result<(), String> {
             next_token: 1,
             phase: Phase::Idle,
             executing: false,
+            own: Own::default(),
         })));
     }
     Ok(())
@@ -308,6 +335,10 @@ pub fn base_end(store: &mut Store, commit: bool, settles: &[u64]) -> Result<(), 
     st.phase = Phase::Idle;
     let mut open = std::mem::take(&mut st.open);
     if commit {
+        if store.has_writes() {
+            // What is being prepared started from a base that is no longer the one shown.
+            store.stack_mut().expect("a stacked store").own.next = None;
+        }
         store.commit();
         open.retain(|o| !settles.contains(&o.token));
     } else {
@@ -369,6 +400,131 @@ pub fn flatten(copy: &mut Store, base_only: bool) -> Result<(), String> {
     Ok(())
 }
 
+// ----------------------------------------------------- replacing the whole base ---
+//
+// A full copy of the server's data can take seconds to write. So it is written to a copy of the base in parts, between
+// which the host can do other work, and swapped in at once. An error drops the copy, so it needs no undo log.
+
+const NO_NEXT: &str =
+    "E_INVALID_GRAPH_OP: no new base is being prepared, or the base was written since it was begun";
+
+/// Start preparing a new base. It begins as the base is now, so that what does not differ is not written.
+pub fn next_begin(store: &mut Store) -> Result<(), String> {
+    let st = stack(store)?;
+    st.expect(Phase::Idle, "replacing the base")?;
+    st.own = Own::default();
+    let mut next = store.clone();
+    flatten(&mut next, true)?;
+    let since = next.version();
+    let own = &mut stack(store)?.own;
+    own.next = Some(Box::new(NextBase {
+        store: next,
+        since,
+        seen: (Vec::new(), Vec::new()),
+        swept: (0, 0),
+    }));
+    Ok(())
+}
+
+/// Put elements in the new base.
+pub fn next_put(store: &mut Store, items: &[Json]) -> Result<(), String> {
+    let own = &mut stack(store)?.own;
+    let mut next = own.next.take().ok_or(NO_NEXT)?;
+    if next.swept != (0, 0) {
+        return Err("E_INVALID_GRAPH_OP: the new base takes no more elements".into());
+    }
+    for item in items {
+        let Some((node, slot)) = write_element(&mut next.store, item)? else {
+            return Err(bad("a new base takes only `put`".into()));
+        };
+        let seen = if node {
+            &mut next.seen.0
+        } else {
+            &mut next.seen.1
+        };
+        let slot = slot as usize;
+        if seen.len() <= slot {
+            seen.resize(slot + 1, false);
+        }
+        seen[slot] = true;
+    }
+    stack(store)?.own.next = Some(next);
+    Ok(())
+}
+
+/// Delete elements that were not put, looking at no more than `slots` of them. Whether that was the last.
+pub fn next_sweep(store: &mut Store, slots: u32) -> Result<bool, String> {
+    let own = &mut stack(store)?.own;
+    let mut next = own.next.take().ok_or(NO_NEXT)?;
+    let unseen = |seen: &[bool], slot: u32| !seen.get(slot as usize).is_some_and(|s| *s);
+    let st = &mut next.store;
+    let (edges, nodes) = (st.edge_slots(), st.node_count() as u32);
+    if next.swept.0 < edges {
+        let to = edges.min(next.swept.0.saturating_add(slots));
+        for e in next.swept.0..to {
+            if unseen(&next.seen.1, e) && st.edge_is_live(e) {
+                let (u, v) = st.edge_endpoints(e).expect("a live edge has endpoints");
+                st.delete_edge(u, v, e);
+            }
+        }
+        next.swept.0 = to;
+    } else {
+        let to = nodes.min(next.swept.1.saturating_add(slots));
+        let gone: Vec<u32> = (next.swept.1..to)
+            .filter(|n| unseen(&next.seen.0, *n) && st.is_alive(*n))
+            .collect();
+        // The edges left are ones that were put, and deleting the node would drop them without a sign.
+        for n in &gone {
+            if let Some(a) = st.out(*n).first().or_else(|| st.inc(*n).first()) {
+                return Err(format!(
+                    "E_MISSING_VERTEX: edge '{}': its node '{}' does not exist",
+                    st.edge_ext_id_ref(a.eid).unwrap_or(""),
+                    st.node_ext_id_ref(*n).unwrap_or("")
+                ));
+            }
+        }
+        st.delete_nodes(&gone);
+        next.swept.1 = to;
+    }
+    let done = next.swept == (edges, nodes);
+    stack(store)?.own.next = Some(next);
+    Ok(done)
+}
+
+/// Show the new base instead of the old, dropping the transactions in `settles` and rerunning the others on top.
+pub fn next_end(store: &mut Store, settles: &[u64]) -> Result<(), String> {
+    let st = stack(store)?;
+    st.expect(Phase::Idle, "replacing the base")?;
+    let next = st.own.next.take().ok_or(NO_NEXT)?;
+    if next.swept != (next.store.edge_slots(), next.store.node_count() as u32) {
+        return Err("E_INVALID_GRAPH_OP: the new base has not been swept to its end".into());
+    }
+    base_begin(store)?;
+    store.close_empty_transaction();
+    let st = stack(store)?;
+    st.phase = Phase::Idle;
+    let mut open = std::mem::take(&mut st.open);
+    open.retain(|o| !settles.contains(&o.token));
+    let unused = if next.store.version() == next.since {
+        next.store
+    } else {
+        let stack = store.take_stack();
+        let old = store.replace_data(next.store, next.since);
+        store.set_stack(stack);
+        old
+    };
+    // Freeing it takes a while too.
+    self::stack(store)?.own.replaced = Some(Box::new(unused));
+    rerun(store, open);
+    Ok(())
+}
+
+/// Drop what is being prepared and what was replaced.
+pub fn next_free(store: &mut Store) -> Result<(), String> {
+    stack(store)?.own = Own::default();
+    Ok(())
+}
+
 // ------------------------------------------------------ writing the base by id ---
 
 /// Apply `[{op, type, id, …}]` to the base, all or none. `put` replaces an element, `merge` sets only what it is given
@@ -376,7 +532,9 @@ pub fn flatten(copy: &mut Store, base_only: bool) -> Result<(), String> {
 pub fn write_elements(store: &mut Store, items: &[Json]) -> Result<(), String> {
     stack(store)?.expect(Phase::Base, "put(), merge() and delete()")?;
     let mark = store.savepoint();
-    let done = items.iter().try_for_each(|item| write_element(store, item));
+    let done = items
+        .iter()
+        .try_for_each(|item| write_element(store, item).map(|_| ()));
     if done.is_err() {
         store.rollback_to(mark);
     }
@@ -391,7 +549,8 @@ fn bad(e: String) -> String {
     }
 }
 
-fn write_element(store: &mut Store, item: &Json) -> Result<(), String> {
+/// Write one element. For a `put`, whether it is a node, and its slot.
+fn write_element(store: &mut Store, item: &Json) -> Result<Option<(bool, u32)>, String> {
     let Json::Obj(f) = item else {
         return Err(bad("an element must be an object".into()));
     };
@@ -419,7 +578,7 @@ fn write_element(store: &mut Store, item: &Json) -> Result<(), String> {
             let (u, v) = store.edge_endpoints(e).expect("a live edge has endpoints");
             store.delete_edge(u, v, e);
         }
-        return Ok(());
+        return Ok(None);
     }
     let put = op == "put";
     let labels = match field(f, "labels") {
@@ -447,8 +606,8 @@ fn write_element(store: &mut Store, item: &Json) -> Result<(), String> {
         props.push(("id".into(), Value::Str(id.as_str().into())));
     }
     if node {
-        write_node(store, &id, labels, &props, put);
-        return Ok(());
+        let n = write_node(store, &id, labels, &props, put);
+        return Ok(put.then_some((true, n)));
     }
     let end = |k: &str| match field(f, k) {
         Some(j) => json_string(j)
@@ -456,7 +615,8 @@ fn write_element(store: &mut Store, item: &Json) -> Result<(), String> {
             .map_err(|e| bad(format!("element `{k}`: {e}"))),
         None => Ok(None),
     };
-    write_edge(store, &id, labels, props, (end("from")?, end("to")?), put)
+    let e = write_edge(store, &id, labels, props, (end("from")?, end("to")?), put)?;
+    Ok(put.then_some((false, e)))
 }
 
 fn write_node(
@@ -465,14 +625,13 @@ fn write_node(
     labels: Option<Vec<String>>,
     props: &[(String, Value)],
     put: bool,
-) {
+) -> u32 {
     let Some(n) = store.node_by_ext(id) else {
         let labels = labels.unwrap_or_default();
         let lrefs: Vec<&str> = labels.iter().map(String::as_str).collect();
         let prefs: Vec<(&str, Value)> =
             props.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        store.add_node_with_id(id, &lrefs, &prefs);
-        return;
+        return store.add_node_with_id(id, &lrefs, &prefs);
     };
     if let Some(want) = labels {
         let have = store.labels_of(n);
@@ -496,6 +655,7 @@ fn write_node(
             store.set_prop(n, k, v.clone());
         }
     }
+    n
 }
 
 fn write_edge(
@@ -505,7 +665,7 @@ fn write_edge(
     mut props: Vec<(String, Value)>,
     (from, to): (Option<String>, Option<String>),
     put: bool,
-) -> Result<(), String> {
+) -> Result<u32, String> {
     let old = store.edge_by_ext(id);
     let had = old.and_then(|e| store.edge_endpoints(e));
     let node = |ext: Option<&String>, was: Option<u32>, side: &str| match ext {
@@ -549,7 +709,7 @@ fn write_edge(
                     store.set_edge_prop(e, &k, v);
                 }
             }
-            return Ok(());
+            return Ok(e);
         }
         // An edge cannot move or change type in place.
         if !put {
@@ -569,7 +729,7 @@ fn write_edge(
     for (k, v) in props {
         store.set_edge_prop(e, &k, v);
     }
-    Ok(())
+    Ok(e)
 }
 
 // ------------------------------------------------------------- the ABI command ---
@@ -588,6 +748,10 @@ pub fn command(store: &mut Store, input: &str) -> Result<String, RunError> {
         _ => Err(ex(bad(
             "a transaction token must be a positive integer".into()
         ))),
+    };
+    let settles = || match field(f, "settles") {
+        Some(Json::Arr(list)) => list.iter().map(token).collect::<Result<Vec<_>, _>>(),
+        _ => Ok(Vec::new()),
     };
     let none = || "{}".to_string();
     let after = |store: &Store| {
@@ -628,19 +792,30 @@ pub fn command(store: &mut Store, input: &str) -> Result<String, RunError> {
             rollback(store, t).map(|()| after(store)).map_err(ex)
         }
         "baseBegin" => base_begin(store).map(|()| none()).map_err(ex),
-        "baseEnd" => {
-            let settles = match field(f, "settles") {
-                Some(Json::Arr(list)) => list.iter().map(token).collect::<Result<Vec<_>, _>>()?,
-                _ => Vec::new(),
+        "baseEnd" => base_end(store, flag("commit"), &settles()?)
+            .map(|()| after(store))
+            .map_err(ex),
+        op @ ("write" | "nextPut") => match field(f, "elements") {
+            Some(Json::Arr(items)) if op == "write" => write_elements(store, items),
+            Some(Json::Arr(items)) => next_put(store, items),
+            _ => Err(bad("`elements` must be an array".into())),
+        }
+        .map(|()| none())
+        .map_err(ex),
+        "nextBegin" => next_begin(store).map(|()| none()).map_err(ex),
+        "nextSweep" => {
+            let slots = match field(f, "slots") {
+                Some(Json::Num(n)) if *n >= 1.0 => *n as u32,
+                _ => return Err(ex(bad("`slots` must be a positive number".into()))),
             };
-            base_end(store, flag("commit"), &settles)
-                .map(|()| after(store))
+            next_sweep(store, slots)
+                .map(|done| format!("{{\"done\":{done}}}"))
                 .map_err(ex)
         }
-        "write" => match field(f, "elements") {
-            Some(Json::Arr(items)) => write_elements(store, items).map(|()| none()).map_err(ex),
-            _ => Err(ex(bad("`elements` must be an array".into()))),
-        },
+        "nextEnd" => next_end(store, &settles()?)
+            .map(|()| after(store))
+            .map_err(ex),
+        "nextFree" => next_free(store).map(|()| none()).map_err(ex),
         "flatten" => flatten(store, flag("base")).map(|()| none()).map_err(ex),
         other => Err(ex(bad(format!("unknown stack op '{other}'")))),
     }

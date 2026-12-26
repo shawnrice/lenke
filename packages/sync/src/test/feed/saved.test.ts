@@ -65,6 +65,33 @@ const setup = async () => {
     expect(nodes(graph)).toBe(2);
   });
 
+  test('a save that fails halfway says why, writes nothing and frees its copy', async () => {
+    const { file, saved } = await setup();
+    using store = newStore(DATA);
+    const { copyBase } = store.graph;
+    let freed = 0;
+    Object.defineProperty(store.graph, 'copyBase', {
+      value: () => {
+        const copy = copyBase();
+
+        return Object.assign(Object.create(copy), {
+          *ndjsonParts() {
+            yield copy.toNdjson();
+
+            throw new Error('halfway');
+          },
+          free: () => {
+            freed += 1;
+            copy.free();
+          },
+        });
+      },
+    });
+    const failed = await saved.save(store, 1).catch(String);
+    expect(failed).toBe('Error: halfway');
+    expect([freed, await file.read()]).toEqual([1, null]);
+  });
+
   test('there is no file: empty, and nothing was wrong', async () => {
     const { saved } = await setup();
     const { graph, position, error } = await saved.load(newBackend());

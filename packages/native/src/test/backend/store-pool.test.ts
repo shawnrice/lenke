@@ -74,6 +74,7 @@ const fakeStore = () => {
     gremlinJson: (h, q) => new TextEncoder().encode(backend.gremlinText(h, q)),
     algo: () => rows(['node', 'degree'], []),
     encodeNdjson: () => new Uint8Array(),
+    encodeNdjsonPart: () => ({ bytes: new Uint8Array(), next: undefined }),
     serialize: () => new Uint8Array(),
     deserialize: (): GraphHandle => 1,
     lastWriteScope: () => ({ scopes: [], open: false }),
