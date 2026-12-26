@@ -42,6 +42,10 @@ pub enum ErrorCode {
     MissingParameter,
     /// A failure crossing the native/wasm FFI boundary.
     Ffi,
+    /// The server cannot be reached, so nothing was sent.
+    Offline,
+    /// No answer came in time. The other side may still have done the work.
+    Timeout,
     /// A Gremlin `fail([message])` assertion step that a traverser reached.
     Fail,
 }
@@ -66,6 +70,8 @@ impl ErrorCode {
         ErrorCode::UnknownFunction,
         ErrorCode::MissingParameter,
         ErrorCode::Ffi,
+        ErrorCode::Offline,
+        ErrorCode::Timeout,
         ErrorCode::Fail,
     ];
 
@@ -88,6 +94,8 @@ impl ErrorCode {
             ErrorCode::UnknownFunction => "E_UNKNOWN_FUNCTION",
             ErrorCode::MissingParameter => "E_MISSING_PARAMETER",
             ErrorCode::Ffi => "E_FFI",
+            ErrorCode::Offline => "E_OFFLINE",
+            ErrorCode::Timeout => "E_TIMEOUT",
             ErrorCode::Fail => "E_FAIL",
         }
     }

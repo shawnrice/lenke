@@ -44,6 +44,10 @@ export const ErrorCode = {
   MissingParameter: 'E_MISSING_PARAMETER',
   /** A failure crossing the native/wasm FFI boundary. */
   Ffi: 'E_FFI',
+  /** The server cannot be reached, so nothing was sent. */
+  Offline: 'E_OFFLINE',
+  /** No answer came in time. The other side may still have done the work. */
+  Timeout: 'E_TIMEOUT',
   /** A Gremlin `fail([message])` assertion step that a traverser reached. */
   Fail: 'E_FAIL',
 } as const;

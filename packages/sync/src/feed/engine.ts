@@ -1,0 +1,470 @@
+/**
+ * Keeps a stacked store in step with a server. The server's feed is the only thing that writes the base; a call shows a
+ * guess on top of it until its outcome is known.
+ */
+import { ErrorCode, isLenkeError, LenkeError } from '@lenke/errors';
+import type { ElementData, StackedStore } from '@lenke/native';
+
+import { createSyncHost, type SyncHost } from '../host.js';
+import {
+  toWireError,
+  type CallOutcome,
+  type ConnectionStatus,
+  type HostMessage,
+} from '../protocol.js';
+import { createCalls, type CallDefinitions } from './calls.js';
+import {
+  applyChanges,
+  type FeedChange,
+  type FeedMessage,
+  type FullCopyMessage,
+  isFeedMessage,
+  isFullCopyMessage,
+  replaceAll,
+  unknownMessage,
+} from './messages.js';
+import { type Messages, readStream, realTimers, type Timers } from './stream.js';
+
+export type FeedEngineOptions = {
+  /** Built on `createStackedGraph`. The engine is its only writer. */
+  store: StackedStore;
+  /**
+   * Open the feed: every change after position `after`, then new ones as they happen. The server sends a heartbeat as
+   * soon as it is connected, and again whenever it has had nothing else to send for a while.
+   */
+  feed: (after: number, opts: { signal: AbortSignal }) => Messages<FeedMessage>;
+  /** Everything the user can see now, and the feed position of that same moment, which comes last. */
+  fullCopy: (opts: { signal: AbortSignal }) => Messages<FullCopyMessage>;
+  /** The calls a tab can make, by name. */
+  calls?: CallDefinitions;
+  /** The feed position of the data already in `store`. Leave it out when there is none, to start with a full copy. */
+  position?: number | undefined;
+  /** Milliseconds a call waits for its answer, unless it sets its own `timeout`. Default 10,000. */
+  callTimeout?: number;
+  /** Milliseconds without a message before a connection counts as dead. Longer than two heartbeats. Default 30,000. */
+  idleTimeout?: number;
+  /** Delay before connecting again: `baseMs`, doubled for each failure in a row, up to `maxMs`. Default 250 and 30,000. */
+  retry?: { baseMs?: number; maxMs?: number };
+  /** Told about every lost connection and every unusable message. The engine has already dealt with it. */
+  onError?: (error: unknown) => void;
+  /** For tests. */
+  timers?: Timers;
+};
+
+export type FeedStatus = ConnectionStatus & {
+  /** Whether the server's data has loaded at all. Until then an empty result means "not loaded yet". */
+  complete: boolean;
+  /** Calls without an outcome. */
+  pendingCalls: number;
+};
+
+export type FeedEngine = {
+  readonly store: StackedStore;
+  /** The feed position the base is at. Undefined until the first full copy. Save it with `copyBase()`, in one step. */
+  readonly position: number | undefined;
+  status: () => FeedStatus;
+  /** Told when {@link status} changes; returns an unsubscribe function. */
+  onStatus: (listener: () => void) => () => void;
+  /** Make a call from the worker itself. A tab uses `client.run`. `id` must be unique; `after` names calls by it. */
+  run: (
+    name: string,
+    args: unknown,
+    opts: { id: string; after?: readonly string[] | undefined },
+  ) => Promise<CallOutcome>;
+  /** Serve one tab. */
+  createHost: (opts: { send: (message: HostMessage) => void }) => SyncHost;
+  /** Disconnect, and give every call an outcome. Close the engine before freeing its store. */
+  close: () => void;
+};
+
+/** Changes applied in one step at most. Open guesses are rerun once per step, so a catch-up is not one step per change. */
+const BATCH = 1000;
+
+/** Thrown out of a connection to end it because the local copy has to be replaced. */
+class NeedsFullCopy extends Error {}
+
+export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
+  const { store, timers = realTimers, onError = () => {} } = options;
+  const { baseMs = 250, maxMs = 30_000 } = options.retry ?? {};
+  const read = { idleMs: options.idleTimeout ?? 30_000, timers };
+
+  let { position } = options;
+  let needsCopy = position === undefined;
+  /** A full copy was taken because of unusable data, and nothing has been applied since. */
+  let repairing = false;
+  let connected = false;
+  let stopped: LenkeError | undefined;
+  const closing = new AbortController();
+  const hosts = new Set<SyncHost>();
+  const statusListeners = new Set<() => void>();
+
+  const statusChanged = (): void => {
+    for (const host of hosts) {
+      host.sendStatus();
+    }
+
+    for (const listener of statusListeners) {
+      listener();
+    }
+  };
+
+  const refusal = (): LenkeError | undefined => {
+    if (stopped) {
+      return stopped;
+    }
+
+    return connected
+      ? undefined
+      : new LenkeError('lenke: not connected to the server, so nothing can be changed', {
+          code: ErrorCode.Offline,
+        });
+  };
+
+  const calls = createCalls({
+    store,
+    definitions: options.calls ?? {},
+    timeout: options.callTimeout ?? 10_000,
+    timers,
+    position: () => position,
+    refusal,
+    onChange: statusChanged,
+  });
+
+  const setConnected = (now: boolean): void => {
+    if (connected === now) {
+      return;
+    }
+
+    connected = now;
+
+    if (!now) {
+      calls.refuseWaiting(refusal() as LenkeError);
+    }
+
+    statusChanged();
+  };
+
+  /** Give up for good. An old build that skipped what it does not know would lose data without a sign. */
+  const stop = (error: LenkeError): void => {
+    stopped = error;
+    closing.abort(error);
+  };
+
+  /** Write the base and move the position in one step, dropping the guesses whose effect is now in it. */
+  const advance = (
+    to: number,
+    write: Parameters<StackedStore['base']>[0],
+    settles = calls.settledBy(to),
+  ): void => {
+    store.base(
+      (base) => {
+        write(base);
+        position = to; // last, so only if all of it was written, and before any subscriber looks
+      },
+      { settles },
+    );
+    calls.forgetClosed();
+  };
+
+  // ------------------------------------------------------------------ the feed ---
+
+  let waiting: { to: number; changes: FeedChange[] } | undefined;
+  let flushTimer: unknown;
+
+  /** The local copy is wrong, or the server broke its promises. Replacing the copy is tried once. */
+  const unusable = (why: unknown): Error => {
+    const error = isLenkeError(why)
+      ? why
+      : new LenkeError(why instanceof Error ? why.message : String(why), {
+          code: ErrorCode.InvalidShape,
+          cause: why,
+        });
+
+    if (repairing) {
+      stop(error);
+
+      return error;
+    }
+
+    repairing = true;
+    needsCopy = true;
+
+    return new NeedsFullCopy(error.message, { cause: error });
+  };
+
+  const flush = (): void => {
+    timers.clear(flushTimer);
+    flushTimer = undefined;
+    const batch = waiting;
+    waiting = undefined;
+
+    if (!batch) {
+      return;
+    }
+
+    if (batch.changes.length === 0 && calls.settledBy(batch.to).length === 0) {
+      position = batch.to; // a heartbeat
+
+      return;
+    }
+
+    try {
+      advance(batch.to, (base) => applyChanges(base, batch.changes));
+    } catch (error) {
+      throw unusable(error);
+    }
+
+    if (batch.changes.length > 0) {
+      repairing = false;
+    }
+  };
+
+  /** Lets a failure in a flush that a timer started end the connection it came from. */
+  let endFeed: ((reason: unknown) => void) | undefined;
+
+  const receive = (message: FeedMessage): void => {
+    if (!isFeedMessage(message)) {
+      flush(); // what came before it is good
+      const error = unknownMessage(message);
+      stop(error);
+
+      throw error;
+    }
+
+    if ('tooFarBehind' in message) {
+      needsCopy = true;
+
+      throw new NeedsFullCopy('lenke: the server no longer has the changes after our position');
+    }
+
+    const last = waiting?.to ?? position ?? -Infinity;
+
+    if (message.position < last || (message.position === last && message.changes.length > 0)) {
+      throw unusable(
+        new LenkeError(`lenke: the feed went back, from position ${last} to ${message.position}`, {
+          code: ErrorCode.InvalidShape,
+        }),
+      );
+    }
+
+    setConnected(true);
+
+    if (message.position === last) {
+      return;
+    }
+
+    waiting ??= { to: last, changes: [] };
+    waiting.to = message.position;
+
+    for (const change of message.changes) {
+      waiting.changes.push(change);
+    }
+
+    if (waiting.changes.length >= BATCH) {
+      flush();
+    } else {
+      // Messages that arrive together are applied together.
+      flushTimer ??= timers.set(() => {
+        try {
+          flush();
+        } catch (error) {
+          endFeed?.(error);
+        }
+      }, 0);
+    }
+  };
+
+  const followFeed = async (onMessage: () => void): Promise<void> => {
+    const connection = new AbortController();
+    const end = (): void => connection.abort(closing.signal.reason);
+    closing.signal.addEventListener('abort', end);
+    endFeed = (reason) => connection.abort(reason);
+
+    try {
+      await readStream(
+        (signal) => options.feed(position as number, { signal }),
+        (message) => {
+          receive(message);
+          onMessage();
+        },
+        { ...read, signal: connection.signal },
+      );
+    } finally {
+      closing.signal.removeEventListener('abort', end);
+    }
+  };
+
+  // -------------------------------------------------------------- the full copy ---
+
+  const takeFullCopy = async (): Promise<void> => {
+    const elements: ElementData[] = [];
+    let at: number | undefined;
+    await readStream(
+      (signal) => options.fullCopy({ signal }),
+      (message) => {
+        if (!isFullCopyMessage(message)) {
+          const error = unknownMessage(message);
+          stop(error);
+
+          throw error;
+        }
+
+        if ('position' in message) {
+          at = message.position;
+
+          return 'done';
+        }
+
+        for (const element of message.elements) {
+          elements.push(element);
+        }
+
+        return undefined;
+      },
+      { ...read, signal: closing.signal },
+    );
+
+    if (at === undefined) {
+      throw new LenkeError('lenke: the full copy was cut off before its end', {
+        code: ErrorCode.InvalidShape,
+      });
+    }
+
+    const first = position === undefined;
+
+    // The server went back, for example to a backup. Calls it has forgotten will never come through the feed.
+    const wentBack = !first && at < (position as number);
+
+    try {
+      advance(at, (base) => replaceAll(base, elements), calls.settledBy(wentBack ? Infinity : at));
+    } catch (error) {
+      repairing = true;
+
+      // there is nothing better to fetch
+      throw unusable(error);
+    }
+
+    needsCopy = false;
+
+    if (first) {
+      // An empty copy changes no rows, but it does change what an empty result means.
+      for (const host of hosts) {
+        host.refresh();
+      }
+
+      statusChanged();
+    }
+  };
+
+  // --------------------------------------------------------------- the connection ---
+
+  const pause = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const done = (): void => {
+        timers.clear(timer);
+        closing.signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = timers.set(done, ms);
+      closing.signal.addEventListener('abort', done);
+    });
+
+  const connect = async (): Promise<void> => {
+    let failures = 0;
+
+    while (!closing.signal.aborted) {
+      try {
+        if (needsCopy) {
+          await takeFullCopy();
+        }
+
+        await followFeed(() => {
+          failures = 0;
+        });
+      } catch (error) {
+        if (!closing.signal.aborted || stopped) {
+          onError(error instanceof NeedsFullCopy ? (error.cause ?? error) : error);
+        }
+      }
+
+      if (closing.signal.aborted && !stopped) {
+        return; // closed, so the store may be gone
+      }
+
+      try {
+        flush(); // the next connection starts from the position this moves
+      } catch (error) {
+        onError(error instanceof NeedsFullCopy ? error.cause : error);
+      }
+
+      setConnected(false);
+
+      if (!stopped) {
+        await pause(Math.min(maxMs, baseMs * 2 ** failures));
+        failures += 1;
+      }
+    }
+
+    if (stopped) {
+      statusChanged();
+    }
+  };
+
+  void connect();
+
+  const status = (): FeedStatus => ({
+    connected,
+    complete: position !== undefined,
+    pendingCalls: calls.pending(),
+    ...(stopped ? { stopped: toWireError(stopped) } : {}),
+  });
+
+  return {
+    store,
+    get position() {
+      return position;
+    },
+    status,
+    onStatus: (listener) => {
+      statusListeners.add(listener);
+
+      return () => statusListeners.delete(listener);
+    },
+    run: (name, args, { id, after = [] }) => calls.run(name, args, id, after),
+    createHost: ({ send }) => {
+      const host = createSyncHost(store, {
+        send,
+        isComplete: () => position !== undefined,
+        pendingWrites: calls.pending,
+        connection: () => {
+          const now = status();
+
+          return {
+            connected: now.connected,
+            ...(now.stopped ? { stopped: now.stopped } : {}),
+          };
+        },
+        call: ({ name, args, req, after }) => calls.run(name, args, req, after ?? []),
+      });
+      hosts.add(host);
+
+      return {
+        ...host,
+        close: () => {
+          hosts.delete(host);
+          host.close();
+        },
+      };
+    },
+    close: () => {
+      closing.abort(
+        new LenkeError('lenke: the sync engine was closed', { code: ErrorCode.Offline }),
+      );
+      timers.clear(flushTimer);
+      connected = false;
+      calls.close();
+      hosts.clear();
+      statusListeners.clear();
+    },
+  };
+};

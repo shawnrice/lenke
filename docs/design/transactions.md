@@ -126,7 +126,8 @@ graph.base((g) => g.merge({ type: 'node', id: 't1', properties: { status: 'done'
 
 - **`begin(fn)`** runs `fn` synchronously. `fn` gets `query` and `gremlin`. Its statements form one unit, and the
   transaction stays open after `fn` returns. If `fn` throws, nothing is kept. It returns a handle with `rollback()`,
-  `open`, `hidden`, and the ids of the elements it created and changed when it was begun.
+  `open`, `hidden`, and the ids of the elements it created, wrote to and attached new edges to when it was begun. A write that
+  left a value as it was counts.
 - **`base(fn, { settles })`** undoes every open transaction, runs `fn` against the base inside one ordinary
   transaction, removes the transactions in `settles`, and reruns the rest. If `fn` throws, the base is
   unchanged, `settles` is ignored, everything open is rerun, and the error is rethrown.

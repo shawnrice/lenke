@@ -134162,6 +134162,19 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3757: BUILT — `createFeedEngine` in `@lenke/sync`: an authoritative server's feed, full copies, and calls that show a guess until their outcome is known
+
+`packages/sync/src/feed/`; the server's side of the contract is in `packages/sync/README.md`. Tested against a simulated server with random
+calls, failures, timeouts, other people's edits, lost connections, trimmed logs and restarts (12,000 seeds of 200 steps). 51 mutants, all caught
+but one that changes nothing (a late answer to a call that already timed out has nothing left to act on). A full copy is written element by element, 0.75 s for a first
+one at 100k nodes / 250k edges on wasm against 0.37 for a bulk `mergeNdjson`. Kept, because the same path then writes only what differs,
+so live queries over the rest do not run again. The older `createSyncEngine`, write journal and write stream are still there.
+
+## Item 3756: FIXED (native) — `begin` reports elements it wrote to even where the value was already the same
+
+It read the change list, which leaves out unchanged writes (item 3695). Set a field to the value it had, then to another: the first call looked
+unrelated to the second, both were sent together, and the older could reach the server last. It now reads the undo log too.
+
 ## Item 3755: BUILT (native engine only) — stacked transactions: several open at once over a base of confirmed data. One server change with 100 one-`SET` transactions open costs 0.21 ms on wasm at 100k nodes / 200k edges
 
 `crates/lenke-engine/src/stack.rs`, the `stack` ABI command, and `createStackedGraph` in `@lenke/native`. Rules, costs and

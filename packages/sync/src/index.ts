@@ -8,6 +8,8 @@
  * - {@link createReconnectingClient} — the same client with connection
  *   lifecycle: re-dial with back-off, re-subscribe on reconnect, park writes
  *   while offline (durability still belongs to the engine's write-back queue).
+ * - {@link createFeedEngine} — follows an authoritative server's feed, over a
+ *   stacked store: a call shows its change at once and takes it back if it fails.
  * - {@link createSyncEngine} — the sync loop between store and network:
  *   per-collection completeness, demand-fill loaders, push ingestion, and the
  *   optimistic write-back queue. `engine.createHost()` wires a host into it.
@@ -19,6 +21,8 @@
 
 export {
   createSyncClient,
+  type ClientCall,
+  type ClientStatus,
   type ClientLiveQuery,
   type ClientSnapshot,
   type SyncClient,
@@ -33,6 +37,14 @@ export {
   type SyncEngine,
   type SyncEngineOptions,
 } from './engine.js';
+export {
+  createFeedEngine,
+  type FeedEngine,
+  type FeedEngineOptions,
+  type FeedStatus,
+} from './feed/engine.js';
+export type { CallDefinition, CallDefinitions } from './feed/calls.js';
+export type { FeedChange, FeedMessage, FullCopyMessage } from './feed/messages.js';
 export { createSyncHost, type SyncHost, type SyncHostOptions } from './host.js';
 export {
   createWriteLog,
@@ -102,7 +114,11 @@ export {
   isHostMessage,
   runWrite,
   type AckMessage,
+  type CalledMessage,
+  type CallMessage,
+  type CallOutcome,
   type ClientMessage,
+  type ConnectionStatus,
   type HostMessage,
   type MutateMessage,
   type QueryMessage,

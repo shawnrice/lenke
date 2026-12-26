@@ -45,7 +45,10 @@ import {
   keyOf,
   runWrite,
   toWireError,
+  type CallMessage,
+  type CallOutcome,
   type ClientMessage,
+  type ConnectionStatus,
   type HostMessage,
   type MutateMessage,
   type QueryMessage,
@@ -107,6 +110,10 @@ export type SyncHostOptions = {
   onSubscribe?: (deps: readonly string[] | null, params?: QueryParams, priority?: number) => void;
   /** Pending write-back count for the status message. Defaults to 0. */
   pendingWrites?: () => number;
+  /** Make a registered call. A host without this answers that it knows none. */
+  call?: (msg: CallMessage) => Promise<CallOutcome>;
+  /** The state of the feed, for the status message. */
+  connection?: () => ConnectionStatus;
   /**
    * The shared server-side op log behind the CDC write stream. When present,
    * this host appends every committed write to it (tagged with its own origin)
@@ -716,6 +723,17 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
     disconnectWrites = msg.writes;
   };
 
+  const call = async (msg: CallMessage): Promise<void> => {
+    const outcome: CallOutcome = options.call
+      ? await options.call(msg)
+      : {
+          ok: false,
+          reason: 'not-sent',
+          error: { code: ErrorCode.NotImplemented, message: 'lenke: this host has no calls' },
+        };
+    send({ type: 'called', req: msg.req, outcome });
+  };
+
   const dispatch: { [T in ClientMessage['type']]: (msg: never) => void } = {
     subscribe,
     unsubscribe: (msg: { sub: string }) => drop(msg.sub),
@@ -723,10 +741,16 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
     mutate,
     subscribeWrites,
     onDisconnect,
+    call,
   };
 
   const sendStatus = (): void => {
-    send({ type: 'status', pendingWrites: pendingWrites(), protocol: 1 });
+    send({
+      type: 'status',
+      pendingWrites: pendingWrites(),
+      protocol: 1,
+      ...options.connection?.(),
+    });
   };
 
   // Announce on a microtask, not synchronously in the constructor. The natural

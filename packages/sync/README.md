@@ -14,7 +14,9 @@ client → host:  query       { req, query, params?, lang?, format? }   // one-s
 host → client:  result      { req, rows | values | arrow | error }
 client → host:  mutate      { req, text, lang?, params? }             // gql | gremlin
 host → client:  ack         { req, ok, error? }                // UI effect arrives via rows pushes
-host → client:  status      { connected, pendingWrites, protocol }
+client → host:  call        { req, name, args, after? }        // one the worker registered
+host → client:  called      { req, outcome }
+host → client:  status      { pendingWrites, protocol, connected?, stopped? }
 ```
 
 `params` is a flat object of `$name` bindings, on every GQL-carrying message. Values bind engine-side to already-parsed param slots and **never touch the GQL parser** — send values as params; never build query text from user input. `lang: 'gremlin'` runs the text through the Gremlin engine instead (results ride `values`); Gremlin has no param binding, so interpolate values with the `gremlin` tag / `escapeGremlin`.
@@ -147,6 +149,70 @@ Semantics worth knowing:
 - **Loaders return writes** (`SyncWrite[]` — `{ text, params? }` for GQL, `{ text, lang: 'gremlin' }` for a Gremlin traversal), not graphs — values stay on the params path, and the engine stays ignorant of your fetch/decode shape.
 - **Write-back is optimistic** — local readers see a mutation before upstream answers; the queue is FIFO, one in flight, exponential backoff; a write that exhausted its retries is dropped and reported (`onWriteError`) — rollback-and-correct is out of v1's scope (it needs server cursors). A mutation that changed nothing replicates nothing (version-gated).
 - **`ingest` never echoes** — server-pushed writes apply locally and route by epoch, with no path back into the queue.
+
+## Following a server's feed
+
+`createFeedEngine` keeps a store in step with a server that is the authority for its data. It is the newer design, and is meant to replace the sync loop above and the write stream below. Three rules explain it:
+
+1. The browser's copy is a cache. It can always be thrown away and rebuilt.
+2. Only the server's feed of changes writes confirmed data.
+3. An unconfirmed change is a guess, shown on top of the confirmed data and removed once its outcome is known.
+
+It needs a store over a [stacked graph](../../docs/design/transactions.md#stacked-transactions):
+
+```ts
+// in the worker
+const engine = createFeedEngine({
+  store: createStore(createStackedGraph(backend)),
+  feed: (after, { signal }) => api.changes({ after, signal }),
+  fullCopy: ({ signal }) => api.fullCopy({ signal }),
+  calls: {
+    setStatus: {
+      apply: (tx, { id, status }) =>
+        tx.query('MATCH (t:Task {id: $id}) SET t.status = $status', { id, status }),
+      send: (args, { signal }) => api.setStatus(args, { signal }), // resolves to { position }
+    },
+  },
+});
+const host = engine.createHost({ send: (m) => port.postMessage(m) }); // one per tab
+
+// in a tab
+const call = client.run('setStatus', { id, status: 'done' });
+const outcome = await call.outcome; // { ok: true }, or { ok: false, reason, error }
+```
+
+The change shows in every tab at once. How the call ends decides what happens to it:
+
+| `send`                 | the change                                               | `outcome.reason` |
+| ---------------------- | -------------------------------------------------------- | ---------------- |
+| returns `{ position }` | stays until the feed reaches that position, then is real |                  |
+| throws                 | is removed                                               | `failed`         |
+| no answer in time      | is removed; the server may still have done it            | `unconfirmed`    |
+| never sent             | is removed, or never shown                               | `not-sent`       |
+
+Nothing is retried. A timeout says nothing about the connection, which may be fine.
+
+**Order.** Calls are sent at once, except that a call waits for an earlier one without an outcome if both wrote to one element, or if it attaches an edge to a node the earlier one created. Name any other dependency yourself: `client.run('notify', args, { after: [call.id] })`. If the earlier call fails, the later one is still sent and the server decides.
+
+**Connection.** While the feed is down, queries answer over the last data received and calls are refused with `E_OFFLINE`. `client.getStatus()` has `connected`, and `stopped` once the engine has given up. That happens when the server sends something this build does not know, usually because an old tab is open after a deploy, or when a full copy did not repair the data. Ask the user to reload.
+
+### What the server must provide
+
+The feed, one ordered log of changes to what this user can see:
+
+- **`{ position, changes }` for each server transaction.** A change is `{ op: 'put', … }` with a whole element, `{ op: 'merge', … }` with only what changed, or `{ op: 'delete', type, id }`. Nodes and edges both have a stable string id. A node comes before any edge attached to it.
+- **Every change**, including the user's own calls and changes made outside the API. Gaining access to an element sends it, and losing access sends a deletion. The browser cannot detect a missing change.
+- **Positions are integers that only go up, in the order changes become visible.** Numbers from a Postgres sequence are not enough on their own: transactions can commit in another order, and a browser that has passed a number never sees the late one. One fix is a lock held from taking the number until commit.
+- **A heartbeat, `{ position, changes: [] }`**, as soon as the feed opens and then whenever there has been nothing to send for a while. It says that nothing at or before `position` is still to come. Without the position, a call that changed nothing this user can see would never settle.
+- **`{ tooFarBehind: true }`** if it no longer has the changes after the position asked for.
+
+The full copy, everything the user can see now: any number of `{ elements: […] }`, then `{ position }`. **The data and the position must come from the same moment**, for example from one `REPEATABLE READ` transaction. The position comes last, so a copy that was cut off is not mistaken for a whole one.
+
+Calls: one that succeeds returns a position that includes its effect, and one that fails changes nothing. New elements use the ids the browser sends, and creating the same id twice is refused. A call changes only the fields it names, because the last write to a field wins.
+
+### Cost
+
+Applying one server transaction costs what [`base`](../../docs/design/transactions.md#cost) does. A first full copy of 100,000 nodes and 250,000 edges takes about 0.75 s on wasm in Bun, and a later one writes only what differs. Messages that arrive together are applied together.
 
 ## Snapshots (warm boot)
 

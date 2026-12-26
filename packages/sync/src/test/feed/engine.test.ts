@@ -1,0 +1,475 @@
+// What random.test.ts does not reach: a server that breaks its promises, and the details of each outcome.
+// Run: bun test packages/sync/src/test/feed/engine.test.ts
+import { describe, expect, test } from 'bun:test';
+
+import type { ElementData } from '@lenke/native';
+
+import { createSyncClient } from '../../client.js';
+import { createFeedEngine, type FeedEngineOptions } from '../../feed/engine.js';
+import type { FeedMessage, FullCopyMessage } from '../../feed/messages.js';
+import { createSyncHost } from '../../host.js';
+import type { HostMessage } from '../../protocol.js';
+import { Channel, Clock, drain, hasLib, newStore } from './support.js';
+
+const node = (id: string, properties: Record<string, unknown> = {}): ElementData => ({
+  type: 'node',
+  id,
+  labels: ['T'],
+  properties,
+});
+
+const COPY: FullCopyMessage[] = [{ elements: [node('a', { n: 1 }), node('b')] }, { position: 10 }];
+
+/** An engine over scripted copies and hand-fed feeds. Unless told otherwise it is connected, at position 10. */
+const start = async (opts: Partial<FeedEngineOptions> & { copies?: FullCopyMessage[][] } = {}) => {
+  const { copies = [COPY], ...rest } = opts;
+  const clock = new Clock();
+  const store = newStore();
+  const feeds: { after: number; signal: AbortSignal; channel: Channel<FeedMessage> }[] = [];
+  const errors: string[] = [];
+  let taken = 0;
+  const engine = createFeedEngine({
+    store,
+    feed: (after, { signal }) => {
+      const channel = new Channel<FeedMessage>();
+      feeds.push({ after, signal, channel });
+
+      return channel;
+    },
+    fullCopy: () => {
+      const channel = new Channel<FullCopyMessage>();
+      const messages = copies[Math.min(taken, copies.length - 1)];
+      taken += 1;
+      messages.forEach((message) => channel.push(message));
+      channel.end();
+
+      return channel;
+    },
+    onError: (error) => errors.push((error as Error).message),
+    retry: { baseMs: 100, maxMs: 400 },
+    idleTimeout: 1000,
+    timers: clock,
+    ...rest,
+  });
+  const send = async (message: unknown): Promise<void> => {
+    feeds.at(-1)?.channel.push(message as FeedMessage);
+    await clock.advance(1);
+  };
+  await clock.advance(0);
+  await send({ position: 10, changes: [] });
+
+  return {
+    engine,
+    store,
+    clock,
+    feeds,
+    errors,
+    send,
+    copies: () => taken,
+    rows: (text = 'MATCH (t:T) RETURN t.id AS id, t.n AS n ORDER BY t.id') =>
+      store.graph.query(text),
+    [Symbol.dispose]: () => {
+      engine.close();
+      store.free();
+    },
+  };
+};
+
+/** A call whose answer the test gives. */
+const manual = () => {
+  const sent: {
+    args: unknown;
+    signal: AbortSignal;
+    resolve: (v: { position: number }) => void;
+    reject: (e: unknown) => void;
+  }[] = [];
+
+  return {
+    sent,
+    send: (args: unknown, { signal }: { signal: AbortSignal }) =>
+      new Promise<{ position: number }>((resolve, reject) => {
+        sent.push({ args, signal, resolve, reject });
+      }),
+  };
+};
+
+const setN = (
+  tx: { query: (text: string, params: Record<string, unknown>) => unknown },
+  n: number,
+) => tx.query("MATCH (t:T {id: 'a'}) SET t.n = $n", { n });
+
+(hasLib ? describe : describe.skip)('the feed engine', () => {
+  test('starts with a full copy, then follows the feed from its position', async () => {
+    using t = await start();
+    expect(t.feeds.map((f) => f.after)).toEqual([10]);
+    expect(t.engine.status()).toEqual({ connected: true, complete: true, pendingCalls: 0 });
+    expect(t.rows()).toEqual([
+      { id: 'a', n: 1 },
+      { id: 'b', n: null },
+    ]);
+    await t.send({
+      position: 11,
+      changes: [{ op: 'merge', type: 'node', id: 'b', properties: { n: 2 } }],
+    });
+    expect([t.engine.position, t.rows()[1]]).toEqual([11, { id: 'b', n: 2 }]);
+  });
+
+  test('a saved position needs no full copy', async () => {
+    using t = await start({ position: 10 });
+    expect([t.copies(), t.engine.status().complete]).toEqual([0, true]);
+  });
+
+  test('a copy that was cut off is not used', async () => {
+    using t = await start({ copies: [[COPY[0]], COPY] });
+    expect([t.engine.status(), t.rows()]).toEqual([
+      { connected: false, complete: false, pendingCalls: 0 },
+      [],
+    ]);
+    expect(t.errors).toEqual(['lenke: the full copy was cut off before its end']);
+    await t.clock.advance(100);
+    expect([t.copies(), t.engine.position, t.rows().length]).toEqual([2, 10, 2]);
+  });
+
+  test('something this build does not know stops the engine, with what came before it applied', async () => {
+    for (const unknown of [
+      { position: 12, changes: [{ op: 'archive', type: 'node', id: 'a' }] },
+      { position: 12, changes: [{ op: 'put', type: 'hyperedge', id: 'a' }] },
+      { hello: 1 },
+    ]) {
+      const call = manual();
+      using t = await start({ calls: { go: { apply: (tx) => setN(tx, 5), send: call.send } } });
+      const sent = t.engine.run('go', 0, { id: '1' });
+      const waiting = t.engine.run('go', 0, { id: '2' });
+      await drain();
+      t.feeds[0].channel.push({ position: 11, changes: [{ op: 'delete', type: 'node', id: 'b' }] });
+      await t.send(unknown);
+      const { stopped, connected } = t.engine.status();
+      expect([stopped?.code, connected, t.engine.position]).toEqual([
+        'E_NOT_IMPLEMENTED',
+        false,
+        11,
+      ]);
+      expect(await waiting).toMatchObject({ ok: false, reason: 'not-sent' });
+      expect(await t.engine.run('go', 0, { id: '3' })).toMatchObject({
+        reason: 'not-sent',
+        error: { code: 'E_NOT_IMPLEMENTED' },
+      });
+      // Queries still answer, and a call already sent still gets its outcome.
+      expect(t.rows()).toEqual([{ id: 'a', n: 5 }]);
+      call.sent[0].reject(new Error('no'));
+      expect(await sent).toMatchObject({ reason: 'failed' });
+      expect(t.rows()).toEqual([{ id: 'a', n: 1 }]);
+      await t.clock.advance(60_000);
+      expect([t.feeds.length, t.copies()]).toEqual([1, 1]);
+    }
+  });
+
+  test('a change that does not fit is repaired by one full copy, and a second one stops the engine', async () => {
+    const orphan = (position: number) => ({
+      position,
+      changes: [{ op: 'put', type: 'edge', id: 'e', from: 'a', to: 'zz', labels: ['R'] }],
+    });
+    const fixed: FullCopyMessage[] = [{ elements: [node('a')] }, { position: 11 }];
+    using t = await start({ copies: [COPY, fixed] });
+    await t.send(orphan(11));
+    expect([t.engine.position, t.engine.status().connected]).toEqual([10, false]);
+    await t.clock.advance(100);
+    expect([t.copies(), t.engine.position, t.rows()]).toEqual([2, 11, [{ id: 'a', n: null }]]);
+    // A change that applies shows that the repair worked, so the next failure gets its own.
+    await t.send({ position: 12, changes: [{ op: 'put', ...node('a') }] });
+    await t.send(orphan(13));
+    await t.clock.advance(100);
+    expect([t.copies(), t.engine.status().stopped]).toEqual([3, undefined]);
+    await t.send(orphan(14));
+    expect(t.engine.status().stopped?.code).toBe('E_MISSING_VERTEX');
+  });
+
+  test('a full copy that cannot be stored stops the engine and keeps the old data', async () => {
+    const broken: FullCopyMessage[] = [
+      { elements: [node('c'), { type: 'edge', id: 'e', from: 'c', to: 'zz', labels: ['R'] }] },
+      { position: 20 },
+    ];
+    using t = await start({ copies: [COPY, broken] });
+    await t.send({ tooFarBehind: true });
+    await t.clock.advance(100);
+    expect(t.engine.status().stopped?.code).toBe('E_MISSING_VERTEX');
+    expect([t.engine.position, t.rows().length]).toEqual([10, 2]);
+  });
+
+  test('a feed that goes back is not followed, and calls the server forgot are dropped', async () => {
+    const call = manual();
+    const older: FullCopyMessage[] = [{ elements: [node('a', { n: 0 })] }, { position: 5 }];
+    using t = await start({
+      copies: [COPY, older],
+      calls: { go: { apply: (tx) => setN(tx, 7), send: call.send } },
+    });
+    const done = t.engine.run('go', 0, { id: '1' });
+    await drain();
+    call.sent[0].resolve({ position: 12 });
+    expect(await done).toEqual({ ok: true });
+    await t.send({ position: 5, changes: [] }); // restored from a backup
+    expect(t.errors.at(-1)).toContain('the feed went back');
+    await t.clock.advance(100);
+    expect([t.engine.position, t.rows()]).toEqual([5, [{ id: 'a', n: 0 }]]);
+  });
+
+  test('changes sent again at a position already applied are not applied', async () => {
+    using t = await start();
+    await t.send({ position: 10, changes: [{ op: 'delete', type: 'node', id: 'a' }] });
+    expect(t.rows().length).toBe(2);
+    expect(t.errors.length).toBe(1);
+  });
+
+  test('a silent connection is replaced, and each failure in a row waits longer', async () => {
+    using t = await start();
+    await t.clock.advance(500);
+    await t.send({ position: 10, changes: [] });
+    await t.clock.advance(998);
+    expect(t.engine.status().connected).toBe(true);
+    await t.clock.advance(1);
+    expect(t.engine.status().connected).toBe(false);
+    expect(t.feeds[0].signal.aborted).toBe(true);
+    const opened: number[] = [];
+
+    for (let ms = 0; ms < 6000; ms += 50) {
+      const before = t.feeds.length;
+      await t.clock.advance(50);
+
+      if (t.feeds.length > before) {
+        opened.push(ms + 50);
+      }
+    }
+
+    // 100 after the first failure, then 1000 of silence and 200, 400, 400.
+    expect(opened).toEqual([100, 1300, 2700, 4100, 5500]);
+    expect(t.copies()).toBe(1); // the data is still good
+  });
+
+  test('a connection that ends right after a message still moved the position', async () => {
+    using t = await start();
+    t.feeds[0].channel.push({ position: 11, changes: [{ op: 'delete', type: 'node', id: 'a' }] });
+    t.feeds[0].channel.end();
+    await drain();
+    expect([t.engine.position, t.rows().length]).toEqual([11, 1]);
+    await t.clock.advance(100);
+    expect(t.feeds.map((f) => f.after)).toEqual([10, 11]);
+  });
+
+  test('a heartbeat settles a call that changed nothing this user can see', async () => {
+    const call = manual();
+    using t = await start({ calls: { go: { apply: (tx) => setN(tx, 7), send: call.send } } });
+    const done = t.engine.run('go', 0, { id: '1' });
+    await drain();
+    call.sent[0].resolve({ position: 14 });
+    expect(await done).toEqual({ ok: true });
+    await t.send({ position: 13, changes: [] });
+    expect(t.rows()[0]).toEqual({ id: 'a', n: 7 });
+    await t.send({ position: 14, changes: [] });
+    expect(t.rows()[0]).toEqual({ id: 'a', n: 1 });
+  });
+
+  test('a heartbeat that settles nothing leaves open guesses alone', async () => {
+    const call = manual();
+    using t = await start({ calls: { go: { apply: (tx) => setN(tx, 7), send: call.send } } });
+    void t.engine.run('go', 0, { id: '1' });
+    const { version } = t.store;
+    await t.send({ position: 13, changes: [] });
+    expect([t.engine.position, t.store.version]).toEqual([13, version]);
+  });
+
+  test('changes that arrive together are one step for subscribers', async () => {
+    using t = await start();
+    let fired = 0;
+    t.store.liveQuery('MATCH (t:T) RETURN t.n', { deps: null }).subscribe(() => {
+      fired += 1;
+    });
+
+    for (let n = 11; n < 61; n += 1) {
+      t.feeds[0].channel.push({ position: n, changes: [{ op: 'put', ...node('a', { n }) }] });
+    }
+
+    await t.clock.advance(1);
+    expect([fired, t.engine.position]).toEqual([1, 60]);
+  });
+
+  test('each way a call can end', async () => {
+    const call = manual();
+    using t = await start({
+      calls: {
+        go: { apply: (tx) => setN(tx, 7), send: call.send },
+        slow: { apply: (tx) => setN(tx, 8), send: call.send, timeout: 500 },
+        bad: { apply: (tx) => tx.query('NOT GQL'), send: call.send },
+        silent: { send: call.send },
+      },
+      callTimeout: 200,
+    });
+    expect(await t.engine.run('nope', 0, { id: 'a' })).toMatchObject({
+      reason: 'not-sent',
+      error: { code: 'E_NOT_IMPLEMENTED' },
+    });
+    expect(await t.engine.run('toString', 0, { id: 'a' })).toMatchObject({
+      reason: 'not-sent',
+      error: { code: 'E_NOT_IMPLEMENTED' },
+    });
+    expect(await t.engine.run('bad', 0, { id: 'a' })).toMatchObject({
+      reason: 'not-sent',
+      error: { code: 'E_SYNTAX' },
+    });
+    expect(call.sent.length).toBe(0);
+
+    const refused = t.engine.run('go', { x: 1 }, { id: '1' });
+    expect(await t.engine.run('go', 0, { id: '1' })).toMatchObject({ reason: 'not-sent' });
+    await drain();
+    expect(call.sent[0].args).toEqual({ x: 1 });
+    call.sent[0].reject(Object.assign(new Error('Title is too long'), { code: 'TITLE_LENGTH' }));
+    expect(await refused).toEqual({
+      ok: false,
+      reason: 'failed',
+      error: { code: 'TITLE_LENGTH', message: 'Title is too long' },
+    });
+
+    const late = t.engine.run('go', 0, { id: '2' });
+    await t.clock.advance(199);
+    expect(call.sent[1].signal.aborted).toBe(false);
+    await t.clock.advance(1);
+    expect(await late).toMatchObject({ reason: 'unconfirmed', error: { code: 'E_TIMEOUT' } });
+    expect([call.sent[1].signal.aborted, t.engine.status().connected]).toEqual([true, true]);
+    call.sent[1].resolve({ position: 11 }); // too late to matter
+
+    const patient = t.engine.run('slow', 0, { id: '3' });
+    await t.clock.advance(499);
+    expect(t.rows()[0]).toEqual({ id: 'a', n: 8 });
+    call.sent[2].resolve({} as { position: number }); // no position: nothing says when to drop the guess
+    expect(await patient).toMatchObject({ reason: 'failed', error: { code: 'E_INVALID_SHAPE' } });
+
+    const plain = t.engine.run('silent', 0, { id: '4' });
+    await drain();
+    call.sent[3].resolve({ position: 12 });
+    expect(await plain).toEqual({ ok: true });
+    expect(t.rows()[0]).toEqual({ id: 'a', n: 1 });
+    expect(t.engine.status().pendingCalls).toBe(0);
+  });
+
+  test('losing the connection drops calls that were not sent, and only those', async () => {
+    const call = manual();
+    using t = await start({
+      calls: { go: { apply: (tx, n: number) => setN(tx, n), send: call.send } },
+      callTimeout: 5000,
+    });
+    const first = t.engine.run('go', 7, { id: '1' });
+    const second = t.engine.run('go', 8, { id: '2' }); // the same element, so it waits
+    const third = t.engine.run('go', 9, { id: '3' });
+    await drain();
+    expect([call.sent.length, t.rows()[0]]).toEqual([1, { id: 'a', n: 9 }]);
+    let fired = 0;
+    t.store.liveQuery('MATCH (t:T) RETURN t.n', { deps: null }).subscribe(() => {
+      fired += 1;
+    });
+    t.feeds[0].channel.end();
+    await drain();
+    expect(await second).toMatchObject({ reason: 'not-sent', error: { code: 'E_OFFLINE' } });
+    expect(await third).toMatchObject({ reason: 'not-sent' });
+    expect([fired, t.rows()[0]]).toEqual([1, { id: 'a', n: 7 }]);
+    call.sent[0].resolve({ position: 11 });
+    expect(await first).toEqual({ ok: true });
+    expect(t.rows()[0]).toEqual({ id: 'a', n: 7 }); // until the feed brings it
+  });
+
+  test('closing gives every call an outcome and removes every guess', async () => {
+    const call = manual();
+    const t = await start({ calls: { go: { apply: (tx) => setN(tx, 7), send: call.send } } });
+    const sent = t.engine.run('go', 0, { id: '1' });
+    const waiting = t.engine.run('go', 0, { id: '2' });
+    await drain();
+    t.engine.close();
+    expect(await sent).toMatchObject({ reason: 'unconfirmed' });
+    expect(await waiting).toMatchObject({ reason: 'not-sent' });
+    expect(await t.engine.run('go', 0, { id: '3' })).toMatchObject({ reason: 'not-sent' });
+    expect([call.sent[0].signal.aborted, t.rows()[0]]).toEqual([true, { id: 'a', n: 1 }]);
+    await t.clock.advance(60_000);
+    expect([t.feeds.length, t.clock.size]).toEqual([1, 0]);
+    t.store.free();
+  });
+
+  test('tabs: calls by name, `after` across tabs, and what each tab is told', async () => {
+    const call = manual();
+    using t = await start({
+      copies: [[COPY[0]], [{ elements: [] }, { position: 10 }]],
+      calls: {
+        go: { apply: (tx, n: number) => setN(tx, n), send: call.send },
+        notify: { send: call.send },
+      },
+    });
+    const tab = () => {
+      const host = t.engine.createHost({ send: (m) => client.receive(structuredClone(m)) });
+      const client = createSyncClient({ send: (m) => host.receive(structuredClone(m)) });
+
+      return client;
+    };
+    const [one, two] = [tab(), tab()];
+    const live = one.liveQuery('MATCH (t:T) RETURN t.n AS n', { deps: ['T', 'n'] });
+    live.subscribe(() => {});
+    await drain();
+    expect([live.getSnapshot().complete, one.getStatus()]).toEqual([
+      false,
+      { pendingWrites: 0, connected: false },
+    ]);
+    await t.clock.advance(100);
+    // The copy was empty: no row changed, and "no rows" is now the truth.
+    expect([live.getSnapshot().complete, live.getSnapshot().rows]).toEqual([true, []]);
+    await t.send({ position: 10, changes: [] });
+    expect(two.getStatus()).toEqual({ pendingWrites: 0, connected: true });
+
+    const first = one.run('notify', 1);
+    const second = two.run('notify', 2, { after: [first.id] });
+    await drain();
+    expect(call.sent.map((s) => s.args)).toEqual([1]);
+    expect(two.getStatus()?.pendingWrites).toBe(2);
+    call.sent[0].reject(new Error('no'));
+    expect(await first.outcome).toMatchObject({ ok: false, reason: 'failed' });
+    await drain();
+    expect(call.sent.map((s) => s.args)).toEqual([1, 2]); // sent all the same: the server decides
+    one.close(); // closing a tab abandons none of its calls
+    call.sent[1].resolve({ position: 11 });
+    expect(await second.outcome).toEqual({ ok: true });
+
+    // A direct write would be neither the server's nor a guess.
+    let code: unknown;
+    await two.mutate('INSERT (:T)').catch((error: { code: string }) => {
+      ({ code } = error);
+    });
+    expect(code).toBe('E_INVALID_GRAPH_OP');
+
+    await t.send({ hello: 1 });
+    expect(two.getStatus()).toMatchObject({
+      connected: false,
+      stopped: { code: 'E_NOT_IMPLEMENTED' },
+    });
+  });
+
+  test('a call whose host is gone is unconfirmed, and never sent twice', async () => {
+    const sent: { type: string }[] = [];
+    const client = createSyncClient({ send: (m) => sent.push(m) });
+    const call = client.run('go', 1);
+    client.replay();
+    expect(await call.outcome).toMatchObject({ ok: false, reason: 'unconfirmed' });
+    const other = client.run('go', 2);
+    client.close();
+    expect(await other.outcome).toMatchObject({ reason: 'unconfirmed' });
+    expect(sent.filter((m) => m.type === 'call').length).toBe(2);
+  });
+
+  test('a host without calls says so', async () => {
+    using store = newStore();
+    const told: HostMessage[] = [];
+    const host = createSyncHost(store, { send: (m) => told.push(m) });
+    host.receive({ type: 'call', req: '1', name: 'go', args: 0 });
+    await drain();
+    expect(told.filter((m) => m.type === 'called')).toMatchObject([
+      {
+        req: '1',
+        outcome: { ok: false, reason: 'not-sent', error: { code: 'E_NOT_IMPLEMENTED' } },
+      },
+    ]);
+  });
+});

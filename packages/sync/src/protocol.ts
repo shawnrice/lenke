@@ -21,7 +21,9 @@
  * host → client:  result      { req, rows | values | error }
  * client → host:  mutate      { req, text, lang?, params? }   // gql | gremlin
  * host → client:  ack         { req, ok, error? }                // UI effect arrives via rows pushes
- * host → client:  status      { pendingWrites, protocol }
+ * client → host:  call        { req, name, args, after? }        // one the worker registered
+ * host → client:  called      { req, outcome }
+ * host → client:  status      { pendingWrites, protocol, connected?, stopped? }
  * ```
  *
  * `params` everywhere is a flat object of `$name` bindings. Values bind to
@@ -332,7 +334,20 @@ export type OnDisconnectMessage = {
   writes: SyncWrite[];
 };
 
+/** Make one of the calls registered in the worker, answered once with `called`. */
+export type CallMessage = {
+  type: 'call';
+  /** The call's id, unique across every client of the worker: another call's `after` can name it. */
+  req: string;
+  name: string;
+  /** Plain data for the call's `apply` and `send`. */
+  args: unknown;
+  /** Ids of earlier calls to wait for. One that already has an outcome is not waited for. */
+  after?: readonly string[];
+};
+
 export type ClientMessage =
+  | CallMessage
   | SubscribeMessage
   | UnsubscribeMessage
   | QueryMessage
@@ -421,13 +436,39 @@ export type AckMessage = {
   error?: WireError;
 };
 
+/**
+ * How a call ended. Whatever was shown for a call that is not `ok` has been removed.
+ *
+ * - `not-sent`: the server never saw it.
+ * - `failed`: the server refused it, or the request broke.
+ * - `unconfirmed`: no answer in time. The server may have done it, and the change then arrives like any other.
+ */
+export type CallOutcome =
+  | { ok: true }
+  | { ok: false; reason: 'not-sent' | 'failed' | 'unconfirmed'; error: WireError };
+
+/** The answer to a `call`. */
+export type CalledMessage = {
+  type: 'called';
+  req: string;
+  outcome: CallOutcome;
+};
+
+/** Whether the app can write, and why not. Sent by a host over a feed. */
+export type ConnectionStatus = {
+  /** Whether the server's feed is open. While it is not, calls are refused. */
+  connected: boolean;
+  /** Set when the engine gave up: queries still answer, over data that no longer changes. Reload the app. */
+  stopped?: WireError;
+};
+
 /** Host status — sent on attach; a built-in subscription in later versions. */
 export type StatusMessage = {
   type: 'status';
   pendingWrites: number;
   /** Protocol version for forward-compat negotiation. */
   protocol: 1;
-};
+} & Partial<ConnectionStatus>;
 
 /**
  * A CDC push: committed writes from OTHER clients, in seq order, for a local
@@ -455,7 +496,13 @@ export type WritesMessage = {
   resync?: boolean;
 };
 
-export type HostMessage = RowsMessage | ResultMessage | AckMessage | StatusMessage | WritesMessage;
+export type HostMessage =
+  | RowsMessage
+  | ResultMessage
+  | AckMessage
+  | StatusMessage
+  | WritesMessage
+  | CalledMessage;
 
 export type SyncMessage = ClientMessage | HostMessage;
 
@@ -470,8 +517,9 @@ const CLIENT_TYPES = new Set([
   'mutate',
   'subscribeWrites',
   'onDisconnect',
+  'call',
 ]);
-const HOST_TYPES = new Set(['rows', 'result', 'ack', 'status', 'writes']);
+const HOST_TYPES = new Set(['rows', 'result', 'ack', 'status', 'writes', 'called']);
 
 /** Cheap structural gate: is this a tagged message at all? (Not a validator.) */
 const tagOf = (msg: unknown): string | null => {

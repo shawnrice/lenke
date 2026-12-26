@@ -32,8 +32,13 @@ export type OpenTransaction = {
   readonly hidden: boolean;
   /** What it inserted when it was begun. */
   readonly created: ElementIds;
-  /** What it changed or deleted when it was begun. The edges that went with a deleted node are not listed. */
+  /**
+   * What it wrote to or deleted when it was begun, even where that changed nothing. The edges that went with a deleted
+   * node are not listed.
+   */
   readonly changed: ElementIds;
+  /** The nodes at the ends of the edges it inserted when it was begun, whether or not it inserted them too. */
+  readonly attached: readonly string[];
   /** The call failed: remove this transaction's writes and rerun the later ones. A no-op once it is no longer open. */
   rollback: () => void;
 };
@@ -108,7 +113,7 @@ export type StackedGraph = RustGraph & {
   copyBase: () => RustGraph;
 };
 
-type Touched = { created: ElementIds; changed: ElementIds };
+type Touched = { created: ElementIds; changed: ElementIds; attached: readonly string[] };
 
 const fail = (message: string): never => {
   throw new LenkeError(message, { code: ErrorCode.InvalidGraphOp });
@@ -129,6 +134,24 @@ export const watchStack = (graph: RustGraph, onChange: () => void): (() => void)
   set.add(onChange);
 
   return () => set.delete(onChange);
+};
+
+/**
+ * Tell one subscriber. What it throws is reported as an uncaught error, as an event listener's is. Thrown from here it
+ * would replace the result of a `begin` that worked, and nobody could then roll that transaction back.
+ */
+export const isolate = (notify: () => void): void => {
+  try {
+    notify();
+  } catch (error) {
+    if (typeof reportError === 'function') {
+      reportError(error);
+    } else {
+      queueMicrotask(() => {
+        throw error;
+      });
+    }
+  }
 };
 
 const isThenable = (value: unknown): boolean =>
@@ -182,7 +205,7 @@ export const createStackedGraph = (
 
       if (graph.version !== before) {
         for (const notify of onChange) {
-          notify();
+          isolate(notify);
         }
       }
     }
@@ -202,6 +225,7 @@ export const createStackedGraph = (
       },
       created: touched.created,
       changed: touched.changed,
+      attached: touched.attached,
       rollback: () => {
         if (!open.has(token)) {
           return;

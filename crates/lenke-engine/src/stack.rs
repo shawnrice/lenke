@@ -77,6 +77,8 @@ pub struct Touched {
     pub created_edges: Vec<String>,
     pub changed_nodes: Vec<String>,
     pub changed_edges: Vec<String>,
+    /// The nodes at the ends of the created edges, themselves created or not.
+    pub attached_nodes: Vec<String>,
 }
 
 const NEEDS_ID: &str =
@@ -657,6 +659,8 @@ fn touched_json(t: &Touched) -> String {
         crate::ndjson::encode_str_array(&mut out, edges);
         out.push('}');
     }
+    out.push_str(",\"attached\":");
+    crate::ndjson::encode_str_array(&mut out, &t.attached_nodes);
     out.push('}');
     out
 }

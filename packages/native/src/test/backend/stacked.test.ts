@@ -65,6 +65,7 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     expect([a.open, a.hidden, b.open, b.hidden]).toEqual([true, false, true, false]);
     expect(a.changed).toEqual({ nodes: ['t1'], edges: [] });
     expect(a.created).toEqual({ nodes: [], edges: [] });
+    expect(a.attached).toEqual([]);
 
     a.rollback();
     expect(g.query(T1)).toEqual([{ status: 'done', n: 2 }]);
@@ -353,6 +354,34 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     shows(6, 'ok', 1);
     store.free();
     expect(() => store.begin(set('x'))).toThrow();
+  });
+
+  test('a subscriber that throws does not lose the transaction, or keep others from hearing', async () => {
+    using store = createStore(await make());
+    const reported: unknown[] = [];
+    const original = globalThis.reportError;
+    globalThis.reportError = (error) => reported.push(error);
+
+    try {
+      let heard = 0;
+      const live = store.liveQuery(T1, { deps: null });
+      live.subscribe(() => {
+        throw new Error('render');
+      });
+      live.subscribe(() => {
+        heard += 1;
+      });
+      const a = store.begin((tx) => {
+        tx.query("MATCH (t:Task {id: 't1'}) INSERT (t)-[:R {id: 'r'}]->(:Task {id: 'x'})");
+      });
+      expect(a.created).toEqual({ nodes: ['x'], edges: ['r'] });
+      expect(a.attached).toEqual(['t1', 'x']);
+      a.rollback();
+      expect(heard).toBe(2);
+      expect(reported.map(String)).toEqual(['Error: render', 'Error: render']);
+    } finally {
+      globalThis.reportError = original;
+    }
   });
 
   test('an ordinary graph has no stack to use', async () => {

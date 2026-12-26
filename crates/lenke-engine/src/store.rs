@@ -819,6 +819,8 @@ enum Undo {
     /// Undo an `add_node` that REUSED the freed slot `id` (item 3725): tombstone it again and
     /// hand it back to the free list, which is where it came from.
     AddNodeAt { id: u32 },
+    /// Nothing to undo: a stacked transaction wrote a label that was already so (see [`Store::touched_since`]).
+    Wrote { node: u32 },
     /// Undo `add_edge`: delete the edge by its id from both endpoints.
     AddEdge { u: u32, v: u32, eid: u32 },
     /// Undo `add_label`: strip the label from the node again.
@@ -4965,7 +4967,10 @@ impl Store {
     /// 200,000 nodes (item 677). Scanning the log is O(the transaction), not O(the graph).
     fn undo_touches_interval(&self, rec: &Undo) -> bool {
         match rec {
-            Undo::AddLabel { .. } | Undo::RemoveLabel { .. } | Undo::RestoreCell { .. } => false,
+            Undo::AddLabel { .. }
+            | Undo::RemoveLabel { .. }
+            | Undo::RestoreCell { .. }
+            | Undo::Wrote { .. } => false,
             Undo::RestoreEdgeCell { key, .. } => self.interval_uses_key(key),
             Undo::AddNode
             | Undo::AddNodeAt { .. }
@@ -5386,6 +5391,7 @@ impl Store {
     /// wanting constraint enforcement runs the deferred checks after.
     pub fn add_label(&mut self, node: u32, label: &str) {
         if self.is_labeled(node, label) {
+            self.note_label_unchanged(node);
             return;
         }
         self.touch();
@@ -5404,6 +5410,7 @@ impl Store {
     /// no-op if the node does not carry it. Transaction-logged.
     pub fn remove_label(&mut self, node: u32, label: &str) {
         if !self.is_labeled(node, label) {
+            self.note_label_unchanged(node);
             return;
         }
         self.touch();
@@ -5416,6 +5423,14 @@ impl Store {
             });
         }
         self.record_change(Change::NodeLabel(node));
+    }
+
+    fn note_label_unchanged(&mut self, node: u32) {
+        if self.is_stacked() {
+            if let Some(log) = &mut self.undo {
+                log.push(Undo::Wrote { node });
+            }
+        }
     }
 
     /// Insert `node` into `label`'s bucket (kept sorted for `has_label`'s binary
@@ -7245,7 +7260,8 @@ impl Store {
         self.maybe_sweep_dead_edge_cells();
     }
 
-    /// The external ids of what the open transaction created and changed since `mark`.
+    /// The external ids of what the open transaction created and wrote to since `mark`. A write that left a value as it
+    /// was counts, unlike in the change list: sent to a server together with a later write, it could arrive last.
     pub(crate) fn touched_since(&self, mark: Savepoint) -> crate::stack::Touched {
         use std::collections::BTreeMap;
         // The last of created / changed / deleted wins, except that a change to a created element leaves it created.
@@ -7278,6 +7294,15 @@ impl Store {
                 Change::EdgeProp { eid, .. } => note(&mut edges, *eid, false, false),
             }
         }
+        for u in self.undo.iter().flatten().skip(mark.undo) {
+            match u {
+                Undo::RestoreCell { node, .. } | Undo::Wrote { node } => {
+                    note(&mut nodes, *node, false, false);
+                }
+                Undo::RestoreEdgeCell { eid, .. } => note(&mut edges, *eid, false, false),
+                _ => {}
+            }
+        }
         let pick = |m: &BTreeMap<u32, How>, how: How, ext: &dyn Fn(u32) -> Option<String>| {
             m.iter()
                 .filter(|(_, h)| **h == how)
@@ -7285,12 +7310,19 @@ impl Store {
                 .collect::<Vec<String>>()
         };
         let node = |id: u32| self.node_ext_id_ref(id).map(str::to_string);
+        let ends: std::collections::BTreeSet<u32> = edges
+            .iter()
+            .filter(|(_, h)| **h == How::Created)
+            .filter_map(|(e, _)| self.edge_endpoints(*e))
+            .flat_map(|(u, v)| [u, v])
+            .collect();
         let edge = |id: u32| self.edge_ext_id_ref(id).map(str::to_string);
         crate::stack::Touched {
             created_nodes: pick(&nodes, How::Created, &node),
             created_edges: pick(&edges, How::Created, &edge),
             changed_nodes: pick(&nodes, How::Changed, &node),
             changed_edges: pick(&edges, How::Changed, &edge),
+            attached_nodes: ends.into_iter().filter_map(node).collect(),
         }
     }
 
@@ -7579,6 +7611,7 @@ impl Store {
         self.invalidate_edge_num();
         match rec {
             Undo::AddNode => self.pop_last_node(),
+            Undo::Wrote { .. } => {}
             Undo::AddNodeAt { id } => self.unreuse_node_slot(id),
             Undo::AddEdge { u, v, eid } => {
                 self.delete_edge_inner(u, v, eid, true);

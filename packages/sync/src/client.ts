@@ -58,7 +58,9 @@ import {
 import {
   isHostMessage,
   keyOf,
+  type CallOutcome,
   type ClientMessage,
+  type ConnectionStatus,
   type RowsMessage,
   type SyncWrite,
   type WireError,
@@ -78,6 +80,17 @@ export type ClientSnapshot = {
   /** Set when the host closed the subscription with an error. */
   error?: WireError;
 };
+
+/** A call made with {@link SyncClient.run}. */
+export type ClientCall = {
+  /** Names this call in the `after` of a later one, from any tab. */
+  readonly id: string;
+  /** How it ended. Never rejects. */
+  readonly outcome: Promise<CallOutcome>;
+};
+
+/** What the host last said about itself. The connection is present when the host follows a server's feed. */
+export type ClientStatus = { pendingWrites: number } & Partial<ConnectionStatus>;
 
 /** A `useSyncExternalStore`-ready handle over one standing query. */
 export type ClientLiveQuery = {
@@ -189,13 +202,19 @@ export type SyncClient = {
    */
   pushWrite: (write: SyncWrite) => Promise<void>;
   /**
+   * Make a call that the worker registered under `name`. Its change shows at once, through live queries, and is removed
+   * if the call does not succeed. `args` must be plain data. A call already waits for earlier ones that touch the same
+   * elements; `after` names any others it must wait for.
+   */
+  run: (name: string, args?: unknown, opts?: { after?: readonly string[] }) => ClientCall;
+  /**
    * The host's last `status` message, if any. Carries `pendingWrites` (the
    * write-back backlog). It intentionally does NOT report connectivity: a status
    * message only arrives while the wire is up, so a bound client can never see it
    * flip to offline — use {@link createReconnectingClient}'s `connected()` /
    * `onConnectivity()` for outage detection.
    */
-  getStatus: () => { pendingWrites: number } | null;
+  getStatus: () => ClientStatus | null;
   /**
    * Subscribe to host `status` pushes (pending-write count); returns an
    * unsubscribe fn. Pairs with {@link getStatus} for a poll-free
@@ -539,7 +558,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
     }
   };
 
-  let status: { pendingWrites: number } | null = null;
+  let status: ClientStatus | null = null;
   const statusListeners = new Set<() => void>();
 
   // CDC write stream: the handler that ingests other clients' writes, the
@@ -555,6 +574,28 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
   // Ephemeral cleanup writes registered for this connection (presence teardown);
   // re-sent on reconnect so the fresh host runs them when THAT connection drops.
   let disconnectWrites: readonly SyncWrite[] | undefined;
+
+  const calls = new Map<string, (outcome: CallOutcome) => void>();
+
+  const run: SyncClient['run'] = (name, args, opts) => {
+    const id = `${clientId}:${epoch}:${++nextId}`;
+    const outcome = new Promise<CallOutcome>((resolve) => {
+      calls.set(id, resolve);
+    });
+    send({ type: 'call', req: id, name, args, after: opts?.after });
+
+    return { id, outcome };
+  };
+
+  /** The host that took these calls is gone, and may have made them. They are never sent twice. */
+  const loseCalls = (message: string): void => {
+    const lost = [...calls.values()];
+    calls.clear();
+
+    for (const resolve of lost) {
+      resolve({ ok: false, reason: 'unconfirmed', error: { code: ErrorCode.Offline, message } });
+    }
+  };
 
   const liveQuery = (
     query: string,
@@ -991,7 +1032,11 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
       case 'status': {
         // A fresh object only on an actual push, so getStatus() stays a stable
         // reference between messages (useSyncExternalStore-safe).
-        status = { pendingWrites: msg.pendingWrites };
+        status = {
+          pendingWrites: msg.pendingWrites,
+          ...(msg.connected === undefined ? {} : { connected: msg.connected }),
+          ...(msg.stopped ? { stopped: msg.stopped } : {}),
+        };
 
         for (const l of statusListeners) {
           l();
@@ -999,6 +1044,11 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 
         return;
       }
+      case 'called':
+        calls.get(msg.req)?.(msg.outcome);
+        calls.delete(msg.req);
+
+        return;
       case 'writes':
         handleWrites(msg);
 
@@ -1016,6 +1066,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
     mutate,
     mutateGremlin,
     pushWrite,
+    run,
     getStatus: () => status,
     onStatus: (cb) => {
       statusListeners.add(cb);
@@ -1043,6 +1094,8 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
       send({ type: 'onDisconnect', writes: [...writes] });
     },
     replay: () => {
+      loseCalls('lenke: the connection was replaced before the call was answered');
+
       // Re-subscribe every active standing query (inactive entries — no local
       // subscribers — stay silent), then re-send every unanswered one-shot. The
       // retained rows (rowsByKey) are KEPT: the fresh host re-pushes full rows
@@ -1107,6 +1160,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
       }
 
       pending.clear();
+      loseCalls('lenke: client closed');
       statusListeners.clear();
     },
   };

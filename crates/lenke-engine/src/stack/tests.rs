@@ -488,8 +488,34 @@ fn a_transaction_reports_what_it_touched() {
             created_edges: vec!["f".into()],
             changed_nodes: vec!["a".into()],
             changed_edges: vec!["e".into()],
+            attached_nodes: vec!["a".into(), "c".into()],
         }
     );
+
+    // Writes that change nothing still count, and undo cleanly.
+    let before = lines(&st);
+    for (text, nodes, edges) in [
+        ("MATCH (a {id:'a'}) SET a.k = 1", vec!["a"], vec![]),
+        ("MATCH (a {id:'a'}) SET a:P", vec!["a"], vec![]),
+        ("MATCH (a:P {id:'a'}) REMOVE a:Q", vec!["a"], vec![]),
+        ("MATCH (a {id:'a'}) REMOVE a.none", vec!["a"], vec![]),
+        ("MATCH ()-[r:R {id:'e'}]->() SET r.w = 1", vec![], vec!["e"]),
+        ("MATCH (a {id:'a'}) RETURN a", vec![], vec![]),
+    ] {
+        let token = begin(&mut st).unwrap();
+        gql(&mut st, text).unwrap();
+        let t = end(&mut st, true).unwrap();
+        assert_eq!(
+            (t.changed_nodes, t.changed_edges),
+            (
+                nodes.iter().map(ToString::to_string).collect(),
+                edges.iter().map(ToString::to_string).collect()
+            ),
+            "{text}"
+        );
+        rollback(&mut st, token).unwrap();
+        assert_eq!(lines(&st), before, "{text}");
+    }
 }
 
 /// A small deterministic generator, so a failing seed replays.

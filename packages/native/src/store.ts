@@ -2,7 +2,7 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import { ensureDisposeSymbol } from './dispose.js';
 import type { QueryParams, RustGraph, Row } from './graph.js';
-import { type StackedGraph, watchStack } from './stacked.js';
+import { isolate, type StackedGraph, watchStack } from './stacked.js';
 
 /**
  * A framework-agnostic reactive store over a {@link RustGraph}, built for React's
@@ -149,7 +149,9 @@ export function createStore(graph: RustGraph): Store {
   let mutating = false;
   const unwatch = watchStack(graph, () => {
     if (!mutating) {
-      notify();
+      for (const l of listeners) {
+        isolate(l.notify);
+      }
     }
   });
 

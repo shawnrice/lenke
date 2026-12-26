@@ -99,17 +99,17 @@ rather than exporting a new symbol. **Eight names are implemented:**
 
 The `stack` operations are below. [Stacked transactions](design/transactions.md#stacked-transactions) has their rules.
 
-| `op`        | other fields                                                         | returns                                               |
-| ----------- | -------------------------------------------------------------------- | ----------------------------------------------------- |
-| `enable`    | none; makes the graph stacked, for good                              | `{}`                                                  |
-| `begin`     | none                                                                 | `{token}`                                             |
-| `run`       | `lang` (`gql` or `gremlin`), `text`, `params?`                       | what `lnk_query` returns as JSON                      |
-| `end`       | `keep`; `false` discards the transaction                             | `{created: {nodes, edges}, changed: {nodes, edges}}`  |
-| `rollback`  | `token`                                                              | `{hidden: [token, …]}`                                |
-| `baseBegin` | none                                                                 | `{}`                                                  |
-| `write`     | `elements: [{op, type, id, labels?, properties?, from?, to?}, …]`    | `{}`; an element's `op` is `put`, `merge` or `delete` |
-| `baseEnd`   | `commit`, `settles: [token, …]`                                      | `{hidden: [token, …]}`                                |
-| `flatten`   | `base`; makes a clone ordinary, holding the base or all that is seen | `{}`                                                  |
+| `op`        | other fields                                                         | returns                                                                   |
+| ----------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `enable`    | none; makes the graph stacked, for good                              | `{}`                                                                      |
+| `begin`     | none                                                                 | `{token}`                                                                 |
+| `run`       | `lang` (`gql` or `gremlin`), `text`, `params?`                       | what `lnk_query` returns as JSON                                          |
+| `end`       | `keep`; `false` discards the transaction                             | `{created: {nodes, edges}, changed: {nodes, edges}, attached: [node, …]}` |
+| `rollback`  | `token`                                                              | `{hidden: [token, …]}`                                                    |
+| `baseBegin` | none                                                                 | `{}`                                                                      |
+| `write`     | `elements: [{op, type, id, labels?, properties?, from?, to?}, …]`    | `{}`; an element's `op` is `put`, `merge` or `delete`                     |
+| `baseEnd`   | `commit`, `settles: [token, …]`                                      | `{hidden: [token, …]}`                                                    |
+| `flatten`   | `base`; makes a clone ordinary, holding the base or all that is seen | `{}`                                                                      |
 
 **Reading the two failure codes apart matters:**
 
