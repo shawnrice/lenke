@@ -46321,11 +46321,11 @@ fn the_grouped_optional_count_route_matches_the_optional_rows() {
     assert_eq!(rows_of(q, &mut st), rows_of(o, &mut st));
 }
 
-/// Item 2794: a keyless `count(*)` of a pure topology chain is memoized per `(version, rollbacks)`. Every answer is
+/// Item 2794: a keyless `count(*)` of a pure topology chain is memoized per `version`. Every answer is
 /// checked against `sum(1)` — the same count, which the memo does not take — and the memo must HIT on a repeat with no
 /// write. The decisive step is item 2793's trap: a write inside a transaction, a count (memoized at that version), a
-/// ROLLBACK (which rewinds `version`), then a DIFFERENT write that lands on the SAME `version` — a `version`-only key
-/// would answer it from the rolled-back data.
+/// ROLLBACK (which rewinds `version`), then a DIFFERENT write, which must not land on the `version` the transaction used
+/// (item 3749) or the memo would answer it from the rolled-back data.
 #[test]
 fn the_chain_count_memo_invalidates_on_writes_and_rollbacks() {
     let mut b = Builder::default();
@@ -46379,15 +46379,11 @@ fn the_chain_count_memo_invalidates_on_writes_and_rollbacks() {
     stmt(&mut st, "ROLLBACK").unwrap();
     assert_eq!(st.version(), v0, "rollback rewinds version");
     stmt(&mut st, "MATCH (a {n: 5}), (b {n: 0}) INSERT (a)-[:E]->(b)").unwrap();
-    assert_eq!(
-        st.version(),
-        v_inside,
-        "the trap is armed: a different write lands on the SAME version"
+    assert!(
+        st.version() > v_inside,
+        "a version used inside the transaction is not given out again"
     );
-    check(
-        &mut st,
-        "after rollback + a different write on the same version",
-    );
+    check(&mut st, "after rollback + a different write");
     assert_ne!(
         read(&mut st, q),
         inside,

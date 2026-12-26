@@ -207,4 +207,80 @@ suite('@lenke/native reactive store', () => {
     // A key the query did not declare is not this write's: that cell keeps its reference (the deps contract).
     expect(unrelated.getSnapshot()).toBe(pinned);
   });
+
+  // Item 3749. A rollback puts `version` back, and a different write used to land on the number the transaction had
+  // used, so a result read inside the transaction was served for the new data.
+  test('a live query is not stale after a rollback and a different write', () => {
+    const store = newStore();
+    const names = 'MATCH (n:P) RETURN n.name AS v ORDER BY v';
+    const lives = [null, ['P', 'name', 'age']].map((deps) => store.liveQuery(names, { deps }));
+    let fired = 0;
+    lives[0].subscribe(() => {
+      fired += 1;
+    });
+
+    store.graph.beginTransaction();
+    store.mutate((g) => g.query("MATCH (n:P {name: 'marko'}) SET n.name = 'inside'"));
+    lives.forEach((l) => expect(l.getSnapshot()).toEqual([{ v: 'inside' }, { v: 'vadas' }]));
+    const { version } = store;
+    fired = 0;
+    // The rollback and the write are one mutation: the version must differ from the one before it.
+    store.mutate((g) => {
+      g.rollbackTransaction();
+      g.query("MATCH (n:P {name: 'vadas'}) SET n.name = 'after'");
+    });
+    expect(store.version).toBeGreaterThan(version);
+    expect(fired).toBe(1);
+    lives.forEach((l) => expect(l.getSnapshot()).toEqual([{ v: 'after' }, { v: 'marko' }]));
+  });
+
+  // The declared-deps gate must not add its epochs up: a rollback lowers one, and a later write can raise another by
+  // the same amount. The gap decides which amount, so several are tried.
+  test('a rollback cannot make two different dependency states look the same', () => {
+    for (let gap = 0; gap < 12; gap += 1) {
+      const store = newStore();
+      const set = (k: string, v: number) =>
+        store.graph.query(`MATCH (n:P {name: 'marko'}) SET n.${k} = ${v}`);
+      set('y', 0);
+
+      for (let i = 0; i < gap; i += 1) {
+        set('z', i + 1);
+      }
+
+      set('x', 0);
+
+      const live = store.liveQuery("MATCH (n:P {name: 'marko'}) RETURN n.x AS x, n.y AS y", {
+        deps: ['x', 'y'],
+      });
+      store.graph.beginTransaction();
+      set('y', 1);
+      expect(live.getSnapshot()).toEqual([{ x: 0, y: 1 }]);
+      store.graph.rollbackTransaction();
+      set('x', 1);
+      expect(live.getSnapshot()).toEqual([{ x: 1, y: 0 }]);
+      store.free();
+    }
+  });
+
+  test('a rollback with nothing after it returns to the earlier rows and wakes nobody', () => {
+    const store = newStore();
+    const live = store.liveQuery('MATCH (n:P) RETURN count(*) AS c', { deps: ['P'] });
+    let fired = 0;
+    live.subscribe(() => {
+      fired += 1;
+    });
+    const rows = live.getSnapshot();
+    expect(() =>
+      store.mutate((g) =>
+        g.transaction(() => {
+          g.query('INSERT (:P)');
+
+          throw new Error('undo');
+        }),
+      ),
+    ).toThrow('undo');
+    store.mutate(() => undefined);
+    expect(fired).toBe(0);
+    expect(live.getSnapshot()).toBe(rows);
+  });
 });

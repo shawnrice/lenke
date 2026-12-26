@@ -89,9 +89,8 @@ An application using lenke as its browser-side store shows a write at once and s
 call may fail, and several are in flight at a time, finishing in any order. Each needs its own
 transaction, open for as long as its call takes.
 
-v1 has one transaction per graph. A library above the engine can imitate several by occupying that one,
-but a rollback then moves `version` backwards, so a live query can serve stale rows (reproduced
-2026-12-25).
+v1 has one transaction per graph. A library above the engine can imitate several by occupying that one, but
+the graph is then never outside a transaction, so nothing else can use one.
 
 ### The model
 
@@ -178,7 +177,8 @@ an early answer can query for it.
 
 On a stacked graph `version` and the epochs only move forward. After an undo and rerun, `version` and the
 epoch of every label, type and key touched are higher than any value seen before. This needs new work:
-undoing most writes does not bump either today, and v1 hides that by restoring them.
+undoing most writes does not bump either today, because v1 restores them. A new write already gets a number no
+earlier state had (item 3749).
 
 ### Cost
 
@@ -198,9 +198,8 @@ A stacked graph therefore always has the hash index on `id`. That index covers n
 graph, and wasm memory does not shrink afterwards.
 
 Memory for open transactions is about 104 bytes per changed value, which v1 already holds, plus each
-statement's parameters. A transaction that stays open costs only its own entries, **once one leak is fixed**: undoing an edge insert
-does not give back its edge slot, so every rerun of one uses about 75 bytes for good (1,000,000 reruns of a
-single edge grew wasm memory from 2 MB to 80 MB). Undoing a node insert already gives its slot back.
+statement's parameters. A transaction that stays open costs only its own entries, however often it is rerun: undoing an insert gives its
+slot back, for nodes and for edges (item 3751).
 
 ### Scope
 

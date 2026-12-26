@@ -1429,14 +1429,14 @@ pub struct Store {
     /// its correctness argument is "cleared by the same thing that clears the CSR", and the worst
     /// case is one O(E) pass per write-epoch, which is what the query it serves already cost.
     etype_loops: std::sync::RwLock<Option<Vec<usize>>>,
-    /// How many full `rollback()`s this store has run (item 2794). Never rewound — unlike `version`, which a rollback
-    /// restores to its pre-transaction value (item 2793) — so `(version, rollbacks)` names one data state for good
-    /// and can key `count_memo`.
-    rollbacks: u64,
+    /// The highest `version` ever handed out. A rollback puts `version` back but not this, and the next write counts on
+    /// from here, so a number is never given to two different data states (item 3749) and `version` alone can key a
+    /// cache, here (`count_memo`) and in a host.
+    last_version: u64,
     /// Item 2794: keyless `count(*)` results of pure topology chains, keyed by the chain's plan text and stamped with
-    /// the `(version, rollbacks)` they were computed at; a stale stamp is a miss. Interior mutability for the same
+    /// the `version` they were computed at; a stale stamp is a miss. Interior mutability for the same
     /// reason as `etype_loops`: every reader holds `&Store`. Bounded — cleared whole past `COUNT_MEMO_CAP` entries.
-    count_memo: std::sync::RwLock<FnvMap<String, (u64, u64, f64)>>,
+    count_memo: std::sync::RwLock<FnvMap<String, (u64, f64)>>,
     /// per-node outgoing / incoming adjacency, indexed by node id.
     out_adj: Vec<Vec<Adj>>,
     in_adj: Vec<Vec<Adj>>,
@@ -1501,8 +1501,8 @@ pub struct Store {
     /// The cells each eager delete dropped, with the index of its undo record: replay restores them right after that
     /// record (see `EdgeCells`). Empty outside a transaction and in every statement that does not read its deletes.
     undo_cells: Vec<(usize, EdgeCells)>,
-    /// edge type id per eid (indexed by eid; grows 1:1 with `next_eid`, never
-    /// shrinks — a deleted eid's entry lingers, safe since eids are never reused).
+    /// edge type id per eid (indexed by eid; grows 1:1 with `next_eid`). A DELETED eid's entry
+    /// lingers and is never reused. Only undoing an insert gives a slot back (`pop_last_edge`).
     /// The reverse of an `Adj`'s `etype`, needed by `type(edge)` which has only an
     /// eid in hand, not an adjacency entry.
     edge_etype: Vec<u32>,
@@ -1510,7 +1510,7 @@ pub struct Store {
     /// filter skip the `edge_extra` HashMap probe for the overwhelming majority of
     /// edges (single-label) whose primary type simply did not match — a scattered
     /// `bool` read instead of a SipHash-of-`u32` + bucket chase. Parallel to
-    /// `edge_etype` (grows with it, never shrinks). Empty ⇒ treated as all-false.
+    /// `edge_etype` (grows and shrinks with it). Empty ⇒ treated as all-false.
     edge_has_extra: Vec<bool>,
     /// SECONDARY edge labels (eid -> the labels past the first), mirroring the TS engine's
     /// `e_extra`. An edge's *type* is its first label (`edge_etype`); a multi-label
@@ -1532,8 +1532,8 @@ pub struct Store {
     /// secondarily leaves `t` in here, so the fast path stays declined for it: conservative,
     /// never wrong, and it keeps this free of the delete and rollback paths entirely.
     secondary_etypes: FnvSet<u32>,
-    /// `(src, dst)` node ids per eid (indexed by eid; grows 1:1 with `next_eid` and
-    /// never shrinks, like `edge_etype`). Lets an edge be rendered as the TS engine's
+    /// `(src, dst)` node ids per eid (indexed by eid, 1:1 with `next_eid`, like
+    /// `edge_etype`). Lets an edge be rendered as the TS engine's
     /// `{id, from, to, labels, properties}` map from its eid alone, without scanning
     /// adjacency for its endpoints.
     edge_ends: Vec<(u32, u32)>,
@@ -1553,7 +1553,8 @@ pub struct Store {
     /// **Append-only, which is what makes it sound on a MUTABLE graph.** `edge_ext` is
     /// immutable after creation (pushed once at `add_edge_with_id`, never rewritten), so
     /// an entry can never go stale, and no write INVALIDATES this map — a write only
-    /// EXTENDS it. Deleting an edge does not remove its entry either; liveness is
+    /// EXTENDS it. (Undoing an insert removes the entry with the slot, `pop_last_edge`.)
+    /// Deleting an edge does not remove its entry either; liveness is
     /// filtered at lookup, exactly as [`node_by_ext`](Self::node_by_ext) filters
     /// tombstones. So there is no rebuild-on-write cost to trade away.
     ///
@@ -1719,8 +1720,8 @@ pub struct Store {
     /// changes — it is a pure read encoding, like the CSR overlay.
     edge_num: HashMap<String, (Vec<f64>, Vec<bool>)>,
     edge_num_fresh: bool,
-    /// A monotonic mutation counter, bumped by every data mutation primitive (see
-    /// [`Store::touch`]). NOT part of any query result, codec, or ordering — pure
+    /// A mutation counter, bumped by every data mutation primitive (see [`Store::touch`]) and
+    /// restored by a rollback (see `last_version`). NOT part of any query result, codec, or ordering — pure
     /// out-of-band metadata for host-side change detection (`useSyncExternalStore`),
     /// so it never affects cross-engine byte-identity. Read via [`Store::version`].
     version: u64,
@@ -1781,7 +1782,7 @@ impl Clone for Store {
             // cannot be wrong if the clone diverges — and this is the explicit-field `Clone`
             // the comment above keeps complete on purpose, so the choice is recorded here.
             etype_loops: std::sync::RwLock::new(None),
-            rollbacks: self.rollbacks,
+            last_version: self.last_version,
             count_memo: std::sync::RwLock::new(FnvMap::default()), // a cache: the clone recomputes
             out_adj: self.out_adj.clone(),
             in_adj: self.in_adj.clone(),
@@ -1862,7 +1863,13 @@ impl Store {
         if self.loading {
             return; // deferred; end_bulk() bumps once and reconciles the epochs
         }
-        self.version = self.version.wrapping_add(1);
+        self.advance_version(1);
+    }
+
+    /// Move `version` past every number handed out so far, by `writes`.
+    fn advance_version(&mut self, writes: usize) {
+        self.last_version = self.last_version.wrapping_add(writes as u64);
+        self.version = self.last_version;
     }
 
     /// Enter bulk-load mode: per-element version/epoch upkeep is deferred (a load
@@ -1876,12 +1883,12 @@ impl Store {
     /// Leave bulk-load mode and reconcile: bump the version ONCE and stamp every
     /// token a load could have touched (prop keys, labels, edge types, edge-prop
     /// keys) with it, so a host observing `version`/`epoch` sees the whole load as a
-    /// single change (the host fingerprint is a monotonic SUM of dep epochs, so one
+    /// single change (the host fingerprint is the HIGHEST of the dep epochs, so one
     /// stamp per token is enough — see packages/native/src/store.ts).
     pub fn end_bulk(&mut self) {
         self.loading = false;
         self.materialize_ext();
-        self.version = self.version.wrapping_add(1);
+        self.advance_version(1);
         let v = self.version;
         let tokens: Vec<String> = self
             .props
@@ -1911,14 +1918,14 @@ impl Store {
         }
     }
 
-    /// The memoized keyless count of `key` (item 2794), if it was computed at the current `(version, rollbacks)`.
+    /// The memoized keyless count of `key` (item 2794), if it was computed at the current `version`.
     pub(crate) fn memo_count(&self, key: &str) -> Option<f64> {
         let guard = self
             .count_memo
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match guard.get(key) {
-            Some(&(v, r, c)) if v == self.version && r == self.rollbacks => {
+            Some(&(v, c)) if v == self.version => {
                 #[cfg(test)]
                 COUNT_MEMO_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Some(c)
@@ -1927,7 +1934,7 @@ impl Store {
         }
     }
 
-    /// Record a keyless count for `key` at the current `(version, rollbacks)` (item 2794).
+    /// Record a keyless count for `key` at the current `version` (item 2794).
     pub(crate) fn put_memo_count(&self, key: String, count: f64) {
         const COUNT_MEMO_CAP: usize = 256;
         let mut guard = self
@@ -1937,13 +1944,13 @@ impl Store {
         if guard.len() >= COUNT_MEMO_CAP {
             guard.clear();
         }
-        guard.insert(key, (self.version, self.rollbacks, count));
+        guard.insert(key, (self.version, count));
     }
 
     /// The mutation version — changes on every data mutation, for host-side change detection. Not
     /// observable in query results (see the field). NOT monotonic: a `rollback()` restores it to its
-    /// pre-transaction value (item 2793), so it must not key a result cache alone (item 2794 pairs it with
-    /// `rollbacks`).
+    /// pre-transaction value, because the data is back too. But a number names ONE data state for good: the write after
+    /// a rollback takes a number above any the transaction used (`last_version`), so a cache may key on it.
     #[must_use]
     pub fn version(&self) -> u64 {
         self.version
@@ -3323,8 +3330,8 @@ impl Store {
                 }
             }
         };
-        // Absent from the map means no edge was EVER created with this id, which is
-        // authoritative: the map is append-only.
+        // Absent from the map means no edge was EVER created with this id (bar one a rollback
+        // undid), which is authoritative: a delete never removes an entry.
         let eid = hit?;
         if self.edge_is_live(eid) {
             return Some(eid);
@@ -5115,7 +5122,7 @@ impl Store {
             }
             return;
         }
-        self.version = self.version.wrapping_add(writes.len() as u64);
+        self.advance_version(writes.len());
         let karc = (self.undo.is_some() || self.changes.is_some()).then(|| self.shared_key(key));
         let n = self.node_count;
         if !self.props.contains_key(key) {
@@ -5250,7 +5257,7 @@ impl Store {
             }
             return;
         }
-        self.version = self.version.wrapping_add(nodes.len() as u64);
+        self.advance_version(nodes.len());
         let karc = (self.undo.is_some() || self.changes.is_some()).then(|| self.shared_key(key));
         let mut col = self.props.get_mut(key);
         let (undo, changes) = (&mut self.undo, &mut self.changes);
@@ -5297,7 +5304,7 @@ impl Store {
             return;
         }
         if !self.loading {
-            self.version = self.version.wrapping_add(eids.len() as u64);
+            self.advance_version(eids.len());
         }
         let karc = (self.undo.is_some() || self.changes.is_some()).then(|| self.shared_key(key));
         let mut map = self.edge_props.get_mut(key);
@@ -5598,7 +5605,7 @@ impl Store {
         }
         // One `touch` per write, as `set_edge_prop` does (deferred in bulk-load mode), and the epoch once (item 2740).
         if !self.loading {
-            self.version = self.version.wrapping_add(writes.len() as u64);
+            self.advance_version(writes.len());
         }
         self.bump_epoch(key);
         let karc = (self.undo.is_some() || self.changes.is_some()).then(|| self.shared_key(key));
@@ -7096,6 +7103,20 @@ impl Store {
         self.maybe_sweep_dead_edge_cells();
     }
 
+    /// An independent copy of what a read sees now, with no transaction open (item 3750). `Clone` carries an open
+    /// transaction along with everything else, which a host cannot see and so cannot close.
+    #[must_use]
+    pub fn copy_visible(&self) -> Self {
+        let mut copy = self.clone();
+        if copy.in_transaction() {
+            // Closing it also makes the slots it freed reusable. It is not a commit of the copy's own.
+            copy.commit();
+            copy.last_commit.clone_from(&self.last_commit);
+            copy.tx_read_only = false;
+        }
+        copy
+    }
+
     /// Capture the declarative schema the FIRST time a schema op runs inside a
     /// transaction, so [`rollback`](Store::rollback) can revert it. A no-op outside a
     /// transaction, or once already captured for the current one. Only names/config are
@@ -7233,9 +7254,7 @@ impl Store {
             self.version = version;
             self.epochs = epochs;
         }
-        // `version` just moved BACKWARDS, so a later, different write can land on a version a memo entry was stamped
-        // with; the rollback count is what tells those two states apart (item 2793's hazard, item 2794's key).
-        self.rollbacks = self.rollbacks.wrapping_add(1);
+        // `last_version` stays: the next write must not land on a number used inside this transaction (item 3749).
     }
 
     /// The change list of the most recent committed transaction — the
@@ -7380,7 +7399,10 @@ impl Store {
         match rec {
             Undo::AddNode => self.pop_last_node(),
             Undo::AddNodeAt { id } => self.unreuse_node_slot(id),
-            Undo::AddEdge { u, v, eid } => self.delete_edge_inner(u, v, eid, true),
+            Undo::AddEdge { u, v, eid } => {
+                self.delete_edge_inner(u, v, eid, true);
+                self.pop_last_edge(eid);
+            }
             Undo::AddLabel { node, label } => self.apply_remove_label(node, &label),
             Undo::RemoveLabel { node, label } => self.apply_add_label(node, &label),
             Undo::RestoreCell {
@@ -7543,6 +7565,43 @@ impl Store {
                     } else {
                         self.apply_remove_prop(id, &k);
                     }
+                }
+            }
+        }
+    }
+
+    /// Give back the slot of edge `eid`, just undone (item 3751). The undo log replays in reverse, so it is always the
+    /// highest one, like [`pop_last_node`](Self::pop_last_node)'s. The records after the insert have already taken
+    /// back everything else keyed by the eid: its property cells and its `edge_dead` entry.
+    fn pop_last_edge(&mut self, eid: u32) {
+        debug_assert_eq!(eid + 1, self.next_eid, "an edge undone out of order");
+        debug_assert!(
+            self.edge_props.values().all(|m| !m.contains_key(&eid))
+                && !self.edge_dead.contains(&eid),
+            "edge {eid} was undone with state still keyed by it"
+        );
+        if eid + 1 != self.next_eid {
+            return; // keep the slot, as before, rather than give away another edge's
+        }
+        self.next_eid = eid;
+        self.edge_etype.pop();
+        self.edge_ends.pop();
+        // The labels are not logged (nothing else undoes them), so they go with the slot.
+        if self.edge_has_extra.pop() == Some(true) {
+            self.edge_extra.remove(&eid);
+        }
+        // A slot appended here next must be scanned by the next mint, as for a node (item 3722).
+        self.edge_mint_seen = self.edge_mint_seen.min(eid as usize);
+        if let Some(ext) = self.edge_ext.pop() {
+            if let Some(m) = self
+                .ext_to_edge
+                .get_mut()
+                .expect("ext_to_edge poisoned")
+                .as_mut()
+            {
+                // An earlier edge with the same id keeps its entry.
+                if m.get(&ext) == Some(&eid) {
+                    m.remove(&ext);
                 }
             }
         }
@@ -7754,7 +7813,7 @@ impl Builder {
             etype_counts,
             stale_reads: 0,
             etype_loops: std::sync::RwLock::new(None),
-            rollbacks: 0,
+            last_version: 0,
             count_memo: std::sync::RwLock::new(FnvMap::default()),
             out_adj,
             in_adj,

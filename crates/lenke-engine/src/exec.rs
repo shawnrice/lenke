@@ -1783,7 +1783,7 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             let shortcuts_ok = !plan_has_raw_element_order(input);
             // Item 2794: a keyless `count(*)` of a pure topology chain (a scan, then hops — nothing that reads a
             // property, a parameter or a clock) is a function of the store's data alone, so it is memoized per
-            // `(version, rollbacks)`: a repeat with no write between answers without walking. The key is the chain's
+            // `version`: a repeat with no write between answers without walking. The key is the chain's
             // plan text. Lineage-tracked runs are left alone.
             let memo_key = (!track && shortcuts_ok && is_pure_chain_count(input, keys, aggs))
                 .then(|| format!("{input:?}"));

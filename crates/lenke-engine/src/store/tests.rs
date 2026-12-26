@@ -4710,3 +4710,225 @@ fn weighted_closeness_sums_in_insertion_order_after_reuse() {
     let cs = got.iter().find(|&&(v, _)| v == src).unwrap().1;
     assert_eq!(cs, 1.0 / 1e16, "summed in slot order: {cs:e}");
 }
+
+/// Item 3749: a rollback puts `version` back, and the next write must not hand out a number the rolled-back
+/// transaction already used — a host that cached a result at that number would serve it for different data.
+#[test]
+fn a_write_after_a_rollback_never_reuses_a_version() {
+    let mut st = Builder::default().build();
+    let a = st.add_node(&["P"], &[("k", n(1.0))]);
+    let e = st.add_edge(a, a, "E");
+    let v0 = st.version();
+
+    // One arm per site that advances the counter.
+    type Write = fn(&mut Store, u32, u32);
+    let writes: [(&str, Write); 6] = [
+        ("set_prop", |s, a, _| s.set_prop(a, "k", n(2.0))),
+        ("set_props", |s, a, _| s.set_props("k", vec![(a, n(3.0))])),
+        ("remove_props", |s, a, _| s.remove_props("k", vec![a])),
+        ("set_edge_props", |s, _, e| {
+            s.set_edge_props("w", vec![(e, n(1.0))]);
+        }),
+        ("remove_edge_props", |s, _, e| {
+            s.remove_edge_props("w", vec![e]);
+        }),
+        ("a bulk load", |s, _, _| {
+            s.begin_bulk();
+            s.end_bulk();
+        }),
+    ];
+    for (name, write) in writes {
+        let before = st.version();
+        st.begin();
+        st.set_prop(a, "k", n(9.0));
+        let inside = st.version();
+        st.rollback();
+        assert_eq!(st.version(), before, "a rollback restores version");
+        write(&mut st, a, e);
+        assert!(
+            st.version() > inside,
+            "{name}: version {} was already used inside the rolled-back transaction ({inside})",
+            st.version()
+        );
+    }
+    assert!(st.version() > v0);
+}
+
+/// Item 3751: undoing an edge insert gives its slot back, so a rolled-back insert costs no memory for good.
+#[test]
+fn undoing_an_edge_insert_returns_its_slot() {
+    let mut st = Builder::default().build();
+    let a = st.add_node(&["P"], &[]);
+    let b = st.add_node(&["P"], &[]);
+    let keep = st.add_edge_with_id("keep", a, b, "E");
+    st.set_edge_prop(keep, "w", n(1.0));
+    assert_eq!(st.edge_by_ext("keep"), Some(keep)); // builds the reverse id map, which must follow
+    let slots = st.next_eid;
+
+    for round in 0..3 {
+        st.begin();
+        let x = st.add_edge_with_id("x", a, b, "E");
+        st.set_edge_extra_labels(x, &["SECOND"]);
+        st.set_edge_prop(x, "w", n(2.0));
+        let mark = st.savepoint();
+        let y = st.add_edge_with_id("y", b, a, "F");
+        st.delete_edge(b, a, y);
+        st.rollback_to(mark);
+        assert_eq!(st.next_eid, slots + 1, "a savepoint returns only its own");
+        assert_eq!(st.edge_by_ext("x"), Some(x));
+        st.rollback();
+        assert_eq!(st.next_eid, slots, "round {round}");
+    }
+    assert_eq!(st.edge_by_ext("x"), None);
+    assert_eq!(st.edge_by_ext("keep"), Some(keep));
+
+    // Undoing an edge that repeated an earlier edge's id leaves the id with the earlier one.
+    st.begin();
+    st.add_edge_with_id("keep", b, a, "E");
+    st.rollback();
+    assert_eq!(st.edge_by_ext("keep"), Some(keep));
+
+    // The slot's next owner starts clean: no label, property or id of the edge that was undone.
+    let z = st.add_edge_with_id("z", b, a, "G");
+    assert_eq!(z, slots);
+    assert_eq!(st.edge_by_ext("z"), Some(z));
+    assert_eq!(st.edge_by_ext("x"), None);
+    assert_eq!(st.edge_endpoints(z), Some((b, a)));
+    assert!(st.edge_prop(z, "w").is_null(), "a stale property cell");
+    for gone in ["E", "SECOND"] {
+        let id = st.etype_ids[gone];
+        assert!(!st.edge_has_label(z, id), "a stale label {gone}");
+    }
+}
+
+/// Item 3751's oracle: a store that ran transactions and rolled them back must equal one that never saw them, now and
+/// after more writes land in the reused slots.
+#[test]
+fn random_rolled_back_edge_work_leaves_no_trace() {
+    fn dump(st: &Store) -> Vec<String> {
+        let mut v: Vec<String> = crate::ndjson::to_ndjson(st)
+            .lines()
+            .map(String::from)
+            .collect();
+        v.sort_unstable();
+        v
+    }
+    let (mut rolled_back_edges, mut reused) = (0usize, 0usize);
+    for seed in 0..300u64 {
+        let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move |m: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 11) % m
+        };
+        let mut real = Builder::default().build();
+        for i in 0..5 {
+            real.add_node_with_id(&format!("n{i}"), &["P"], &[]);
+        }
+        if seed % 3 == 0 {
+            real.create_edge_type_index();
+        }
+        if seed % 4 == 0 {
+            real.create_interval_index("lo", "hi");
+        }
+        let mut plain = real.clone();
+        let mut serial = 0u32;
+        // Ops are recorded as data so that the committed ones replay on both stores.
+        type Op = (u64, u32, u32, u64, u32);
+        let apply = |st: &mut Store, &(kind, a, b, x, serial): &Op| {
+            let live = st.all_edges();
+            let pick = |st: &Store| {
+                let mut ids: Vec<String> = live
+                    .iter()
+                    .map(|&e| st.edge_ext_id_ref(e).unwrap_or_default().to_string())
+                    .collect();
+                ids.sort_unstable();
+                (!ids.is_empty()).then(|| ids[x as usize % ids.len()].clone())
+            };
+            match kind {
+                0..=3 => {
+                    let t = ["E", "F"][x as usize % 2];
+                    let e = st.add_edge_with_id(&format!("x{serial}"), a, b, t);
+                    if x % 3 == 0 {
+                        st.set_edge_prop(e, "lo", n(x as f64));
+                        st.set_edge_prop(e, "hi", n(x as f64 + 2.0));
+                    }
+                    if x % 5 == 0 {
+                        st.set_edge_extra_labels(e, &["SECOND"]);
+                    }
+                }
+                4 | 5 => {
+                    if let Some(e) = pick(st).and_then(|id| st.edge_by_ext(&id)) {
+                        let (u, v) = st.edge_endpoints(e).expect("live");
+                        st.delete_edge(u, v, e);
+                    }
+                }
+                _ => {
+                    if let Some(e) = pick(st).and_then(|id| st.edge_by_ext(&id)) {
+                        st.set_edge_prop(e, "w", n(x as f64));
+                    }
+                }
+            }
+        };
+        for _ in 0..12 {
+            let mut ops = |k: u64| -> Vec<Op> {
+                (0..=next(k))
+                    .map(|_| {
+                        serial += 1;
+                        (next(8), next(5) as u32, next(5) as u32, next(30), serial)
+                    })
+                    .collect()
+            };
+            let (undone, kept) = (ops(8), ops(3));
+            let slots = real.next_eid;
+            real.begin();
+            undone.iter().for_each(|op| apply(&mut real, op));
+            let peak = real.next_eid;
+            real.rollback();
+            assert_eq!(real.next_eid, slots, "seed {seed}: slots returned");
+            assert_eq!(dump(&real), dump(&plain), "seed {seed}: after the rollback");
+            for op in &kept {
+                apply(&mut real, op);
+                apply(&mut plain, op);
+            }
+            rolled_back_edges += (peak - slots) as usize;
+            reused += (real.next_eid.min(peak) - slots) as usize;
+            assert_eq!(dump(&real), dump(&plain), "seed {seed}: after more writes");
+        }
+    }
+    assert!(
+        rolled_back_edges > 5_000 && reused > 1_000,
+        "the fixture must exercise reuse: {rolled_back_edges} rolled back, {reused} reused"
+    );
+}
+
+/// Item 3751: the mint must look again at a slot a rollback gave back. Its next owner can carry a supplied `e<n>` id,
+/// and minting past it unread would give two edges one id.
+#[test]
+fn a_minted_edge_id_avoids_one_supplied_into_a_returned_slot() {
+    let mut st = Builder::default().build();
+    let a = st.add_node(&["P"], &[]);
+    st.add_edge(a, a, "E");
+    st.begin();
+    for _ in 0..3 {
+        st.add_edge(a, a, "E");
+    }
+    st.rollback();
+    for i in 0..8 {
+        st.add_edge_with_id(&format!("e{}", i + 3), a, a, "E");
+        st.add_edge(a, a, "E");
+    }
+    let ids: Vec<String> = st
+        .all_edges()
+        .iter()
+        .map(|&e| st.edge_ext_id_ref(e).unwrap_or_default().to_string())
+        .collect();
+    for i in 1..ids.len() {
+        let minted = i % 2 == 0;
+        assert!(
+            !minted || !ids[..i].contains(&ids[i]),
+            "edge {i} was minted the id of an earlier edge: {ids:?}"
+        );
+    }
+}

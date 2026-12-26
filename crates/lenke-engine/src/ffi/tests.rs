@@ -632,3 +632,59 @@ fn the_abi_document_states_the_two_counter_intuitive_contracts() {
         "the doc must separate `this engine is older than your client` from `you called it wrong`",
     );
 }
+
+/// Item 3750: a copy made while a transaction is open holds what a read sees at that moment and has no transaction of
+/// its own. It used to carry the open undo log, so the first `begin` on the copy panicked (on wasm, a trap that ended
+/// the whole instance).
+#[test]
+fn a_copy_made_inside_a_transaction_has_none_open() {
+    let s = open();
+    // SAFETY: `s` and the copy are live handles, each closed once.
+    unsafe {
+        let before = lnk_stat(s, 0);
+        assert_eq!(lnk_tx(s, 0), 0);
+        (*s).add_node(&["P"], &[]);
+        let copy = lnk_clone(s);
+        assert!(!(*copy).in_transaction());
+        assert_eq!(lnk_stat(copy, 0), before + 1, "the copy holds the write");
+
+        assert_eq!(lnk_tx(copy, 0), 0, "the copy can open its own");
+        (*copy).add_node(&["P"], &[]);
+        assert_eq!(lnk_tx(copy, 2), 0);
+        assert_eq!(lnk_stat(copy, 0), before + 1, "and roll back only that");
+
+        assert_eq!(lnk_tx(s, 2), 0);
+        assert_eq!(lnk_stat(s, 0), before, "the original still rolls back");
+
+        // A READ ONLY transaction does not make its copy read-only, and the copy reports the original's last commit
+        // rather than the writes that were never committed.
+        (*s).begin();
+        (*s).add_node(&["P"], &[]);
+        (*s).commit();
+        let committed = (*s).last_commit_changes().to_vec();
+        (*s).begin();
+        (*s).add_node(&["Q"], &[]);
+        (*s).set_tx_read_only(true);
+        let second = lnk_clone(s);
+        assert!(!(*second).tx_read_only());
+        assert_eq!((*second).last_commit_changes(), committed);
+        lnk_close(second);
+        lnk_close(copy);
+        lnk_close(s);
+    }
+}
+
+/// Item 3750's sibling: `START TRANSACTION` in a query opens the same transaction the host's `begin` does, so a `begin`
+/// after it is a caller's mistake and must be a coded error, not a panic across the C boundary.
+#[test]
+fn beginning_twice_is_a_coded_error() {
+    let s = open();
+    // SAFETY: `s` is a live handle, closed once.
+    unsafe {
+        assert_eq!(lnk_tx(s, 0), 0);
+        assert_eq!(lnk_tx(s, 0), -1);
+        assert!(pending().expect("a report").contains("E_INVALID_GRAPH_OP"));
+        assert_eq!(lnk_tx(s, 2), 0, "the first one is still open and usable");
+        lnk_close(s);
+    }
+}

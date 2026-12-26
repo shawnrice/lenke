@@ -943,6 +943,10 @@ export type RustGraph = {
    * and element ids are preserved exactly (a base-vs-copy diff by id is exact).
    * The copy owns its own native memory and must be `free`d (or `using`-bound)
    * independently — freeing one does not affect the other.
+   *
+   * Inside a transaction it copies what a read sees at that moment, staged writes
+   * included. The copy has no transaction open, and rolling this graph back later
+   * does not change it.
    */
   copy: () => RustGraph;
   /** Serialize the graph back to NDJSON bytes. */

@@ -149,3 +149,42 @@ const MODERN = [
     expect(g.gremlin('g.V().count()')).toEqual([6]);
   });
 });
+
+// Item 3750. Both of these aborted the module, and the message blamed memory.
+(existsSync(WASM) ? describe : describe.skip)('transactions never abort the module', () => {
+  const load = async () => {
+    const backend = await createWasmEngineBackend(await Bun.file(WASM).arrayBuffer());
+
+    return graphFromNdjson(backend, new TextEncoder().encode(MODERN));
+  };
+
+  test('a copy made inside a transaction has none open', async () => {
+    using g = await load();
+    g.beginTransaction();
+    g.query('INSERT (:Extra)');
+    using copy = g.copy();
+    copy.beginTransaction();
+    copy.query('INSERT (:Extra)');
+    copy.rollbackTransaction();
+    g.rollbackTransaction();
+    expect([copy.vertexCount, g.vertexCount]).toEqual([7, 6]);
+  });
+
+  test('beginTransaction() after START TRANSACTION is a coded error', async () => {
+    using g = await load();
+    g.query('START TRANSACTION');
+    let thrown: unknown;
+
+    try {
+      g.beginTransaction();
+    } catch (e) {
+      thrown = e;
+    }
+
+    expect(hasErrorCode(thrown, 'E_INVALID_GRAPH_OP')).toBe(true);
+    // The transaction the query opened is untouched.
+    g.query('INSERT (:Extra)');
+    g.query('ROLLBACK');
+    expect(g.vertexCount).toBe(6);
+  });
+});

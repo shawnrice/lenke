@@ -172,7 +172,10 @@ export const createStore = (graph: RustGraph): Store => {
 
     // `null` deps → gate on the global version (recompute every change). `[]` →
     // a constant fingerprint, so it never recomputes after the first prime.
-    // Otherwise sum the declared epochs and recompute only when one moved.
+    // Otherwise take the HIGHEST declared epoch: the version of the last write that
+    // touched any of them. No version is given out twice, so it names one state of the
+    // dependencies. Their sum does not: a rollback lowers one epoch and the next write
+    // can raise another by as much.
     let fingerprint: number;
 
     if (cell.deps === null) {
@@ -180,7 +183,7 @@ export const createStore = (graph: RustGraph): Store => {
     } else if (cell.deps.length === 0) {
       fingerprint = 0;
     } else {
-      fingerprint = cell.deps.reduce((acc, d) => acc + graph.epoch(d), 0);
+      fingerprint = cell.deps.reduce((acc, d) => Math.max(acc, graph.epoch(d)), 0);
     }
 
     // Recompute only when our dependencies moved. Crucially, advance the bookkeeping
@@ -242,7 +245,7 @@ export const createStore = (graph: RustGraph): Store => {
   };
 
   // Pool key: a collision-free JSON identity of the standing query. `deps` are a
-  // set (the fingerprint is a commutative sum) so they sort; `null` stays
+  // set (the fingerprint is their maximum) so they sort; `null` stays
   // distinct from `[]`; params key-sort; text is exact. No false collision could
   // ever share two different queries' results.
   const signatureOf = (

@@ -16,6 +16,7 @@ behaviour pinned by items 2542–2544 rather than described from intent, and
   exports none of these symbols. CI runs a dedicated `--features capi` step for tests and clippy
   (added at item 2542, after ~1,360 lines of this surface turned out to be outside both gates).
 - A handle is an opaque `*mut Store` from `lnk_open` or `lnk_clone`, released with `lnk_close`.
+- `lnk_clone` copies what a read sees at that moment. The copy has no transaction open, even when `s` does.
 - **Fallible calls keep their return for data and report errors out of band.** The data return is
   never an error union, so a binary carrier (Arrow) rides its own channel unaffected.
 - Every fallible entry calls `begin()` on entry, which **clears** any prior report, so a `null` /
@@ -54,13 +55,13 @@ engine cannot defend against it; that is the caller's half of the contract.
 
 ### Discriminants
 
-| parameter            | values                                                                       |
-| -------------------- | ---------------------------------------------------------------------------- |
-| `lnk_open` `format`  | `0` NDJSON (a null `ptr` opens an empty graph), plus the other decoders      |
-| `lnk_query` `lang`   | `0` GQL, `1` Gremlin                                                         |
-| `lnk_query` `format` | `0` JSON rows, `1` Arrow, `2` Arrow IPC                                      |
-| `lnk_tx` `action`    | `0` begin, `1` commit, `2` rollback                                          |
-| `lnk_stat` `which`   | `0` vertex count, `1` edge count, `2` version (a monotonic mutation counter) |
+| parameter            | values                                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `lnk_open` `format`  | `0` NDJSON (a null `ptr` opens an empty graph), plus the other decoders                                        |
+| `lnk_query` `lang`   | `0` GQL, `1` Gremlin                                                                                           |
+| `lnk_query` `format` | `0` JSON rows, `1` Arrow, `2` Arrow IPC                                                                        |
+| `lnk_tx` `action`    | `0` begin, `1` commit, `2` rollback                                                                            |
+| `lnk_stat` `which`   | `0` vertex count, `1` edge count, `2` version (a mutation counter; a rollback restores it, no value is reused) |
 
 An out-of-range discriminant returns the entry's sentinel **and records a report** — it is never
 silently treated as a default.

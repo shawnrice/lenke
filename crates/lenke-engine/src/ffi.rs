@@ -501,7 +501,7 @@ pub unsafe extern "C" fn lnk_close(s: *mut Store) {
     }
 }
 
-/// Deep-copy a `Store`. Null on error.
+/// Deep-copy a `Store`: what a read sees now, with no transaction open even if `s` has one. Null on error.
 ///
 /// # Safety
 /// `s` must be a valid handle (or null).
@@ -513,7 +513,7 @@ pub unsafe extern "C" fn lnk_clone(s: *const Store) -> *mut Store {
         crate::ffi_error::set("E_FFI", "null store handle");
         return std::ptr::null_mut();
     };
-    Box::into_raw(Box::new(store.clone()))
+    Box::into_raw(Box::new(store.copy_visible()))
 }
 
 /// Set a resource limit by its stable [`ConfigId`](crate::store::ConfigId). Returns
@@ -538,7 +538,7 @@ pub unsafe extern "C" fn lnk_config(s: *mut Store, id: u32, value: u64) -> u32 {
 }
 
 /// Read a scalar statistic. `which`: 0 = vertex count, 1 = edge count,
-/// 2 = version (monotonic mutation counter). 0 for a null handle / unknown
+/// 2 = version (mutation counter; a rollback restores it, and no number is reused). 0 for a null handle / unknown
 /// selector. (Per-token epoch is NOT here — it takes a name, so it rides
 /// `lnk_command` "epoch", not a bare selector.)
 ///
@@ -795,7 +795,14 @@ pub unsafe extern "C" fn lnk_tx(s: *mut Store, action: u8) -> i32 {
         return -1;
     };
     match action {
-        0 => store.begin(),
+        0 => {
+            // A query can have opened one (`START TRANSACTION`), which the host's own depth does not show.
+            if store.in_transaction() {
+                crate::ffi_error::set("E_INVALID_GRAPH_OP", "a transaction is already active");
+                return -1;
+            }
+            store.begin();
+        }
         // Commit runs the DEFERRED declared-constraint checks against the fully-staged
         // graph first; a violation rolls the whole transaction back and fails the commit
         // with its coded error (so the host `transaction()` throws, matching the TS engine).

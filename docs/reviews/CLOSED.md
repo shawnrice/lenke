@@ -134162,6 +134162,44 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3751: FIXED (native memory leak) — undoing an edge INSERT gives its slot back. 2,000,000 rolled-back edge inserts grew RSS by 65-70 MB for good; now 0. Node inserts already did this
+
+`Undo::AddEdge` deleted the edge and left its slot, about 35 bytes plus the id. The undo log replays in reverse, so the undone
+edge is always the highest one, and `pop_last_edge` pops it: type, endpoints, external id, secondary labels, the
+reverse id map's entry and the mint's scan mark. A DELETED edge's slot is still never reused. That is item 3726, which stays
+priced and not built.
+
+- Cost: none measured. FFI, 20,000 nodes, three alternated rounds: 2,000 inserts and a rollback 8.70-9.57 -> 8.60-8.93 ms.
+- `random_rolled_back_edge_work_leaves_no_trace`: 300 seeds of random transactions, rolled back, against a store that never
+  ran them, then more writes into the returned slots. It also passes in a debug build, where `pop_last_edge` asserts that
+  nothing is still keyed by the eid.
+- Mutants, all caught: slot kept, type kept, endpoints kept, label flag kept, id-map entry kept, mint mark kept, and an
+  earlier edge's map entry removed (survived until the test repeated an id).
+
+## Item 3750: FIXED (wasm instance lost) — `copy()` during an open transaction, then `beginTransaction()` on the copy, aborted the module with an "out of memory" message. A copy now has no transaction open
+
+`Clone` carries the undo log, and the host tracks depth per handle, so the copy looked closed to JS and open to the engine.
+`lnk_clone` now goes through `copy_visible`: what a read sees at that moment, staged writes included, with the
+transaction closed. Rolling the original back does not change the copy. Declared constraints are not checked on it.
+
+**The sibling, fixed with it:** `START TRANSACTION` in a query, then `beginTransaction()`, hit the same assertion. It is now
+`E_INVALID_GRAPH_OP`, and the open transaction is untouched. Mutants, all caught: copy keeps the transaction, keeps
+READ ONLY, reports the uncommitted writes as its last commit; begin unchecked.
+
+## Item 3749: FIXED (STALE LIVE QUERIES) — `version` is never given out twice. A rollback restored it, so a different write could land on a number the transaction had used, and a live query read inside the transaction was then served for the new data
+
+A rollback still restores `version` and the epochs, because the data is back and nobody should be woken. But the next write
+now counts on from the highest number ever handed out (`last_version`). So a number names one data state for good,
+and item 2794's `rollbacks` counter is gone: `version` alone keys the count memo.
+
+**The declared-deps gate had a second hole.** It ADDED the epochs up. A rollback lowers one, and the next write can raise
+another by the same amount. It now takes the highest, which is the version of the last write to touch any of them.
+`packages/react`'s `snapshotGate` still adds: it reads the pure-TS graph, whose counters never go down.
+
+Cost: none measured (`SET` on 20,000 nodes 1.51-1.66 -> 1.50-1.52 ms; 2,000 single `SET`s 3.56-4.20 -> 3.56-3.72). Mutants, all
+caught: the rollback rewinding `last_version`, and each of the four other sites that advance `version` skipping it. A TypeScript mutant that adds the epochs again
+is caught too.
+
 ## Item 3748: PRICED (docs only) — the NATIVE allocation census (`bun run alloc:rust`, the counting `GlobalAlloc` probe): query EXECUTION allocates nothing per element. The only per-element allocations are the NDJSON decode's staged-record churn, which item 329 priced and which only a time measurement can judge. With the machine loaded, the allocation thread is paused here, in all three engines
 
 **Execution** (item 2417's section, 20,000 nodes, degree 1). Counts that do not track the walk mean no per-element
@@ -181015,7 +181053,7 @@ route against materialized rows — 1 / 0 here, and in the full suite. A mutatio
 GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, cargo test 1581 + 4 + 13 + 727 + 0,
 `bun run fuzz` 57 / 0, native `bun test` 1478 / 0, `bun run check` / `fmt:check` / `lint` 0.
 
-## Item 2794: SHIPPED — native memoizes a keyless `count(*)` of a pure topology chain per `(version, rollbacks)`: `count 2-hop` 2.7 / 5.1 -> 0.0 ms and `count 3-hop` 4.9 / 7.9 -> 0.0 ms (FFI / wasm) on a repeat with no write between — the native twin of TS item 2135, keyed so that item 2793's rollback trap cannot serve a stale count
+## Item 2794: SHIPPED — native memoizes a keyless `count(*)` of a pure topology chain per ~~`(version, rollbacks)`~~ `version` (item 3749): `count 2-hop` 2.7 / 5.1 -> 0.0 ms and `count 3-hop` 4.9 / 7.9 -> 0.0 ms (FFI / wasm) on a repeat with no write between — the native twin of TS item 2135, keyed so that item 2793's rollback trap cannot serve a stale count
 
 ### THE CHANGE
 
@@ -181057,7 +181095,7 @@ GATES. `cargo fmt -- --check` 0, `cargo clippy --all-targets -- -D warnings` 0, 
 `fmt:check` / `lint` 0. ANOTHER doc-comment slip on the way (the seventh): the accessors first landed between
 `version()`'s doc and its `fn`; moved before the build.
 
-## Item 2793: AUDITED — `Store::version` is NOT a safe memo key: a ROLLBACK rewinds it to the pre-transaction value by design, so a memo keyed on it alone would answer a later, different write from rolled-back data. Item 2792's native count memo must key on a NEVER-REWOUND generation
+## Item 2793: AUDITED — ~~`Store::version` is NOT a safe memo key~~ (it IS since item 3749, which never gives a version out twice): a ROLLBACK rewinds it to the pre-transaction value by design, so a memo keyed on it alone would answer a later, different write from rolled-back data. Item 2792's native count memo must key on a NEVER-REWOUND generation
 
 ### THE AUDIT (`crates/lenke-engine/src/store.rs`)
 
