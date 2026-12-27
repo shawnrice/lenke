@@ -28,7 +28,7 @@ mod tests;
 use crate::store::Store;
 
 /// The ABI version the host asserts in lockstep (see `packages/native/src/abi.ts`).
-pub const ABI_VERSION: u32 = 19;
+pub const ABI_VERSION: u32 = 20;
 
 // ------------------------------------------------------------------ helpers ---
 
@@ -533,11 +533,12 @@ pub unsafe extern "C" fn lnk_close(s: *mut Store) {
 
 /// Deep-copy a `Store`: what a read sees now, with no transaction open even if `s` has one. Null on error.
 /// A STACKED store is copied whole, still stacked: finish with the `stack` command's `flatten`.
+/// With `light` not 0 the copy has no indexes. It is quicker to make, for a copy that is only written out.
 ///
 /// # Safety
 /// `s` must be a valid handle (or null).
 #[no_mangle]
-pub unsafe extern "C" fn lnk_clone(s: *const Store) -> *mut Store {
+pub unsafe extern "C" fn lnk_clone(s: *const Store, light: u32) -> *mut Store {
     crate::ffi_error::begin();
     // SAFETY: forwards this fn's contract to store_ref.
     let Some(store) = (unsafe { store_ref(s) }) else {
@@ -546,9 +547,9 @@ pub unsafe extern "C" fn lnk_clone(s: *const Store) -> *mut Store {
     };
     // A stacked store is copied with its stack, so the host can then say what to keep (`stack` op `flatten`).
     let copy = if store.is_stacked() {
-        store.clone()
+        store.clone_as(light != 0)
     } else {
-        store.copy_visible()
+        store.copy_visible(light != 0)
     };
     Box::into_raw(Box::new(copy))
 }

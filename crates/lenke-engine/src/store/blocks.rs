@@ -23,8 +23,8 @@ pub(crate) mod tests;
 use std::collections::HashMap;
 
 use super::{
-    resolve_path, validate_label, validate_prop_key, Adj, Column, EdgeMap, OrdVal, Store, U32Map,
-    CSR_STEPS,
+    resolve_path, validate_label, validate_prop_key, Adj, Column, EdgeIds, EdgeMap, OrdVal, Store,
+    U32Map, CSR_STEPS,
 };
 use crate::binary::{Reader, Writer};
 use crate::gstr::GStr;
@@ -608,6 +608,9 @@ impl Store {
         self.edge_ext.reserve(more);
         self.edge_ends.reserve(more);
         self.edge_etype.reserve(more);
+        if let Some(ids) = self.edge_ids() {
+            ids.map.reserve(edges.saturating_sub(ids.map.len()));
+        }
     }
 
     fn add_node_block(
@@ -762,18 +765,13 @@ impl Store {
             return Err(damaged("an edge without an end or a type"));
         }
         self.invalidate_edge_num();
-        // Only then is it quick to look, and only then did anyone write an edge by its id.
-        let by_id = self
-            .ext_to_edge
-            .get_mut()
-            .expect("ext_to_edge poisoned")
-            .is_some();
         let indexed = self.edge_type_index || self.interval.is_some();
         let types: Vec<u32> = sets.iter().map(|s| self.etype_id_of(s[0])).collect();
         for label in sets.iter().flatten() {
             self.bump_epoch(label);
         }
 
+        let had_twice = self.edge_ids().is_some_and(|ids| ids.twice);
         let mut eids = vec![NOWHERE; ids.len()];
         for (row, id) in ids.iter().enumerate() {
             let (u, v) = (places.get(from[row]), places.get(to[row]));
@@ -784,9 +782,6 @@ impl Store {
                 return Err(format!(
                     "E_MISSING_VERTEX: edge '{id}': one of its nodes does not exist"
                 ));
-            }
-            if by_id && self.edge_by_ext(id).is_some() {
-                return Err(format!("element '{id}' is there twice"));
             }
             let set = of_row[row] as usize;
             eids[row] = if indexed {
@@ -799,6 +794,10 @@ impl Store {
                 }
                 self.append_edge(id, u, v, types[set])
             };
+            // Known only if edges are kept by id here, as they are in a base that was empty or was written to.
+            if !had_twice && self.edge_ids().is_some_and(|ids| ids.twice) {
+                return Err(format!("element '{id}' is there twice"));
+            }
             if sets[set].len() > 1 {
                 self.set_edge_extra_labels(eids[row], &sets[set][1..]);
             }
@@ -835,6 +834,20 @@ impl Store {
         self.in_adj[to as usize].push(entry(from));
         self.bump_etype_count(etype, 1);
         eid
+    }
+
+    fn edge_ids(&mut self) -> Option<&mut EdgeIds> {
+        let ids = self.ext_to_edge.get_mut().expect("ext_to_edge poisoned");
+        ids.as_mut()
+    }
+
+    /// Keep the edges by id from the first one on, if there is none yet. Otherwise the first write to an edge does it for all
+    /// of them at once, 50 ms at 750k edges.
+    pub(crate) fn keep_edge_ids(&mut self) {
+        if self.edge_ext.is_empty() {
+            let ids = self.ext_to_edge.get_mut().expect("ext_to_edge poisoned");
+            ids.get_or_insert_with(EdgeIds::default);
+        }
     }
 
     fn etype_id_of(&mut self, label: &str) -> u32 {

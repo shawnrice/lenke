@@ -134162,6 +134162,19 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3766: BUILT — the first change to an edge no longer blocks for 50 ms at 750k edges, and copying the base for a save takes 27 ms instead of 60
+
+- **Edges by id.** The table was built whole by the first lookup, which is the first edge that the feed changes in any session. A base that begins empty now
+  keeps it from the first block on (`keep_edge_ids`). The first edge write takes 4 ms instead of 50. The work is the same, but done during the start: everything is there after
+  440 ms instead of 395, and the longest block of a start stays 26 ms (39 with `first`).
+- **`copyBase({ light: true })`** leaves out the indexes, the edge ids and the adjacency overlay (`clone_as`), which writing a copy never reads. The hash index
+  on `id` alone was 29 of 83 ms in V8 with the edge ids there. Node ids stay, because without them a lookup would be wrong and not only slow. `lnk_clone` has a new
+  argument, so the ABI is version 20.
+- A saved copy with one edge id twice is now always refused as damaged. A base that the feed writes cannot have one.
+- **NOT BUILT: saving the indexes.** The hash tables would have to be filled again in any case. The adjacency is four arrays, about 36 MB more in a file of 87, to save 56 ms that no
+  longer block. Estimated, not measured.
+- **Open:** the 4th query after an edge change rebuilds the whole adjacency overlay (`rearm_if_warranted`), 41 ms in one step at 750k edges.
+
 ## Item 3765: BUILT — the first labels of a saved copy are there in 0.06 s instead of 0.11 at 300k nodes, and a start blocks for 37 ms at most instead of 63
 
 The same measurement as item 3764, in Chromium:
@@ -134182,7 +134195,7 @@ The same measurement as item 3764, in Chromium:
   and take 143. **A profile found it; reading the code had not.** `node` with `node:inspector` names the wasm functions of a release build.
 - **The adjacency is built in four steps** (`rebuild_csr_step`). `add` and `put` make the tidying begin again, or half of it would be of an older graph.
 - **REJECTED: sharing a node's id with its `id` property.** 307 ms instead of 311 in the reader, which is noise. It would save about 17 MB of 300k nodes' memory.
-- **Still blocks** at 300k: cloning the store for a save of everything (60 ms), and the edge ids when a start has newer edges (60 ms).
+- ~~**Still blocks** at 300k: cloning the store for a save of everything (60 ms), and the edge ids when a start has newer edges (60 ms).~~ 27 ms and none, item 3766.
 
 ## Item 3764: BUILT — the saved copy is the engine's own columns, encrypted and not compressed: a start takes 0.45 s instead of 1.2 s at 300k nodes, and nothing in it blocks for longer than 63 ms
 

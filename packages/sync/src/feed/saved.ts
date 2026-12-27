@@ -506,7 +506,7 @@ export const createSavedCopy = ({
       }
 
       // No `await` before it is copied. Copying the graph is quick. Writing it out is not, so that is done in parts.
-      const base = store.graph.copyBase();
+      const base = store.graph.copyBase({ light: true });
       const labels = first?.length ? first : undefined;
       const iv = crypto.getRandomValues(new Uint8Array(LENGTH_AT - IV_AT));
       const seal = async (isRest: boolean): Promise<Uint8Array> => {

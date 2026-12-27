@@ -81,7 +81,7 @@ export type Backend = {
    * element ids are preserved exactly. The returned handle owns its own memory and
    * must be `graphFree`d.
    */
-  graphClone: (handle: GraphHandle) => GraphHandle;
+  graphClone: (handle: GraphHandle, light?: boolean) => GraphHandle;
   /** Release a handle from `graphFromNdjson`. */
   graphFree: (handle: GraphHandle) => void;
 

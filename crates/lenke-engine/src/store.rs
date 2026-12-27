@@ -1765,8 +1765,25 @@ pub struct Store {
 // is hand-written: every data field is cloned; the caches clone their current value
 // (identical `props` / `node_count` keep it valid). A missing field is a compile
 // error, so this stays complete as the struct grows.
+/// A clone of a field, or nothing when the copy is `light`.
+fn heavy<T: Clone + Default>(field: &T, light: bool) -> T {
+    if light {
+        T::default()
+    } else {
+        field.clone()
+    }
+}
+
 impl Clone for Store {
     fn clone(&self) -> Self {
+        self.clone_as(false)
+    }
+}
+
+impl Store {
+    /// A clone. A `light` one leaves out what only makes reading quick, with the indexes: at 300k nodes that is over half
+    /// of the time. It answers the same, only slower, and is for a copy that is written out once.
+    pub(crate) fn clone_as(&self, light: bool) -> Self {
         Self {
             node_count: self.node_count,
             limits: self.limits,
@@ -1828,12 +1845,12 @@ impl Clone for Store {
             node_ext: self.node_ext.clone(),
             edge_ext: self.edge_ext.clone(),
             ext_to_node: self.ext_to_node.clone(),
-            ext_to_edge: std::sync::RwLock::new(
-                self.ext_to_edge
-                    .read()
-                    .expect("ext_to_edge poisoned")
-                    .clone(),
-            ),
+            ext_to_edge: std::sync::RwLock::new(if light {
+                None
+            } else {
+                let ids = self.ext_to_edge.read().expect("ext_to_edge poisoned");
+                ids.clone()
+            }),
             deleted: self.deleted.clone(),
             deleted_count: self.deleted_count,
             undo: self.undo.clone(),
@@ -1853,22 +1870,22 @@ impl Clone for Store {
             validators: self.validators.clone(),
             invariants: self.invariants.clone(),
             edge_props: self.edge_props.clone(),
-            indexes: self.indexes.clone(),
-            ranges: self.ranges.clone(),
-            index_bases: self.index_bases.clone(),
-            range_keys: self.range_keys.clone(),
-            edge_type_index: self.edge_type_index,
-            out_type_idx: self.out_type_idx.clone(),
-            in_type_idx: self.in_type_idx.clone(),
-            interval: self.interval.clone(),
-            csr_out_off: self.csr_out_off.clone(),
-            csr_out: self.csr_out.clone(),
-            csr_in_off: self.csr_in_off.clone(),
-            csr_in: self.csr_in.clone(),
-            csr_fresh: self.csr_fresh,
+            indexes: heavy(&self.indexes, light),
+            ranges: heavy(&self.ranges, light),
+            index_bases: heavy(&self.index_bases, light),
+            range_keys: heavy(&self.range_keys, light),
+            edge_type_index: self.edge_type_index && !light,
+            out_type_idx: heavy(&self.out_type_idx, light),
+            in_type_idx: heavy(&self.in_type_idx, light),
+            interval: heavy(&self.interval, light),
+            csr_out_off: heavy(&self.csr_out_off, light),
+            csr_out: heavy(&self.csr_out, light),
+            csr_in_off: heavy(&self.csr_in_off, light),
+            csr_in: heavy(&self.csr_in, light),
+            csr_fresh: self.csr_fresh && !light,
             csr_disabled: self.csr_disabled,
-            csr_out_typed: self.csr_out_typed.clone(),
-            csr_in_typed: self.csr_in_typed.clone(),
+            csr_out_typed: heavy(&self.csr_out_typed, light),
+            csr_in_typed: heavy(&self.csr_in_typed, light),
             edge_num: self.edge_num.clone(),
             edge_num_fresh: self.edge_num_fresh,
             version: self.version,
@@ -7222,8 +7239,8 @@ impl Store {
     /// An independent copy of what a read sees now, with no transaction open (item 3750). `Clone` carries an open
     /// transaction along with everything else, which a host cannot see and so cannot close.
     #[must_use]
-    pub fn copy_visible(&self) -> Self {
-        let mut copy = self.clone();
+    pub fn copy_visible(&self, light: bool) -> Self {
+        let mut copy = self.clone_as(light);
         copy.keep_visible();
         copy
     }

@@ -423,6 +423,7 @@ pub(crate) fn next_begin(store: &mut Store, keep: Option<Without>) -> Result<(),
     st.own = Own::default();
     let mut next = store.clone();
     flatten(&mut next, true)?;
+    next.keep_edge_ids();
     let since = next.version();
     let own = &mut stack(store)?.own;
     own.next = Some(Box::new(NextBase {

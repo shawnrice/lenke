@@ -277,6 +277,20 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     expect(g.query('MATCH (t:Task) RETURN count(t) AS c')).toEqual([{ c: 2 }]);
   });
 
+  test('a light copy has no indexes and answers the same, also with an open transaction', async () => {
+    using g = await make();
+    g.base((base) => base.createIndex({ on: 'vertex', kind: 'hash', keys: ['status'] }));
+    const guess = g.begin(set('review'));
+    using light = g.copyBase({ light: true });
+    using whole = g.copyBase();
+    expect(light.toNdjson()).toEqual(whole.toNdjson());
+    expect(light.vertexIndexes()).toEqual([]);
+    expect(whole.vertexIndexes().sort()).toEqual(['id', 'status']);
+    expect(light.query(T1)).toEqual(whole.query(T1));
+    expect(g.query(T1)).toEqual([{ status: 'review', n: 2 }]);
+    guess.rollback();
+  });
+
   const node = (id: string, n: number) => ({
     type: 'node' as const,
     id,

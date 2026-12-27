@@ -35,7 +35,7 @@ const suite = (name: string, make: () => Promise<Backend> | Backend) => {
   describe(name, () => {
     test('load + counts + query', async () => {
       const be = await make();
-      expect(be.abiVersion).toBe(19);
+      expect(be.abiVersion).toBe(20);
       const g = be.graphFromNdjson(NDJSON);
       expect(be.vertexCount(g)).toBe(2);
       expect(be.edgeCount(g)).toBe(1);
@@ -399,7 +399,7 @@ describe('buildEngineBackend route choice for a text carrier', () => {
   const fakeAbi = (withText: boolean) => {
     const calls = { query: 0, queryText: 0 };
     const abi = {
-      abiVersion: 19,
+      abiVersion: 20,
       open: () => 1 as unknown as GraphHandle,
       close: () => {},
       clone: () => 1 as unknown as GraphHandle,

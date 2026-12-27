@@ -161,8 +161,11 @@ export type StackedGraph = RustGraph & {
     fn: (graph: BaseGraph) => T,
     opts?: { settles?: Iterable<OpenTransaction> | undefined },
   ) => T;
-  /** An independent, ordinary graph holding only the base: what a snapshot saves. */
-  copyBase: () => RustGraph;
+  /**
+   * An independent, ordinary graph holding only the base: what a snapshot saves. A `light` one is made in about half the
+   * time, because it has no indexes. Queries over it answer the same, but slower.
+   */
+  copyBase: (opts?: { light?: boolean | undefined }) => RustGraph;
   /**
    * Prepare another base. There is one at a time: beginning one drops the one before. With `keep` it is this base plus what
    * is added. `add` then passes over the elements in `without`, and over the edges of its
@@ -450,8 +453,8 @@ export const createStackedGraph = (
       }
     });
 
-  const copyAs = (baseOnly: boolean): RustGraph => {
-    const copy = backend.graphClone(liveHandle(graph));
+  const copyAs = (baseOnly: boolean, light = false): RustGraph => {
+    const copy = backend.graphClone(liveHandle(graph), light);
 
     try {
       backend.stack(copy, JSON.stringify({ op: 'flatten', base: baseOnly }));
@@ -493,10 +496,10 @@ export const createStackedGraph = (
         begin,
         base,
         nextBase,
-        copyBase: () => {
+        copyBase: ({ light }: { light?: boolean | undefined } = {}) => {
           expectIdle('copyBase()');
 
-          return copyAs(true);
+          return copyAs(true, light);
         },
         copy: () => copyAs(false),
         setClock: (next: typeof clock) => {

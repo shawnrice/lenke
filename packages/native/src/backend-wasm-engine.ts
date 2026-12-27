@@ -29,7 +29,7 @@ export type WasmExports = {
   lnk_last_error_json: (outLen: number) => number;
   lnk_open: (ptr: number, len: number, format: number, threads: number) => number;
   lnk_close: (h: number) => void;
-  lnk_clone: (h: number) => number;
+  lnk_clone: (h: number, light: number) => number;
   // `value` is u64 → an i64 wasm param, so it crosses the boundary as a BigInt.
   lnk_config: (h: number, id: number, value: bigint) => number;
   // returns u64 → BigInt.
@@ -274,8 +274,8 @@ export const createWasmEngineParts = async (
       }
     },
     close: (handle) => ex.lnk_close(handle),
-    clone: (handle) => {
-      const c = ex.lnk_clone(handle);
+    clone: (handle, light) => {
+      const c = ex.lnk_clone(handle, Number(light));
 
       if (!c) {
         return fail('clone', ErrorCode.InvalidGraphOp);

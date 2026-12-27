@@ -89,7 +89,7 @@ pub unsafe extern "C" fn lnk_last_error_json(out_len: *mut usize) -> *mut u8;
 /// format 0 = NDJSON (null ptr = empty graph), 1 = binary, 2..5 = pg-json/pg-text/graphson/csv. null on error.
 pub unsafe extern "C" fn lnk_open(ptr: *const u8, len: usize, format: u8) -> *mut Store;
 pub unsafe extern "C" fn lnk_close(s: *mut Store);
-pub unsafe extern "C" fn lnk_clone(s: *const Store) -> *mut Store;
+pub unsafe extern "C" fn lnk_clone(s: *const Store, light: u32) -> *mut Store;
 pub unsafe extern "C" fn lnk_config(s: *mut Store, id: u32, value: u64) -> u32;
 pub unsafe extern "C" fn lnk_stat(s: *const Store, which: u32) -> u64;
 

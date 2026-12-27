@@ -16,7 +16,7 @@ behaviour pinned by items 2542–2544 rather than described from intent, and
   exports none of these symbols. CI runs a dedicated `--features capi` step for tests and clippy
   (added at item 2542, after ~1,360 lines of this surface turned out to be outside both gates).
 - A handle is an opaque `*mut Store` from `lnk_open` or `lnk_clone`, released with `lnk_close`.
-- `lnk_clone` copies what a read sees at that moment. The copy has no transaction open, even when `s` does.
+- `lnk_clone` copies what a read sees at that moment. The copy has no transaction open, even when `s` does. With `light` not 0 it has no indexes, which is quicker for a copy that is only written out.
   A stacked graph is copied with its stack; finish with the `stack` command's `flatten`.
 - **Fallible calls keep their return for data and report errors out of band.** The data return is
   never an error union, so a binary carrier (Arrow) rides its own channel unaffected.
@@ -42,7 +42,7 @@ engine cannot defend against it; that is the caller's half of the contract.
 | `lnk_dealloc(ptr, len)`                                   | —            | releases `lnk_alloc` memory              |
 | `lnk_free(ptr, len)`                                      | —            | releases an engine-returned buffer       |
 | `lnk_open(ptr, len, format, threads)`                     | `*mut Store` | `null` + report                          |
-| `lnk_clone(s)`                                            | `*mut Store` | `null` + report                          |
+| `lnk_clone(s, light)`                                     | `*mut Store` | `null` + report                          |
 | `lnk_close(s)`                                            | —            | null-safe                                |
 | `lnk_config(s, id, value)`                                | `u32`        | **`1` applied, `0` refused** (see below) |
 | `lnk_stat(s, which)`                                      | `u64`        | `0`, and **no report** (see below)       |

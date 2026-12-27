@@ -408,6 +408,63 @@ fn what_no_writer_makes_is_refused() {
 }
 
 #[test]
+fn edges_are_kept_by_id_from_the_first() {
+    let edge = r#"{"type":"edge","id":"e","from":"a","to":"a","labels":["R"]}"#;
+    let node = r#"{"type":"node","id":"a","labels":["T"]}"#;
+    let add = |store: &mut Store, text: &str| {
+        let all = blocks(&from_ndjson(text).unwrap(), 100, None).concat();
+        store.add_blocks(&all, &mut Places::default(), &Without::default())
+    };
+    let mut store = Store::default();
+    store.keep_edge_ids();
+    add(&mut store, &[node, edge].join("\n")).unwrap();
+    assert_eq!(store.edge_ids().unwrap().map.len(), 1);
+    assert_eq!(store.edge_by_ext("e"), Some(0));
+
+    // A new base over an empty one does it.
+    let mut stacked = Store::default();
+    crate::stack::enable(&mut stacked).unwrap();
+    crate::stack::next_begin(&mut stacked, Some(Without::default())).unwrap();
+    let all = blocks(&store, 100, None).concat();
+    crate::stack::next_add(&mut stacked, &all).unwrap();
+    crate::stack::next_end(&mut stacked, &[]).unwrap();
+    assert!(stacked.edge_ids().is_some());
+
+    // It would be only half of them.
+    let mut later = from_ndjson(&[node, edge].join("\n")).unwrap();
+    later.keep_edge_ids();
+    assert!(later.edge_ids().is_none());
+
+    let mut store = Store::default();
+    store.keep_edge_ids();
+    let error = add(&mut store, &[node, edge, edge].join("\n")).unwrap_err();
+    assert!(error.contains("there twice"), "{error}");
+    // One that was so before does not make every later edge an error.
+    let other = [node, edge]
+        .join("\n")
+        .replace("\"a\"", "\"b\"")
+        .replace("\"e\"", "\"f\"");
+    add(&mut store, &other).unwrap();
+    assert!(store.edge_by_ext("f").is_some());
+}
+
+#[test]
+fn a_light_copy_answers_the_same() {
+    let mut store = graph(&mut Rng(3));
+    store.create_index("k");
+    store.create_range_index("s");
+    store.create_edge_type_index();
+    store.create_interval_index("k", "w");
+    store.rebuild_csr();
+    assert!(store.live_edge_count() > 0 && store.edge_by_ext("none").is_none());
+    let mut light = store.clone_as(true);
+    assert!(light.interval_index_keys().is_none() && light.edge_ids().is_none());
+    check(&light);
+    assert_eq!(sorted(&light), sorted(&store));
+    assert!(!light.index_on_base("k") && !light.is_range_indexed("s"));
+}
+
+#[test]
 fn a_block_has_about_the_size_that_is_asked_for() {
     let line = |i: usize, props: &str| {
         format!(

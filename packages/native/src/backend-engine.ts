@@ -38,8 +38,8 @@ export type EngineAbi = {
   open: (bytes: Uint8Array | null, format: number, threads?: number) => GraphHandle;
   /** `lnk_close`. */
   close: (handle: GraphHandle) => void;
-  /** `lnk_clone`. */
-  clone: (handle: GraphHandle) => GraphHandle;
+  /** `lnk_clone`. A light one has no indexes. */
+  clone: (handle: GraphHandle, light: boolean) => GraphHandle;
   /** `lnk_config` — returns its raw `u32` (1 = applied). */
   config: (handle: GraphHandle, id: number, value: number) => number;
   /** `lnk_stat` — which 0 = vertex count, 1 = edge count, 2 = version. */
@@ -307,7 +307,7 @@ export const buildEngineBackend = (abi: EngineAbi): Backend => {
       // First-wins bulk merge (matching the TS engine): the engine returns the full report
       // (added counts + skipped ids + phantom endpoints) directly.
       parseJson<MergeReport>(abi.command(handle, 'merge', bytes)),
-    graphClone: (handle) => abi.clone(handle),
+    graphClone: (handle, light = false) => abi.clone(handle, light),
     graphFree: (handle) => abi.close(handle),
 
     vertexCount: (handle) => abi.stat(handle, STAT_VERTEX),

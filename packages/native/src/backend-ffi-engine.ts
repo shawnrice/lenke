@@ -47,7 +47,7 @@ const SYMBOLS = {
   lnk_last_error_json: { args: [FFIType.ptr], returns: FFIType.ptr },
   lnk_open: { args: [FFIType.ptr, U, FFIType.u8, FFIType.u32], returns: FFIType.ptr },
   lnk_close: { args: [FFIType.ptr], returns: FFIType.void },
-  lnk_clone: { args: [FFIType.ptr], returns: FFIType.ptr },
+  lnk_clone: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.ptr },
   lnk_config: { args: [FFIType.ptr, FFIType.u32, U], returns: FFIType.u32 },
   lnk_stat: { args: [FFIType.ptr, FFIType.u32], returns: U },
   lnk_query: {
@@ -176,8 +176,8 @@ export const createFfiEngineBackend = (libPath: string): Backend => {
       return asHandle(h);
     },
     close: (handle) => symbols.lnk_close(asPtr(handle)),
-    clone: (handle) => {
-      const c = symbols.lnk_clone(asPtr(handle));
+    clone: (handle, light) => {
+      const c = symbols.lnk_clone(asPtr(handle), Number(light));
 
       if (!c) {
         return fail('clone', ErrorCode.InvalidGraphOp);

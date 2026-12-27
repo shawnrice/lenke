@@ -86,7 +86,7 @@ fn a_null_handle_returns_the_documented_sentinel_on_every_fallible_entry() {
     // SAFETY: every call below passes a NULL handle, which each entry is documented to check.
     unsafe {
         assert!(
-            lnk_clone(std::ptr::null()).is_null(),
+            lnk_clone(std::ptr::null(), 0).is_null(),
             "clone: null handle → null"
         );
 
@@ -275,7 +275,7 @@ fn a_successful_call_leaves_no_report_pending() {
         free_out(out, out_len);
 
         // A clone is a separate handle that answers the same.
-        let c = lnk_clone(s);
+        let c = lnk_clone(s, 0);
         assert!(!c.is_null(), "clone succeeds: {:?}", pending());
         assert_eq!(
             lnk_stat(c, 0),
@@ -648,7 +648,7 @@ fn a_copy_made_inside_a_transaction_has_none_open() {
         let before = lnk_stat(s, 0);
         assert_eq!(lnk_tx(s, 0), 0);
         (*s).add_node(&["P"], &[]);
-        let copy = lnk_clone(s);
+        let copy = lnk_clone(s, 0);
         assert!(!(*copy).in_transaction());
         assert_eq!(lnk_stat(copy, 0), before + 1, "the copy holds the write");
 
@@ -669,7 +669,7 @@ fn a_copy_made_inside_a_transaction_has_none_open() {
         (*s).begin();
         (*s).add_node(&["Q"], &[]);
         (*s).set_tx_read_only(true);
-        let second = lnk_clone(s);
+        let second = lnk_clone(s, 0);
         assert!(!(*second).tx_read_only());
         assert_eq!((*second).last_commit_changes(), committed);
         lnk_close(second);
@@ -713,7 +713,7 @@ fn a_stacked_copy_is_flattened_to_its_base_or_to_what_is_visible() {
         );
         stack(s, r#"{"op":"end","keep":true}"#);
         for (base, nodes) in [(true, 0), (false, 1)] {
-            let copy = lnk_clone(s);
+            let copy = lnk_clone(s, 0);
             stack(copy, &format!(r#"{{"op":"flatten","base":{base}}}"#));
             assert_eq!(lnk_stat(copy, 0), nodes);
             assert_eq!(lnk_tx(copy, 0), 0, "the copy is an ordinary graph");

@@ -54,7 +54,11 @@ fn base_lines(st: &Store) -> Vec<String> {
     let mut copy = st.clone();
     flatten(&mut copy, true).unwrap();
     assert!(!copy.in_transaction() && !copy.is_stacked());
-    lines(&copy)
+    let all = lines(&copy);
+    let mut light = st.clone_as(true);
+    flatten(&mut light, true).unwrap();
+    assert_eq!(lines(&light), all);
+    all
 }
 
 fn gql(st: &mut Store, text: &str) -> Result<Vec<Vec<Value>>, RunError> {

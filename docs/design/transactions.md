@@ -133,7 +133,8 @@ graph.base((g) => g.merge({ type: 'node', id: 't1', properties: { status: 'done'
   unchanged, `settles` is ignored, everything open is rerun, and the error is rethrown.
 - **`rollback()`** undoes back to that transaction, removes it, and reruns the later ones. It does nothing if the
   transaction is no longer open, because the base may have settled it first.
-- **`copyBase()`** returns an independent, ordinary graph holding only the base. The live graph is not touched. Saving a
+- **`copyBase()`** returns an independent, ordinary graph holding only the base. The live graph is not touched. With
+  `{ light: true }` it has no indexes and takes about half as long, for a copy that is only written out. Saving a
   snapshot uses it. `copy()` returns an ordinary graph holding everything a read sees.
 - **`put`, `merge` and `delete` by id**, on the graph that `base` passes, for server data. `put` replaces an
   element's labels and properties. `merge` sets only what is given, and creates the element if it
