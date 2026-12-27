@@ -765,7 +765,6 @@ impl Store {
             return Err(damaged("an edge without an end or a type"));
         }
         self.invalidate_edge_num();
-        let indexed = self.edge_type_index || self.interval.is_some();
         let types: Vec<u32> = sets.iter().map(|s| self.etype_id_of(s[0])).collect();
         for label in sets.iter().flatten() {
             self.bump_epoch(label);
@@ -784,16 +783,12 @@ impl Store {
                 ));
             }
             let set = of_row[row] as usize;
-            eids[row] = if indexed {
-                self.add_edge_with_id(id, u, v, sets[set][0])
-            } else {
-                // The edges of a node come one after the other.
-                if row == 0 || from[row - 1] != from[row] {
-                    let same = from[row..].iter().take_while(|f| **f == from[row]);
-                    self.out_adj[u as usize].reserve_exact(same.count());
-                }
-                self.append_edge(id, u, v, types[set])
-            };
+            // The edges of a node come one after the other.
+            if row == 0 || from[row - 1] != from[row] {
+                let same = from[row..].iter().take_while(|f| **f == from[row]);
+                self.out_adj[u as usize].reserve_exact(same.count());
+            }
+            eids[row] = self.append_edge(id, u, v, types[set]);
             // Known only if edges are kept by id here, as they are in a base that was empty or was written to.
             if !had_twice && self.edge_ids().is_some_and(|ids| ids.twice) {
                 return Err(format!("element '{id}' is there twice"));
@@ -808,19 +803,25 @@ impl Store {
                 .iter()
                 .enumerate()
                 .filter(|(row, e)| **e != NOWHERE && col.present_at(*row));
-            if indexed {
-                for (row, e) in cells {
-                    self.set_edge_prop(*e, key, col.read(row));
-                }
-                continue;
-            }
             let map = self.edge_props.entry(key.to_string()).or_default();
             map.extend(cells.map(|(row, e)| (*e, col.read(row))));
+        }
+        if self.interval.is_some() {
+            // Once a node, now that its edges have their properties. An edge passed over may name a node that is not here.
+            let mut last = NOWHERE;
+            for (node, _) in from.iter().zip(&eids).filter(|(_, e)| **e != NOWHERE) {
+                let u = places.get(*node);
+                if u != last {
+                    self.reindex_node_interval(u);
+                    last = u;
+                }
+            }
         }
         Ok(())
     }
 
-    /// Add an edge of an interned type where there is no index over edges, no open transaction and nobody to tell.
+    /// Add an edge of an interned type where there is no open transaction and nobody to tell. The interval index is left to
+    /// the caller, because it needs the properties.
     fn append_edge(&mut self, id: &str, from: u32, to: u32, etype: u32) -> u32 {
         let eid = self.next_eid;
         self.next_eid += 1;
@@ -832,6 +833,12 @@ impl Store {
         let entry = |nbr| Adj { nbr, etype, eid };
         self.out_adj[from as usize].push(entry(to));
         self.in_adj[to as usize].push(entry(from));
+        if self.edge_type_index {
+            let add =
+                |of: &mut U32Map<Vec<Adj>>, nbr| of.entry(etype).or_default().push(entry(nbr));
+            add(&mut self.out_type_idx[from as usize], to);
+            add(&mut self.in_type_idx[to as usize], from);
+        }
         self.bump_etype_count(etype, 1);
         eid
     }

@@ -33,6 +33,7 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
 import {
   type Backend,
   createStackedGraph,
+  type IndexSpec,
   type StackedGraph,
   type StackedStore,
   type Without,
@@ -74,6 +75,11 @@ export type SavedCopyOptions = {
    * among them, and the engine adds the rest. Leave it out to load everything at once.
    */
   first?: readonly string[] | undefined;
+  /**
+   * The indexes that `load` gives the graph, also when there is no file. They are filled a block at a time as the data comes
+   * in. One created after `load` is filled in one go.
+   */
+  indexes?: readonly IndexSpec[] | undefined;
   /** Where the files are. Defaults to OPFS, in the user's directory. For tests. */
   files?: { main: SnapshotStorage; changes: SnapshotStorage };
 };
@@ -258,6 +264,7 @@ export const createSavedCopy = ({
   key,
   version,
   first,
+  indexes = [],
   files = { main: userFile(userId, 'data.lnkc'), changes: userFile(userId, 'changes.lnkc') },
 }: SavedCopyOptions): SavedCopy => {
   if (!key) {
@@ -430,6 +437,7 @@ export const createSavedCopy = ({
     load: async (backend, opts) => {
       let error: unknown;
       const graph = createStackedGraph(backend, '', opts); // empty until all is in
+      graph.base((base) => indexes.forEach((index) => base.createIndex(index)));
       main = undefined;
 
       try {

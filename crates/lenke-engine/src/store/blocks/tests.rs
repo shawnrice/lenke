@@ -170,16 +170,20 @@ fn check(store: &Store) {
     }
 }
 
+fn index(store: &mut Store) {
+    store.create_index("k");
+    store.create_index("x.a");
+    store.create_range_index("s");
+    store.create_edge_type_index();
+    store.create_interval_index("k", "w");
+}
+
 /// The indexes are what they would be if they were built now.
 fn check_indexes(store: &Store) {
     let mut fresh = store.clone();
     fresh.indexes.clear();
     fresh.ranges.clear();
-    fresh.create_index("k");
-    fresh.create_index("x.a");
-    fresh.create_range_index("s");
-    fresh.create_edge_type_index();
-    fresh.create_interval_index("k", "w");
+    index(&mut fresh);
     for (own, new) in store.indexes.iter().zip(&fresh.indexes) {
         assert_eq!(own.map, new.map, "{:?}", own.path);
     }
@@ -197,6 +201,7 @@ fn check_indexes(store: &Store) {
     for i in 0..store.node_count as u32 {
         for t in 0..store.etype_ids.len() as u32 {
             assert_eq!(ids(store.out_typed(i, t)), ids(fresh.out_typed(i, t)));
+            assert_eq!(ids(store.in_typed(i, t)), ids(fresh.in_typed(i, t)));
         }
     }
     let (own, new) = (
@@ -256,11 +261,7 @@ fn a_graph_comes_back_from_its_blocks() {
             assert_eq!(two.live_node_count(), nodes.filter(is_first).count());
             let indexed = r.below(2) == 0;
             if indexed {
-                two.create_index("k");
-                two.create_index("x.a");
-                two.create_range_index("s");
-                two.create_edge_type_index();
-                two.create_interval_index("k", "w");
+                index(&mut two);
             }
             two.rebuild_csr(); // which has to be undone
             two.rebuild_edge_num();
@@ -316,11 +317,13 @@ fn what_is_newer_stays() {
             edges: moved.iter().cloned().collect(),
             gone: dead.iter().cloned().collect(),
         };
+        index(&mut back);
         let mut places = Places::default();
         for b in blocks(&store, 300, None) {
             back.add_blocks(&b, &mut places, &without).unwrap();
         }
         check(&back);
+        check_indexes(&back);
         let mut want: Vec<String> = newer.iter().map(|id| text(id).trim().to_string()).collect();
         want.extend(
             nodes

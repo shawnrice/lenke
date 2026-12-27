@@ -134162,6 +134162,26 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3768: BUILT — the app's own indexes are filled a block at a time while the saved copy loads
+
+`createSavedCopy({ indexes })` creates them on the empty graph, so `load`, the rest after the first labels, and a full copy all fill them as the data comes in. The engine
+already kept every index up to date per block; what was missing was a moment to declare them. Wasm in node, 300k nodes / 750k edges, median of 5, total and longest step in ms:
+
+| index             | created after `load` | in `indexes` | in `indexes`, before this item |
+| ----------------- | -------------------- | ------------ | ------------------------------ |
+| none              | 426 / 24             | 402 / 20     | 552 / 30                       |
+| hash on a title   | 473 / 75             | 460 / 23     | 608 / 30                       |
+| range on a number | 461 / 63             | 483 / 21     | 496 / 22                       |
+| edge type         | 475 / 79             | 530 / 25     | 734 / 29                       |
+| edge interval     | 456 / 59             | 466 / 23     | 1274 / 49                      |
+
+The last column is from another, busier run: compare it with its own first row.
+
+- **Edge indexes in `add_edge_block`** went through `add_edge_with_id` and `set_edge_prop`, which rebuild a node's whole entry for every edge and property. Now the type index
+  is appended to, and the interval entry of a node is built once a block, after the properties.
+- **A full copy** (100k nodes, `nextBase().put`) takes 780 ms with no index and 945 with an interval index, and its longest step stays 35-37 ms.
+- **Not done:** creating an index on a graph that has data is still one step.
+
 ## Item 3767: BUILT — from 100,000 edges on, the adjacency overlay is rebuilt over four queries instead of in one
 
 After an edge change the 4th query rebuilt all of it: 38-44 ms at 300k nodes and 750k edges, wasm in node. `rearm_if_warranted` now does one of the four

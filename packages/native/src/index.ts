@@ -49,6 +49,7 @@ export {
   composeGremlin,
   type GremlinLiteral,
   gremlin,
+  type IndexSpec,
   type QueryParams,
   type RustGraph,
   type Row,

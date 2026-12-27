@@ -4,7 +4,7 @@
 // In a browser: packages/sync/src/test/browser/run.ts
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
-import { createStore, type RustGraph } from '@lenke/native';
+import { createStore, type IndexSpec, type RustGraph } from '@lenke/native';
 
 import { createSyncEngine } from '../../feed/engine.js';
 import { addChanged, applyChanges, type FeedChange, noChanges } from '../../feed/messages.js';
@@ -23,6 +23,13 @@ const DATA = [
 ].join('\n');
 
 const nodes = (graph: RustGraph): unknown => graph.query('MATCH (n) RETURN count(*) AS n')[0].n;
+
+const INDEXES: readonly IndexSpec[] = [
+  { on: 'vertex', kind: 'hash', keys: ['s'] },
+  { on: 'vertex', kind: 'range', keys: ['s'] },
+  { on: 'edge', kind: 'type' },
+  { on: 'edge', kind: 'interval', keys: ['lo', 'hi'] },
+];
 
 const keyOf = (byte: number): Promise<CryptoKey> =>
   importSnapshotKey(new Uint8Array(32).fill(byte));
@@ -188,6 +195,45 @@ const setup = async () => {
     const { graph, position, error } = await saved.load(newBackend());
     using _ = graph;
     expect([nodes(graph), position, error]).toEqual([0, undefined, undefined]);
+  });
+
+  test('the graph has the indexes from the start, whatever there is to load', async () => {
+    const { file, options } = await setup();
+    const saved = createSavedCopy({ ...options, first: ['U'], indexes: INDEXES });
+    const load = async () => {
+      const { graph, rest, position } = await saved.load(newBackend());
+
+      if (rest) {
+        const next = graph.nextBase({ keep: true });
+
+        for await (const block of rest.read()) {
+          next.add(block);
+        }
+
+        next.swap();
+        next.free();
+      }
+
+      return { graph, position: position ?? rest?.position };
+    };
+    const { graph: empty, position: none } = await load();
+    using _empty = empty;
+    using store = newStore(DATA);
+    store.graph.base((base) => INDEXES.forEach((index) => base.createIndex(index)));
+    const want = store.graph.dumpSchema();
+    expect(want.length).toBeGreaterThanOrEqual(INDEXES.length);
+    expect([none, empty.dumpSchema()]).toEqual([undefined, want]);
+
+    await saved.save(store, 41);
+    const { graph, position } = await load();
+    using _graph = graph;
+    expect([position, graph.dumpSchema()]).toEqual([41, want]);
+    expect(shownGraph(graph)).toBe(shownGraph(store.graph));
+
+    await file.write(new Uint8Array(100));
+    const { graph: damaged } = await load();
+    using _damaged = damaged;
+    expect([nodes(damaged), damaged.dumpSchema()]).toEqual([0, want]);
   });
 
   test('a file that cannot be used: empty, with the reason, and the file is left alone', async () => {
@@ -665,7 +711,7 @@ const FIRST =
         const before = await file.read();
         await saved.save(store, position, below(8) === 0 ? undefined : changed);
         seen[Bun.deepEquals(before, await file.read()) ? 'changes' : 'main'] += 1;
-        const start = createSavedCopy({ ...options, first: ['T'] });
+        const start = createSavedCopy({ ...options, first: ['T'], indexes: INDEXES });
         const { all, early, position: at } = await loaded(start, below(4) === 0);
         const where = `seed ${seed} position ${position}`;
         expect(`${where}\n${all}`).toBe(`${where}\n${shownGraph(store.graph)}`);
