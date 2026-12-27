@@ -88,7 +88,7 @@ fn json(text: &str) -> Vec<Json> {
 
 fn base(st: &mut Store, elements: &str, settles: &[u64]) -> Result<(), String> {
     base_begin(st).unwrap();
-    let done = write_elements(st, &json(elements));
+    let done = write_elements(st, &json(elements), false).map(|_| ());
     base_end(st, done.is_ok(), settles).unwrap();
     done
 }
@@ -227,7 +227,7 @@ fn a_direct_write_is_refused_everywhere_but_in_the_base() {
     assert!(
         begin(&mut st).is_err() && base_begin(&mut st).is_err() && rollback(&mut st, 1).is_err()
     );
-    assert!(write_elements(&mut st, &[]).is_err());
+    assert!(write_elements(&mut st, &[], false).is_err());
     end(&mut st, true).unwrap();
     base_begin(&mut st).unwrap();
     refused(&mut st);
@@ -448,7 +448,7 @@ fn a_statement_that_fails_leaves_nothing_and_a_read_is_not_rerun() {
     base_begin(&mut st).unwrap();
     let half = r#"[{"op":"delete","type":"node","id":"a"},
         {"op":"put","type":"edge","id":"e","from":"a","to":"a","labels":["R"]}]"#;
-    assert!(write_elements(&mut st, &json(half)).is_err());
+    assert!(write_elements(&mut st, &json(half), false).is_err());
     base_end(&mut st, true, &[]).unwrap();
     assert_eq!(lines(&st).len(), 2, "the delete went with the failed call");
 }
@@ -544,7 +544,7 @@ fn a_new_base_is_swapped_in_whole_and_moves_only_what_differs() {
 
     // The same data: nothing moves but what the guess writes again.
     let before = (epochs(&st), lines(&st));
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     next_put(&mut st, &all(&[A, B, E])).unwrap();
     sweep(&mut st, 1).unwrap();
     next_end(&mut st, &[]).unwrap();
@@ -553,7 +553,7 @@ fn a_new_base_is_swapped_in_whole_and_moves_only_what_differs() {
 
     // One label's data differs, and another's does not.
     let before = epochs(&st);
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     next_put(&mut st, &all(&[&A.replace(":1}", ":2}"), B, E])).unwrap();
     sweep(&mut st, 100).unwrap();
     assert_eq!(epochs(&st), before, "nothing shows yet");
@@ -568,7 +568,7 @@ fn a_new_base_is_swapped_in_whole_and_moves_only_what_differs() {
 
     // What was not put is gone, with its epochs moved.
     let before = epochs(&st);
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     next_put(&mut st, &all(&[A])).unwrap();
     sweep(&mut st, 1).unwrap();
     next_end(&mut st, &[]).unwrap();
@@ -589,12 +589,12 @@ fn a_new_base_and_the_transactions_around_it() {
     };
     let mut st = stacked();
     base_begin(&mut st).unwrap();
-    write_elements(&mut st, &put(1)).unwrap();
+    write_elements(&mut st, &put(1), false).unwrap();
     base_end(&mut st, true, &[]).unwrap();
 
     // The server now says what a guess said, and the guess goes.
     let g = guess(&mut st, &["MATCH (a {id:'a'}) SET a.k = 2"]).unwrap();
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     next_put(&mut st, &put(2)).unwrap();
     sweep(&mut st, 9).unwrap();
     next_end(&mut st, &[g]).unwrap();
@@ -604,7 +604,7 @@ fn a_new_base_and_the_transactions_around_it() {
     );
 
     // More happens on the shown base than on the new one, with a property only guesses have.
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     for _ in 0..50 {
         let g = guess(&mut st, &["MATCH (a {id:'a'}) SET a.late = 1"]).unwrap();
         rollback(&mut st, g).unwrap();
@@ -631,7 +631,7 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     gone(&mut st);
 
     // An edge without its node.
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     assert!(next_put(&mut st, &edge)
         .unwrap_err()
         .starts_with("E_MISSING_VERTEX"));
@@ -644,7 +644,7 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
         &[],
     )
     .unwrap();
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     next_put(&mut st, &node).unwrap();
     next_put(&mut st, &edge).unwrap();
     let e = sweep(&mut st, 1).unwrap_err();
@@ -655,15 +655,15 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     gone(&mut st);
 
     // Not swept to its end, or put to after that began.
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     assert!(next_end(&mut st, &[]).is_err());
     gone(&mut st);
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     next_put(&mut st, &node).unwrap();
     next_sweep(&mut st, 1).unwrap();
     assert!(next_put(&mut st, &node).is_err());
     gone(&mut st);
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     assert!(next_put(
         &mut st,
         &json(r#"[{"op":"delete","type":"node","id":"b"}]"#)
@@ -672,10 +672,10 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     gone(&mut st);
 
     // The base was written, or its schema changed, since it was begun.
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     base(&mut st, r#"[{"op":"delete","type":"node","id":"b"}]"#, &[]).unwrap();
     gone(&mut st);
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     base_begin(&mut st).unwrap();
     let index = r#"{"op":"createIndex","on":"vertex","kind":"range","keys":["k"]}"#;
     assert!(crate::exec::apply_schema_op(&mut st, index).is_ok());
@@ -683,10 +683,10 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     gone(&mut st);
 
     // A clone does not carry it along.
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     gone(&mut st.clone());
     begin(&mut st).unwrap();
-    assert!(next_begin(&mut st, false).is_err() && next_end(&mut st, &[]).is_err());
+    assert!(next_begin(&mut st, None).is_err() && next_end(&mut st, &[]).is_err());
 }
 
 /// The rest of a graph that was begun with the nodes of some labels.
@@ -703,7 +703,7 @@ fn a_base_can_be_added_to_out_of_sight() {
     let epochs = |st: &Store| ["T", "k", "V", "s", "R"].map(|t| st.epoch(t));
     let was = epochs(&st);
 
-    next_begin(&mut st, true).unwrap();
+    next_begin(&mut st, Some(Without::default())).unwrap();
     next_add(&mut st, B).unwrap();
     next_add(&mut st, "").unwrap();
     next_add(&mut st, E).unwrap();
@@ -725,7 +725,7 @@ fn a_base_can_be_added_to_out_of_sight() {
     let mut quiet = crate::ndjson::from_ndjson(A).unwrap();
     enable(&mut quiet).unwrap();
     let was = epochs(&quiet);
-    next_begin(&mut quiet, true).unwrap();
+    next_begin(&mut quiet, Some(Without::default())).unwrap();
     next_add(&mut quiet, &[B, E].join("\n")).unwrap();
     next_end(&mut quiet, &[]).unwrap();
     assert_eq!(epochs(&quiet)[..2], was[..2]);
@@ -742,14 +742,187 @@ fn a_base_can_be_added_to_out_of_sight() {
         (&E.replace("\"id\":\"e\",", ""), "needs an `id`"),
         ("{", "line 1"),
     ] {
-        next_begin(&mut st, true).unwrap();
+        next_begin(&mut st, Some(Without::default())).unwrap();
         let error = next_add(&mut st, text).unwrap_err();
         assert!(error.starts_with("E_") && error.contains(why), "{error}");
         assert!(next_end(&mut st, &[]).is_err());
         assert_eq!(lines(&st), before);
     }
-    next_begin(&mut st, false).unwrap();
+    next_begin(&mut st, None).unwrap();
     assert!(next_add(&mut st, "").is_err()); // it would be swept away
+}
+
+/// An edge is found by its id at once, however often that id was deleted, moved and brought back by an undo. Compared with
+/// looking at every live edge, and with documents in which two edges share an id.
+#[test]
+fn edges_by_id_match_a_scan() {
+    let mut shared = 0;
+    for seed in 0..400 {
+        let mut r = Rng(seed + 1);
+        let mut st = Store::default();
+        for i in 0..4 {
+            st.add_node_with_id(&format!("n{i}"), &["T"], &[]);
+        }
+        let unique = seed % 2 == 0;
+        let check = |st: &Store| {
+            for id in (0..5).map(|i| format!("e{i}")) {
+                let scan = st
+                    .all_edges()
+                    .into_iter()
+                    .find(|e| st.edge_ext_id_ref(*e) == Some(&*id));
+                assert_eq!(st.edge_by_ext(&id), scan, "seed {seed} {id}");
+            }
+        };
+        let step = |st: &mut Store, r: &mut Rng| {
+            let id = format!("e{}", r.below(5));
+            let nodes: Vec<u32> = (0..4).filter(|n| st.is_alive(*n)).collect();
+            let node = nodes[r.below(nodes.len() as u64) as usize];
+            let old = st.edge_by_ext(&id);
+            if r.below(12) == 0 && nodes.len() > 1 {
+                st.delete_node(node);
+            } else if let (Some(e), true) = (old, unique || r.below(2) == 0) {
+                let (u, v) = st.edge_endpoints(e).unwrap();
+                st.delete_edge(u, v, e);
+                if r.below(2) == 0 {
+                    st.add_edge_with_id(&id, node, node, "R");
+                }
+            } else {
+                let to = nodes[r.below(nodes.len() as u64) as usize];
+                st.add_edge_with_id(&id, node, to, "R");
+            }
+        };
+        for _ in 0..r.below(6) {
+            step(&mut st, &mut r); // before the map is built, except where a step looks
+        }
+        for _ in 0..12 {
+            st.begin();
+            for _ in 0..r.below(6) {
+                step(&mut st, &mut r);
+                check(&st);
+            }
+            if r.below(2) == 0 {
+                st.rollback();
+            } else {
+                st.commit();
+            }
+            check(&st);
+        }
+        assert!(!(unique && st.edge_ids_shared())); // no lookup had to scan
+        shared += u32::from(st.edge_ids_shared());
+    }
+    assert!(shared > 100);
+
+    // The first lookup comes after an id has been used again.
+    let mut st = Store::default();
+    let n = st.add_node_with_id("n", &[], &[]);
+    let e = st.add_edge_with_id("e", n, n, "R");
+    st.delete_edge(n, n, e);
+    let again = st.add_edge_with_id("e", n, n, "R");
+    assert_eq!(st.edge_by_ext("e"), Some(again));
+    assert!(!st.edge_ids_shared());
+}
+
+/// An older document, and the elements that changed after it was written.
+#[test]
+fn changes_are_read_and_put_back_over_an_older_document() {
+    const OLD: &str = r#"{"type":"node","id":"a","labels":["T"],"properties":{"k":1}}
+{"type":"node","id":"b","labels":["T"],"properties":{"k":1}}
+{"type":"node","id":"c","labels":["V"],"properties":{"k":1}}
+{"type":"node","id":"d","labels":["V"],"properties":{"k":1}}
+{"type":"node","id":"g","labels":["V"],"properties":{"k":1}}
+{"type":"edge","id":"ab","from":"a","to":"b","labels":["R"],"properties":{}}
+{"type":"edge","id":"ac","from":"a","to":"c","labels":["R"],"properties":{"w":1}}
+{"type":"edge","id":"ad","from":"a","to":"d","labels":["R"],"properties":{"id":"ad"}}
+{"type":"edge","id":"da","from":"d","to":"a","labels":["R"],"properties":{"id":"da"}}
+{"type":"edge","id":"bg","from":"b","to":"g","labels":["R"],"properties":{"id":"bg"}}
+{"type":"edge","id":"gb","from":"g","to":"b","labels":["R"],"properties":{"id":"gb"}}"#;
+    let load = |text: &str| {
+        let mut st = crate::ndjson::from_ndjson(text).unwrap();
+        enable(&mut st).unwrap();
+        st
+    };
+    let write = |st: &mut Store, text: &str, skip: bool| {
+        let edges = write_elements(st, &json(text), skip)?;
+        Ok::<_, String>(edges)
+    };
+    let mut now = load(OLD);
+    base_begin(&mut now).unwrap();
+    assert!(read_elements(&mut now, &[], &[]).unwrap().is_empty());
+    let relabeled = write(
+        &mut now,
+        r#"[{"op":"merge","type":"node","id":"d","labels":["T","V"]},
+            {"op":"merge","type":"node","id":"b","labels":[]},
+            {"op":"put","type":"node","id":"a","labels":["T"],"properties":{"k":2,"@odd":{"@@date":"x"},"at":{"@date":"2026-01-02"}}},
+            {"op":"put","type":"edge","id":"ac","from":"a","to":"c","labels":["Q","R"],"properties":{"w":2}},
+            {"op":"delete","type":"node","id":"g"},
+            {"op":"put","type":"node","id":"g","labels":["V"]},
+            {"op":"put","type":"node","id":"n","labels":["V"]},
+            {"op":"delete","type":"edge","id":"ab"}]"#,
+        false,
+    )
+    .unwrap();
+    assert_eq!(relabeled, ["da", "ad", "bg", "ab", "gb"]);
+    let ids = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let (nodes, edges) = (
+        ids(&["d", "a", "b", "g", "n", "none"]),
+        ids(&["ac", "ab", "da", "ad"]),
+    );
+    let changed = read_elements(&mut now, &nodes, &edges).unwrap();
+    base_end(&mut now, true, &[]).unwrap();
+    assert!(read_elements(&mut now, &nodes, &edges).is_err()); // a guess could be in it
+    assert_eq!(changed.lines().count(), 5 + 3);
+    let items = format!("[{}]", changed.trim_end().replace('\n', ","));
+
+    // The first half with the changes over it, then the other half around them.
+    let half = |rest: bool| {
+        let old = load(OLD);
+        crate::ndjson::to_ndjson_part(&old, 0, 1 << 16, Some((&ids(&["T"]), rest))).0
+    };
+    let mut st = load(&half(false));
+    let gone = format!(
+        "[{}]",
+        edges
+            .iter()
+            .map(|e| format!(r#"{{"op":"delete","type":"edge","id":"{e}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    base_begin(&mut st).unwrap();
+    write(&mut st, &gone, false).unwrap();
+    assert!(write(&mut st, &items, false)
+        .unwrap_err()
+        .contains("'c' does not exist"));
+    write(&mut st, &items, true).unwrap();
+    base_end(&mut st, true, &[]).unwrap();
+    let edges_in = |st: &Store| lines(st).iter().filter(|l| l.contains("=edge")).count();
+    assert_eq!(edges_in(&st), 2, "{:?}", lines(&st)); // `ad` and `da` are among the T nodes now
+
+    let without = |nodes: &[String], edges: &[String], gone: &[&str]| {
+        Some(Without {
+            nodes: nodes.iter().cloned().collect(),
+            edges: edges.iter().cloned().collect(),
+            gone: gone.iter().map(ToString::to_string).collect(),
+        })
+    };
+    let before = lines(&st);
+    // Each of the three is needed.
+    for (n, e, g, why) in [
+        (&nodes[..0], &edges[..], &["g"][..], "there twice"),
+        (&nodes[..], &edges[..0], &["g"], "there twice"),
+        (&nodes, &edges, &["none"], ""),
+    ] {
+        next_begin(&mut st, without(n, e, g)).unwrap();
+        match next_add(&mut st, &half(true)) {
+            Ok(()) => assert!(why.is_empty()),
+            Err(error) => assert!(!why.is_empty() && error.contains(why), "{error}"),
+        }
+    }
+    assert_eq!(lines(&st), before);
+    next_begin(&mut st, without(&nodes, &edges, &["g"])).unwrap();
+    next_add(&mut st, &half(true)).unwrap();
+    next_put(&mut st, &json(&items)).unwrap();
+    next_end(&mut st, &[]).unwrap();
+    assert_eq!(base_lines(&st), base_lines(&now));
 }
 
 fn statement(r: &mut Rng) -> Written {
@@ -883,7 +1056,7 @@ impl Model {
         schema(&mut st);
         for b in &self.base {
             base_begin(&mut st).unwrap();
-            write_elements(&mut st, &json(&format!("[{}]", b.join(","))))
+            write_elements(&mut st, &json(&format!("[{}]", b.join(","))), false)
                 .expect("it succeeded before");
             base_end(&mut st, true, &[]).unwrap();
         }
@@ -980,7 +1153,7 @@ fn random_stacks_match_a_graph_built_from_scratch() {
                 8 => {
                     let list = full_copy(r);
                     let half = list.len() / 2;
-                    next_begin(&mut st, false).unwrap();
+                    next_begin(&mut st, None).unwrap();
                     next_put(&mut st, &elements(&list[..half])).unwrap();
                     // Meanwhile calls end, and nothing of the copy shows.
                     if !model.open.is_empty() && r.below(2) == 0 {
@@ -1044,7 +1217,8 @@ fn random_stacks_match_a_graph_built_from_scratch() {
                         .collect();
                     base_begin(&mut st).unwrap();
                     let mut ok =
-                        write_elements(&mut st, &json(&format!("[{}]", list.join(",")))).is_ok();
+                        write_elements(&mut st, &json(&format!("[{}]", list.join(","))), false)
+                            .is_ok();
                     if r.below(6) == 0 {
                         ok = false; // the callback threw after writing
                     }

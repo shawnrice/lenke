@@ -139,14 +139,17 @@ graph.base((g) => g.merge({ type: 'node', id: 't1', properties: { status: 'done'
   element's labels and properties. `merge` sets only what is given, and creates the element if it
   is missing. Deleting a node deletes its edges, and deleting something already gone does nothing. An edge whose endpoints
   or type changed is replaced. An edge whose endpoint does not exist throws `E_MISSING_VERTEX`. Each call applies whole
-  or not at all. A value that did not change is not written, so it reruns no live query.
+  or not at all. A value that did not change is not written, so it reruns no live query. `put` and `merge` return the
+  edges at nodes whose labels they changed.
+- **`read({ nodes, edges })`**, there too, returns those elements as NDJSON lines, which `put` also takes. A saved copy
+  uses the two to keep only what changed.
 
 - **`nextBase()`** replaces the whole base without blocking for as long as that takes, for a full copy of the server's
   data. `put` elements into it a few at a time, call `sweep(n)` until it returns true to remove what was not put, then
   `swap({ settles })` shows it in one step and reruns the open transactions. Until then nothing of it shows, and
   transactions begin and end as usual. An error drops it, and so does a write to the base. It starts as a copy of the
   base, so an element that did not change is not written and reruns no live query. With `nextBase({ keep: true })`
-  the base is only added to: `add(ndjson)` takes lines of elements it does not have yet, and there is no sweep.
+  the base is only added to: `add(ndjson)` takes lines of elements it does not have yet, and there is no sweep. If those lines are older than changes already made, name what changed in `without`.
 
 A callback that returns a promise is undone and throws, because the transaction would close before the promise resolved.
 

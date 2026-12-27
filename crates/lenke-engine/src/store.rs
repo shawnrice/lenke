@@ -1362,6 +1362,17 @@ impl ConfigId {
     }
 }
 
+/// Edges by external id. Every live edge's id is a key. An entry whose edge is dead means that no live edge has the id,
+/// unless `twice`.
+#[derive(Clone, Default)]
+struct EdgeIds {
+    /// The lowest of the live edges with an id, or one that was deleted.
+    map: FnvMap<GStr, u32>,
+    /// Whether two live edges have ever had one id, which a document can do and an INSERT cannot. When the first of them is
+    /// deleted, the entry does not say where the other is.
+    twice: bool,
+}
+
 /// Adjacency is per-node out/in lists (a simple layout for now; a CSR pack is a
 /// later optimization that changes nothing above this module).
 #[derive(Default)]
@@ -1565,18 +1576,9 @@ pub struct Store {
     /// `None` until something asks for an edge BY ID, so a graph that never does pays
     /// one `is_some` branch per `add_edge` and nothing else.
     ///
-    /// **Append-only, which is what makes it sound on a MUTABLE graph.** `edge_ext` is
-    /// immutable after creation (pushed once at `add_edge_with_id`, never rewritten), so
-    /// an entry can never go stale, and no write INVALIDATES this map — a write only
-    /// EXTENDS it. (Undoing an insert removes the entry with the slot, `pop_last_edge`.)
-    /// Deleting an edge does not remove its entry either; liveness is
-    /// filtered at lookup, exactly as [`node_by_ext`](Self::node_by_ext) filters
-    /// tombstones. So there is no rebuild-on-write cost to trade away.
-    ///
-    /// Holds the LOWEST eid per external id, which is what makes it agree with the
-    /// ascending scan it replaced. `RwLock` because the read path has only `&self` —
-    /// the same pattern as `prop_keys_cache`.
-    ext_to_edge: std::sync::RwLock<Option<FnvMap<GStr, u32>>>,
+    /// Every live edge has its id here, and a deleted one may (see [`EdgeIds`]). `RwLock` because the read path has only
+    /// `&self` — the same pattern as `prop_keys_cache`.
+    ext_to_edge: std::sync::RwLock<Option<EdgeIds>>,
     /// tombstones, indexed by node id. A deleted node keeps its id slot until an
     /// insert reuses it (`free_nodes`, item 3725) and is skipped by every scan and
     /// carries no edges or properties. `deleted.len() == node_count`.
@@ -3271,22 +3273,49 @@ impl Store {
             .is_some_and(|adj| adj.iter().any(|a| a.eid == eid))
     }
 
-    /// **The one place the reverse map's insert policy lives**: for a given external id
-    /// the LOWEST eid wins, which is what reproduces the ascending scan `edge_by_ext`
-    /// replaced (and what both engines answer for a duplicate id -- see
-    /// `a_duplicate_external_edge_id_resolves_to_the_lowest_eid`).
-    ///
-    /// Both the lazy build and the per-insert maintenance go through here, deliberately.
-    /// They used to hold an `or_insert` each, and item 615's mutation run showed why that
-    /// is not good enough: flipping ONE of them to last-wins survived the whole suite,
-    /// because the only fixture with a duplicate id builds the map lazily and so never
-    /// reaches the incremental copy. One policy, one site, one mutant to catch.
-    fn note_edge_ext(map: &mut FnvMap<GStr, u32>, ext: &GStr, eid: u32) {
-        map.entry(ext.clone()).or_insert(eid);
+    /// **The one place the insert policy of [`EdgeIds`] lives**: `eid` is live now, or is about to be.
+    fn note_edge_ext(ids: &mut EdgeIds, ext: &GStr, eid: u32, live: impl Fn(u32) -> bool) {
+        match ids.map.entry(ext.clone()) {
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(eid);
+            }
+            std::collections::hash_map::Entry::Occupied(mut o) => {
+                let had = *o.get();
+                if had == eid {
+                    return;
+                }
+                if live(had) {
+                    ids.twice = true;
+                    o.insert(had.min(eid));
+                } else if !ids.twice {
+                    o.insert(eid);
+                }
+            }
+        }
     }
 
-    /// Build `ext_to_edge` if this is the first edge-id lookup. Ascending eid through
-    /// [`note_edge_ext`](Self::note_edge_ext) gives lowest-eid-wins.
+    /// [`note_edge_ext`](Self::note_edge_ext) for an edge of this store, if the map has been built.
+    fn note_live_edge(&mut self, eid: u32) {
+        let mut ids = self
+            .ext_to_edge
+            .get_mut()
+            .expect("ext_to_edge poisoned")
+            .take();
+        if let Some(ids) = ids.as_mut() {
+            let ext = &self.edge_ext[eid as usize];
+            Self::note_edge_ext(ids, ext, eid, |e| self.edge_is_live(e));
+        }
+        *self.ext_to_edge.get_mut().expect("ext_to_edge poisoned") = ids;
+    }
+
+    /// Whether a lookup of a deleted edge's id has to look at every edge.
+    #[cfg(test)]
+    pub(crate) fn edge_ids_shared(&self) -> bool {
+        let ids = self.ext_to_edge.read().expect("ext_to_edge poisoned");
+        ids.as_ref().is_some_and(|ids| ids.twice)
+    }
+
+    /// Build `ext_to_edge` if this is the first edge-id lookup, from the live edges in ascending order.
     fn ensure_ext_to_edge(&self) {
         if self
             .ext_to_edge
@@ -3300,12 +3329,16 @@ impl Store {
         if w.is_some() {
             return; // another caller built it between dropping the read lock and here
         }
-        let mut m: FnvMap<GStr, u32> = FnvMap::default();
-        m.reserve(self.edge_ext.len());
-        for (eid, ext) in self.edge_ext.iter().enumerate() {
-            Self::note_edge_ext(&mut m, ext, eid as u32);
+        let mut live = vec![false; self.edge_ext.len()];
+        for a in self.out_adj.iter().flat_map(|adj| adj.iter()) {
+            live[a.eid as usize] = true;
         }
-        *w = Some(m);
+        let mut ids = EdgeIds::default();
+        ids.map.reserve(self.edge_ext.len());
+        for (eid, ext) in self.edge_ext.iter().enumerate().filter(|(e, _)| live[*e]) {
+            Self::note_edge_ext(&mut ids, ext, eid as u32, |_| true);
+        }
+        *w = Some(ids);
     }
 
     /// The once-per-store path: build the reverse map, then read it. Deliberately `#[cold]`
@@ -3318,24 +3351,17 @@ impl Store {
             .read()
             .expect("ext_to_edge poisoned")
             .as_ref()
-            .and_then(|m| m.get(ext).copied())
+            .and_then(|ids| ids.map.get(ext).copied())
     }
 
     /// The eid of a LIVE edge whose external id is `ext`, or None.
     ///
-    /// An O(1) probe of the lazily-built `ext_to_edge` reverse map (see its doc for why
-    /// an append-only map is sound on a mutable graph), plus an O(out-degree) liveness
-    /// check. **It used to SCAN**: `all_edges()` allocated and sorted a vector of every
-    /// live edge, then compared external ids one at a time, cloning a `GStr` per edge.
-    /// The INSERT identity path calls this once per edge carrying an explicit string
-    /// `id`, so inserting N such edges into a graph of E was O(N·E log E) — item 615
-    /// measured 16.0x for a 16x graph, i.e. exactly linear in E.
+    /// An O(1) probe of the lazily-built `ext_to_edge` reverse map, plus an O(out-degree) liveness check. The INSERT
+    /// identity path calls this once per edge carrying an explicit string `id`, so a scan here makes inserting N of them
+    /// O(N·E): item 615 measured 16.0x for a 16x graph.
     ///
-    /// The fallback scan preserves the old ANSWER in the one case the map cannot settle
-    /// alone: the map holds the lowest eid per id, and if that edge is dead a LIVE
-    /// duplicate may still exist (delete `x`, then insert `x` again). Then it scans,
-    /// exactly as before. So this is never slower than the code it replaced, and returns
-    /// the same eid in every case.
+    /// It still scans when two live edges have ever shared an id and the first of them is dead. Until item 3762 it did so
+    /// for every id that had been deleted, so an edge that was moved, or deleted and looked up again, cost O(E) each time.
     #[must_use]
     pub fn edge_by_ext(&self, ext: &str) -> Option<u32> {
         // ONE read-lock acquisition on the built path. `ensure_ext_to_edge` takes a read lock
@@ -3345,7 +3371,7 @@ impl Store {
         let hit = {
             let guard = self.ext_to_edge.read().expect("ext_to_edge poisoned");
             match guard.as_ref() {
-                Some(m) => m.get(ext).copied(),
+                Some(ids) => ids.map.get(ext).copied(),
                 // Out of line and `#[cold]`, which is load-bearing: the first version of this
                 // change inlined the BUILD here and measured 1.17x SLOWER at out-degree 1024
                 // while winning 1.16x at degree 1 -- a bigger `edge_by_ext` costs the adjacency
@@ -3357,11 +3383,19 @@ impl Store {
                 }
             }
         };
-        // Absent from the map means no edge was EVER created with this id (bar one a rollback
-        // undid), which is authoritative: a delete never removes an entry.
+        // Every live edge's id is in the map, so an absent one is authoritative.
         let eid = hit?;
         if self.edge_is_live(eid) {
             return Some(eid);
+        }
+        let shared = self
+            .ext_to_edge
+            .read()
+            .expect("ext_to_edge poisoned")
+            .as_ref()
+            .is_some_and(|ids| ids.twice);
+        if !shared {
+            return None;
         }
         self.all_edges()
             .into_iter()
@@ -4663,19 +4697,9 @@ impl Store {
         self.edge_ends.push((from, to));
         debug_assert_eq!(self.edge_ext.len() as u32, eid, "edge_ext indexed by eid");
         self.edge_ext.push(GStr::from(ext));
-        // Keep the reverse map current, but only if something has already built it:
-        // unbuilt (the overwhelmingly common case — nothing has asked for an edge by
-        // id) this is one branch and no work, which is what keeps bulk ingest flat.
-        // `or_insert` preserves lowest-eid-wins. `get_mut` needs no locking: we hold
-        // `&mut self`.
-        if let Some(m) = self
-            .ext_to_edge
-            .get_mut()
-            .expect("ext_to_edge poisoned")
-            .as_mut()
-        {
-            Self::note_edge_ext(m, &GStr::from(ext), eid);
-        }
+        // Keep the reverse map current, but only if something has already built it: unbuilt (the overwhelmingly common
+        // case — nothing has asked for an edge by id) this is one branch and no work, which is what keeps bulk ingest flat.
+        self.note_live_edge(eid);
         self.out_adj[from as usize].push(Adj {
             nbr: to,
             etype,
@@ -7709,6 +7733,7 @@ impl Store {
                 // 200,000 (item 676).
                 for (node, is_out, adj) in entries {
                     if is_out {
+                        self.note_live_edge(adj.eid);
                         self.out_adj[node as usize].push(adj);
                         // The OUT entry is the one the count follows, so only this arm bumps.
                         self.bump_etype_count(adj.etype, 1);
@@ -7761,6 +7786,9 @@ impl Store {
                 self.ext_to_node
                     .entry(self.node_ext[i].clone())
                     .or_insert(id);
+                for a in out.iter().chain(&inc) {
+                    self.note_live_edge(a.eid);
+                }
                 // Restore mirrors on OTHER nodes; self-loops live in id's own
                 // lists and are restored by the assignments below.
                 for a in &out {
@@ -7857,8 +7885,8 @@ impl Store {
                 .as_mut()
             {
                 // An earlier edge with the same id keeps its entry.
-                if m.get(&ext) == Some(&eid) {
-                    m.remove(&ext);
+                if m.map.get(&ext) == Some(&eid) {
+                    m.map.remove(&ext);
                 }
             }
         }

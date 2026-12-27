@@ -52,8 +52,39 @@ export const isFullCopyMessage = (message: unknown): message is FullCopyMessage 
   (isPosition(message.position) ||
     (Array.isArray(message.elements) && message.elements.every(isElement)));
 
-/** Apply changes in order. */
-export const applyChanges = (base: BaseGraph, changes: readonly FeedChange[]): void => {
+/** Which elements changed since some moment, by id. What they are now is read when it is needed. */
+export type Changed = {
+  readonly nodes: ReadonlySet<string>;
+  /** With the edges of nodes whose labels changed. */
+  readonly edges: ReadonlySet<string>;
+  /** The nodes that were deleted, whether or not they exist again. Their edges went with them, and need not be listed. */
+  readonly gone: ReadonlySet<string>;
+};
+
+export type Changes = { nodes: Set<string>; edges: Set<string>; gone: Set<string> };
+
+export const noChanges = (): Changes => ({ nodes: new Set(), edges: new Set(), gone: new Set() });
+
+export const addChanged = (to: Changes, more: Changed): void => {
+  for (const kind of ['nodes', 'edges', 'gone'] as const) {
+    for (const id of more[kind]) {
+      to[kind].add(id);
+    }
+  }
+};
+
+/** Apply changes in order. Returns what they changed. */
+export const applyChanges = (base: BaseGraph, changes: readonly FeedChange[]): Changed => {
+  const changed = noChanges();
+
+  for (const { op, type, id } of changes) {
+    (type === 'node' ? changed.nodes : changed.edges).add(id);
+
+    if (op === 'delete' && type === 'node') {
+      changed.gone.add(id);
+    }
+  }
+
   for (let start = 0; start < changes.length;) {
     const { op } = changes[start];
     let end = start + 1;
@@ -63,9 +94,16 @@ export const applyChanges = (base: BaseGraph, changes: readonly FeedChange[]): v
     }
 
     // `op` picks the method that takes this run of changes.
-    (base[op] as (elements: readonly FeedChange[]) => void)(changes.slice(start, end));
+    const write = base[op] as (elements: readonly FeedChange[]) => readonly string[] | void;
+
+    for (const edge of write(changes.slice(start, end)) ?? []) {
+      changed.edges.add(edge);
+    }
+
     start = end;
   }
+
+  return changed;
 };
 
 /** The error for a message this build does not understand. */

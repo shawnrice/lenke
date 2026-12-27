@@ -7300,8 +7300,8 @@ fn edge_string_id_is_the_unique_external_identity() {
     assert_eq!(num(&n.rows[0][0]), 1.0, "only the first R edge exists");
 }
 
-/// The `ext_to_edge` reverse map of item 615 is APPEND-ONLY: deleting an edge leaves its
-/// entry behind, and liveness is filtered at lookup. So a deleted edge must still be
+/// Deleting an edge leaves its entry in the `ext_to_edge` reverse map of item 615
+/// behind, and liveness is filtered at lookup. So a deleted edge must still be
 /// invisible to `g.E(id)`.
 ///
 /// A mutant that drops the liveness filter (`edge_is_live` → `true`) passes every other
@@ -7336,13 +7336,10 @@ fn a_deleted_edge_is_not_found_by_its_external_id() {
 }
 
 /// Deleting an edge id and INSERTING it again is legal, and the id must then resolve to the
-/// LIVE edge — not to the dead one the append-only map still points at.
-///
-/// This is the one case the map cannot settle by itself, and so the one that justifies
-/// `edge_by_ext`'s fallback scan. The third insert is the test with teeth: a mutant that
-/// deletes the fallback (returning `None` once the mapped eid is dead) still passes the
-/// first two assertions, then ALLOWS a duplicate live edge id — a wrong answer, not a slow
-/// one. The pre-615 scan had no such case to get wrong because it never consulted a map.
+/// LIVE edge — not to the dead one the map pointed at until then (item 3762 moves the entry;
+/// before that a scan found the new edge). The third insert is the test with teeth: a mutant
+/// that leaves the entry where it was ALLOWS a duplicate live edge id — a wrong answer, not
+/// a slow one.
 #[test]
 fn an_edge_id_reinserted_after_a_delete_resolves_to_the_live_edge() {
     let mut store = Builder::default().build();

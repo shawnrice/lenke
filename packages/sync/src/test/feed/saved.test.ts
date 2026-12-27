@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import { createStore, type RustGraph } from '@lenke/native';
 
+import { createSyncEngine } from '../../feed/engine.js';
+import { addChanged, applyChanges, type FeedChange, noChanges } from '../../feed/messages.js';
 import { createSavedCopy, type SavedCopyOptions, userDirectory } from '../../feed/saved.js';
 import { importSnapshotKey, memorySnapshotStorage } from '../../feed/storage.js';
 import { hasLib, newBackend, newStore, shownGraph } from './support.js';
@@ -23,9 +25,11 @@ const keyOf = (byte: number): Promise<CryptoKey> =>
 
 const setup = async () => {
   const file = memorySnapshotStorage();
-  const options: SavedCopyOptions = { userId: 'user-1', key: await keyOf(1), version: '1', file };
+  const changes = memorySnapshotStorage();
+  const files = { main: file, changes };
+  const options: SavedCopyOptions = { userId: 'user-1', key: await keyOf(1), version: '1', files };
 
-  return { file, options, saved: createSavedCopy(options) };
+  return { file, changes, options, saved: createSavedCopy(options) };
 };
 
 (hasLib ? describe : describe.skip)('the saved copy', () => {
@@ -223,7 +227,7 @@ const setup = async () => {
     const read = () => Promise.reject(new Error('no storage here'));
     const { graph, error } = await createSavedCopy({
       ...options,
-      file: { ...memorySnapshotStorage(), read },
+      files: { main: { ...memorySnapshotStorage(), read }, changes: memorySnapshotStorage() },
     }).load(newBackend());
     using _ = graph;
     expect([nodes(graph), (error as Error).message]).toEqual([0, 'no storage here']);
@@ -333,6 +337,285 @@ const fakeOpfs = () => {
 
   return { files, state, storage: { getDirectory: async () => directory('') } };
 };
+
+const T = (id: string, n = 0, labels = ['T']) =>
+  ({ op: 'put', type: 'node', id, labels, properties: { id, n } }) as const;
+
+/** Reads only the first labels, so it must be right before the rest is in. */
+const FIRST =
+  'MATCH (a:T) OPTIONAL MATCH (a)-[r]->(b:T) RETURN a.id AS a, a.n AS n, r.id AS r, b.id AS b ORDER BY a, r';
+
+(hasLib ? describe : describe.skip)('saving only what changed', () => {
+  /** Applies changes and saves them, as the engine does. */
+  const writer =
+    (store: ReturnType<typeof newStore>, saved: ReturnType<typeof createSavedCopy>) =>
+    async (position: number, changes: FeedChange[]): Promise<void> => {
+      const changed = store.base((base) => applyChanges(base, changes));
+      await saved.save(store, position, changed);
+    };
+
+  /** Load, let an engine add the rest, and return what is shown before and after. */
+  const loaded = async (saved: ReturnType<typeof createSavedCopy>, interrupt = false) => {
+    const { graph, position, rest, error } = await saved.load(newBackend());
+    using _ = graph;
+    const early = graph.query(FIRST);
+    const never = new Promise<never>(() => {});
+    const engine = createSyncEngine({
+      store: createStore(graph),
+      position,
+      rest,
+      feed: async function* () {
+        yield await never;
+      },
+      fullCopy: () => {
+        throw new Error('no full copy is needed');
+      },
+      retry: { baseMs: 1 },
+    });
+
+    if (rest && interrupt) {
+      await Promise.resolve();
+      // The rest is then read a second time.
+      graph.base((base) => base.createIndex({ on: 'vertex', kind: 'hash', keys: ['n'] }));
+    }
+
+    for (let i = 0; rest && engine.position === undefined && i < 500; i += 1) {
+      await Bun.sleep(1);
+    }
+
+    const at = engine.position;
+    engine.close();
+
+    return { all: shownGraph(graph), early, position: at, error };
+  };
+
+  test('the main file is written once, and then only the changes', async () => {
+    const { file, changes, options, saved } = await setup();
+    using store = newStore(DATA);
+    const write = writer(store, saved);
+    await write(1, []);
+    const once = await file.read();
+    expect(await changes.read()).toBe(null);
+    store.begin((tx) => tx.query("INSERT (:T {id: 'guess'})"));
+    await write(2, [T('c', 1)]);
+    await write(3, [{ op: 'merge', type: 'node', id: 'c', properties: { n: 2 } }]);
+    await write(4, []); // only the position
+    expect(await file.read()).toEqual(once);
+    const text = new TextDecoder('latin1').decode((await changes.read()) as Uint8Array);
+    expect(text).not.toMatch(/user-1|position|"id"/);
+    using now = store.graph.copyBase();
+    const again = createSavedCopy(options);
+    expect(await loaded(again)).toMatchObject({ all: shownGraph(now), position: 4 });
+
+    // What was loaded is not forgotten by the next save.
+    await writer(store, again)(5, [T('d')]);
+    expect(await file.read()).toEqual(once);
+    using later = store.graph.copyBase();
+    expect(await loaded(createSavedCopy(options))).toMatchObject({
+      all: shownGraph(later),
+      position: 5,
+    });
+  });
+
+  test('all of it is written when anything may have changed, when much did, and when no file is known', async () => {
+    const { file, changes, options, saved } = await setup();
+    using store = newStore(DATA);
+    const write = writer(store, saved);
+    const whole = async (act: () => Promise<void>): Promise<boolean> => {
+      const before = await file.read();
+      await act();
+
+      return !Bun.deepEquals(before, await file.read());
+    };
+    expect(await whole(() => write(1, []))).toBe(true);
+    expect(await whole(() => write(2, [T('c')]))).toBe(false);
+    expect(await whole(() => saved.save(store, 3))).toBe(true);
+    expect(await changes.read()).toBe(null);
+    const many = (from: number, n: number) =>
+      Array.from({ length: n }, (_, i) => T(`m${from + i}`));
+    expect(await whole(() => write(4, many(0, 10_000)))).toBe(false);
+    expect(await whole(() => write(5, many(0, 10_000)))).toBe(false); // the same ones
+    expect(await whole(() => write(6, many(10_000, 1)))).toBe(true);
+    expect(await whole(() => write(7, many(0, 5)))).toBe(false); // counted from there
+    expect(await whole(() => writer(store, createSavedCopy(options))(8, []))).toBe(true);
+    await saved.save(store, 9, noChanges());
+    await write(10, [T('last')]);
+    expect(await changes.read()).not.toBe(null);
+    await saved.delete();
+    expect([await file.read(), await changes.read()]).toEqual([null, null]);
+    expect(await whole(() => write(11, []))).toBe(true);
+  });
+
+  test('a save that fails loses nothing', async () => {
+    const { file, changes, options, saved } = await setup();
+    using store = newStore(DATA);
+    const write = writer(store, saved);
+    const failing = async (storage: typeof file, act: () => Promise<void>): Promise<void> => {
+      const { write: works } = storage;
+      storage.write = () => Promise.reject(new Error('disk full'));
+      expect(await act().catch(String)).toBe('Error: disk full');
+      storage.write = works;
+    };
+    const check = async (position: number): Promise<void> => {
+      using now = store.graph.copyBase();
+      expect(await loaded(createSavedCopy(options))).toEqual({
+        all: shownGraph(now),
+        early: expect.anything(),
+        position,
+        error: undefined,
+      });
+    };
+    await failing(file, () => write(1, [T('c')]));
+    await write(2, []);
+    await check(2);
+    await failing(changes, () => write(3, [T('d')]));
+    await write(4, [T('e')]);
+    await check(4);
+    // The main file is replaced, and the browser ends before the old changes are deleted.
+    const old = (await changes.read()) as Uint8Array;
+    store.base((base) => base.delete({ type: 'node', id: 'e' }));
+    await saved.save(store, 5);
+    await changes.write(old);
+    await check(5);
+    await write(6, [T('f')]);
+    await check(6);
+    // Even if the old changes say that they belong to it.
+    const newest = (await changes.read()) as Uint8Array;
+    const forged = old.slice();
+    forged.set(((await file.read()) as Uint8Array).subarray(5, 17), 17);
+    await changes.write(forged);
+    expect((await loaded(createSavedCopy(options))).error).toMatchObject({
+      code: 'E_INVALID_SHAPE',
+    });
+    await changes.write(newest);
+    // And one that fails to be replaced goes on with the old one.
+    const many = Array.from({ length: 10_001 }, (_, i) => T(`m${i}`));
+    await failing(file, () => write(7, many));
+    expect((await loaded(createSavedCopy(options))).position).toBe(6);
+    await write(8, []);
+    await check(8);
+  });
+
+  test('changes that cannot be used: the main file alone, with the reason', async () => {
+    const { changes, options, saved } = await setup();
+    using store = newStore(DATA);
+    const write = writer(store, saved);
+    await write(1, []);
+    const main = shownGraph(store.graph);
+    await write(2, [T('c')]);
+    const good = (await changes.read()) as Uint8Array;
+
+    for (const first of [undefined, ['T']]) {
+      for (const [bytes, code] of [
+        [good.map((byte, i) => (i === good.length - 1 ? byte ^ 1 : byte)), 'E_INVALID_SHAPE'],
+        [good.map((byte, i) => (i === 5 ? byte ^ 1 : byte)), 'E_INVALID_SHAPE'],
+        [good.slice(0, 40), 'E_INVALID_SHAPE'],
+        [good.map((byte, i) => (i === 17 ? byte ^ 1 : byte)), undefined], // of another main file
+        [good.slice(0, 10), undefined],
+        [new Uint8Array(), undefined],
+      ] as const) {
+        await changes.write(bytes);
+        const { all, position, error } = await loaded(createSavedCopy({ ...options, first }));
+        expect([all, position, (error as { code?: string })?.code]).toEqual([main, 1, code]);
+      }
+    }
+  });
+
+  test('random changes, saves and starts', async () => {
+    const seeds = Number(process.env.LENKE_SAVED_SEEDS ?? 60);
+    const from = Number(process.env.LENKE_SAVED_FROM ?? 0);
+    const seen = { main: 0, changes: 0, relabeled: 0, back: 0 };
+
+    for (let seed = from; seed < from + seeds; seed += 1) {
+      let state = Math.imul(seed + 1, 2654435761) >>> 0 || 1;
+      const below = (n: number): number => {
+        state ^= state << 13;
+        state ^= state >>> 17;
+        state ^= state << 5;
+        state >>>= 0;
+
+        return Math.floor((state / 2 ** 32) * n);
+      };
+      const { file, options } = await setup();
+      let saved = createSavedCopy({ ...options, first: ['T'] });
+      let store = newStore();
+      const change = (): FeedChange[] => {
+        const id = `n${below(8)}`;
+        const labels = [['T'], ['V'], ['T', 'V'], []][below(4)];
+        const has = (node: string) =>
+          store.graph.query('MATCH (n {id: $id}) RETURN n.id', { id: node }).length > 0;
+        const ends = { from: `n${below(8)}`, to: `n${below(8)}` };
+
+        switch (below(8)) {
+          case 0:
+            return [{ op: 'delete', type: 'node', id }];
+          case 1:
+            seen.back += Number(has(id));
+
+            return [{ op: 'delete', type: 'node', id }, T(id, below(9), labels)];
+          case 2:
+            return [T(id, below(9), labels)];
+          case 3:
+            seen.relabeled += Number(has(id));
+
+            return [{ op: 'merge', type: 'node', id, labels }];
+          case 4:
+            return [{ op: 'merge', type: 'node', id, properties: { s: below(9) } }];
+          case 5:
+            return [{ op: 'delete', type: 'edge', id: `e${below(8)}` }];
+          default:
+            return has(ends.from) && has(ends.to)
+              ? [
+                  {
+                    op: 'put',
+                    type: 'edge',
+                    id: `e${below(8)}`,
+                    ...ends,
+                    labels: [['R', 'Q'][below(2)]],
+                    properties: {},
+                  },
+                ]
+              : [];
+        }
+      };
+
+      for (let position = 1; position <= 25; position += 1) {
+        const changed = noChanges();
+
+        for (let i = below(8); i > 0; i -= 1) {
+          const changes = change(); // made before the write, because it looks at the graph
+          addChanged(
+            changed,
+            store.base((base) => applyChanges(base, changes)),
+          );
+        }
+
+        const before = await file.read();
+        await saved.save(store, position, below(8) === 0 ? undefined : changed);
+        seen[Bun.deepEquals(before, await file.read()) ? 'changes' : 'main'] += 1;
+        const start = createSavedCopy({ ...options, first: ['T'] });
+        const { all, early, position: at } = await loaded(start, below(4) === 0);
+        const where = `seed ${seed} position ${position}`;
+        expect(`${where}\n${all}`).toBe(`${where}\n${shownGraph(store.graph)}`);
+        // What reads only the first labels is right before the rest is in.
+        const now = store.graph.query(FIRST);
+        expect([where, at, early]).toEqual([where, position, now]);
+
+        if (below(4) === 0) {
+          using next = store.graph.copyBase();
+          const text = next.toNdjson();
+          store.free();
+          store = newStore(text);
+          saved = start;
+        }
+      }
+
+      store.free();
+    }
+
+    expect(Object.values(seen).every((n) => n > seeds)).toBe(true);
+  }, 60_000);
+});
 
 (hasLib ? describe : describe.skip)('the saved copy in OPFS', () => {
   let opfs: ReturnType<typeof fakeOpfs>;

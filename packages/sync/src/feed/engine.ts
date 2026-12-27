@@ -14,12 +14,16 @@ import {
 } from '../protocol.js';
 import { createCalls, type CallDefinitions } from './calls.js';
 import {
+  addChanged,
   applyChanges,
+  type Changed,
+  type Changes,
   type FeedChange,
   type FeedMessage,
   type FullCopyMessage,
   isFeedMessage,
   isFullCopyMessage,
+  noChanges,
   unknownMessage,
 } from './messages.js';
 import type { SavedCopy, SavedRest } from './saved.js';
@@ -50,8 +54,8 @@ export type SyncEngineOptions = {
    */
   saved?: Pick<SavedCopy, 'save'>;
   /**
-   * Milliseconds from a change to the save that includes it, and so also between saves. Reading the data blocks the worker
-   * for a moment, and an old copy only means more to catch up on. Default 60,000.
+   * Milliseconds from a change to the save that includes it, and so also between saves. An old copy only means more to catch
+   * up on. Default 60,000.
    */
   saveInterval?: number;
   /** Milliseconds a call waits for its answer, unless it sets its own `timeout`. Default 10,000. */
@@ -203,6 +207,8 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
    */
   let moves = 0;
   let savedMoves = 0;
+  /** What changed since the last save. Undefined: anything may have, after a full copy. */
+  let unsaved: Changes | undefined = noChanges();
   let saving: Promise<void> | undefined;
   let saveTimer: unknown;
 
@@ -220,7 +226,9 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
     timers.clear(saveTimer);
     saveTimer = undefined;
     const now = moves;
-    saving = options.saved.save(store, position as number);
+    const changed: Changed | undefined = unsaved;
+    unsaved = noChanges(); // the saved copy has been told, and remembers it if this save fails
+    saving = options.saved.save(store, position as number, changed);
 
     try {
       await saving;
@@ -289,10 +297,18 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
       return;
     }
 
+    let changed = noChanges() as Changed;
+
     try {
-      advance(batch.to, (base) => applyChanges(base, batch.changes));
+      advance(batch.to, (base) => {
+        changed = applyChanges(base, batch.changes);
+      });
     } catch (error) {
       throw unusable(error);
+    }
+
+    if (unsaved) {
+      addChanged(unsaved, changed);
     }
 
     if (batch.changes.length > 0) {
@@ -433,11 +449,17 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
   /** Add the rest of the saved copy, shown in one step at the end. If it cannot be used, a full copy is next. */
   const addRest = async (from: SavedRest): Promise<void> => {
     try {
-      const mine = store.graph.nextBase({ keep: true });
+      const mine = store.graph.nextBase({ keep: true, without: from.newer?.without });
       next = mine;
 
       for await (const lines of from.read()) {
         mine.add(lines);
+        await timers.breathe();
+      }
+
+      // Most are there already, but not the edges to what has just been added.
+      for (const lines of from.newer?.elements() ?? []) {
+        mine.put(lines);
         await timers.breathe();
       }
 
@@ -516,6 +538,7 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
         settles: calls.settledBy(wentBack ? Infinity : to),
         beforeNotify: () => {
           moves += 1;
+          unsaved = undefined;
           position = to; // before any subscriber looks
         },
       });

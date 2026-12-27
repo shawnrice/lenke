@@ -10,6 +10,7 @@ import type { StackedStore, StackedTx } from '@lenke/native';
 
 import { createSyncClient, type SyncClient } from '../../client.js';
 import { createSyncEngine, type SyncEngine } from '../../feed/engine.js';
+import { addChanged, type Changed, noChanges } from '../../feed/messages.js';
 import type { CallOutcome } from '../../protocol.js';
 import { Clock, drain, hasLib, newStore, Server, shown, shownGraph } from './support.js';
 
@@ -85,6 +86,8 @@ class Simulation {
   made: Made[] = [];
   /** What is on disk. */
   saved: { ndjson: Uint8Array; halves: Uint8Array[] | undefined; position: number } | undefined;
+  /** What the engine said has changed since what is on disk. Undefined if it could be anything. */
+  changed: ReturnType<typeof noChanges> | undefined;
   /** What the engine started with, when that was not all. */
   begun: string | undefined;
   /** A save that has read the data and is not on disk yet. */
@@ -120,6 +123,7 @@ class Simulation {
 
   start(): void {
     const { saved } = this;
+    this.changed = saved && noChanges();
     this.store = newStore(saved?.halves?.[0] ?? saved?.ndjson);
     this.begun = saved?.halves && shownGraph(this.store.graph);
 
@@ -154,7 +158,7 @@ class Simulation {
       timers: this.clock,
       saveInterval: 500,
       onError: () => {},
-      saved: { save: (store, position) => this.write(store, position) },
+      saved: { save: (store, position, changed) => this.write(store, position, changed) },
     });
     const host = this.engine.createHost({ send: (m) => this.client.receive(structuredClone(m)) });
     this.client = createSyncClient({ send: (m) => host.receive(structuredClone(m)) });
@@ -433,7 +437,7 @@ class Simulation {
   }
 
   /** The engine saves. The data is read now, and is on disk when the test says so. */
-  write(store: StackedStore, position: number): Promise<void> {
+  write(store: StackedStore, position: number, changed?: Changed): Promise<void> {
     using base = store.graph.copyBase();
     const ndjson = base.toNdjson();
     const labels = ['T'];
@@ -453,6 +457,29 @@ class Simulation {
       this.wrong.push(`saved something else than the data at ${position}`);
     }
 
+    if (changed && this.changed) {
+      addChanged(this.changed, changed);
+    } else {
+      this.changed = undefined;
+    }
+
+    // What is on disk, with only what is said to have changed brought up to date, must be the data.
+    if (this.changed && this.saved) {
+      const { nodes, edges, gone } = this.changed;
+      const newer = store.base((graph) => graph.read({ nodes: [...nodes], edges: [...edges] }));
+      using updated = newStore(this.saved.ndjson);
+      updated.base((graph) => {
+        graph.delete([...edges].map((id) => ({ type: 'edge', id })));
+        graph.delete([...gone].map((id) => ({ type: 'node', id })));
+        graph.put(newer);
+      });
+      this.count('saved the changes');
+
+      if (shownGraph(updated.graph) !== shownGraph(base)) {
+        this.wrong.push(`something else changed than what the save at ${position} was told`);
+      }
+    }
+
     return new Promise((resolve, reject) => {
       const over = (act: () => void) => () => {
         this.writing = undefined;
@@ -461,6 +488,7 @@ class Simulation {
       this.writing = {
         finish: over(() => {
           this.saved = { ndjson, halves, position };
+          this.changed = noChanges();
           resolve();
         }),
         fail: over(() => {
@@ -622,6 +650,7 @@ class Simulation {
         'a guess hidden',
         'sent together',
         'saved with guesses open',
+        'saved the changes',
         'save failed',
         'restart during a save',
         'a rest added',

@@ -21,6 +21,7 @@
 
 use crate::gstr::GStr;
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use crate::store::Store;
 use crate::value::Value;
@@ -108,27 +109,49 @@ impl<'a> Lines<'a> {
             return;
         }
         for a in store.out(from) {
-            let eid = a.eid;
-            if !self.wanted(&[from, a.nbr]) {
-                continue;
+            if self.wanted(&[from, a.nbr]) {
+                self.edge(out, a.eid, from, a.nbr);
             }
-            // An edge carries a type SET in `labels` (first = primary type), like the
-            // TS engine — not a single `type` string.
-            out.push_str("{\"type\":\"edge\",\"id\":");
-            encode_string(out, store.edge_ext_id_ref(eid).unwrap_or(""));
-            out.push_str(",\"from\":");
-            encode_string(out, store.node_ext_id_ref(from).unwrap_or(""));
-            out.push_str(",\"to\":");
-            encode_string(out, store.node_ext_id_ref(a.nbr).unwrap_or(""));
-            out.push_str(",\"labels\":");
-            encode_str_array(out, &store.edge_labels_of_refs(eid));
-            out.push_str(",\"properties\":");
-            encode_object(out, &self.edge_keys, |k| {
-                store.has_edge_prop(eid, k).then(|| store.edge_prop(eid, k))
-            });
-            out.push_str("}\n");
         }
     }
+
+    /// One edge's line.
+    #[inline]
+    fn edge(&self, out: &mut String, eid: u32, from: u32, to: u32) {
+        let store = self.store;
+        // An edge carries a type SET in `labels` (first = primary type), like the
+        // TS engine — not a single `type` string.
+        out.push_str("{\"type\":\"edge\",\"id\":");
+        encode_string(out, store.edge_ext_id_ref(eid).unwrap_or(""));
+        out.push_str(",\"from\":");
+        encode_string(out, store.node_ext_id_ref(from).unwrap_or(""));
+        out.push_str(",\"to\":");
+        encode_string(out, store.node_ext_id_ref(to).unwrap_or(""));
+        out.push_str(",\"labels\":");
+        encode_str_array(out, &store.edge_labels_of_refs(eid));
+        out.push_str(",\"properties\":");
+        encode_object(out, &self.edge_keys, |k| {
+            store.has_edge_prop(eid, k).then(|| store.edge_prop(eid, k))
+        });
+        out.push_str("}\n");
+    }
+}
+
+/// The lines of some elements, by id, nodes first. One that does not exist has no line.
+#[must_use]
+pub fn elements(store: &Store, nodes: &[String], edges: &[String]) -> String {
+    let node_keys = store.prop_keys();
+    let lines = Lines::new(store, &node_keys);
+    let mut out = String::new();
+    for n in nodes.iter().filter_map(|id| store.node_by_ext(id)) {
+        lines.node(&mut out, n);
+    }
+    for e in edges.iter().filter_map(|id| store.edge_by_ext(id)) {
+        if let Some((from, to)) = store.edge_endpoints(e) {
+            lines.edge(&mut out, e, from, to);
+        }
+    }
+    out
 }
 
 /// A part of [`to_ndjson`] of about `max` bytes, starting at `at`, and where the next part starts (`None` after the
@@ -808,9 +831,18 @@ pub fn merge_ndjson(store: &mut Store, text: &str) -> Result<MergeReport, String
     Ok(report)
 }
 
-/// Add an NDJSON document's elements, none of which `store` has yet. An edge's nodes come before it, here or earlier. After
-/// an error some of them have been added.
-pub(crate) fn add_ndjson(store: &mut Store, text: &str) -> Result<(), String> {
+/// Elements of an older document that [`add_ndjson`] passes over, because newer versions of them are already known.
+#[derive(Default)]
+pub(crate) struct Without {
+    pub nodes: HashSet<String>,
+    pub edges: HashSet<String>,
+    /// Nodes that were deleted since, whether or not they exist again. Their edges went with them.
+    pub gone: HashSet<String>,
+}
+
+/// Add an NDJSON document's elements but those in `without`. `store` must not have any of them yet. An edge's nodes come
+/// before it, here or earlier. After an error some of them have been added.
+pub(crate) fn add_ndjson(store: &mut Store, text: &str, without: &Without) -> Result<(), String> {
     let staged = stage_ndjson(text)?;
     let twice = |id: &str| format!("E_INVALID_VALUE: element '{id}' is there twice");
     let check = |labels: &[Cow<'_, str>], props: &[(Cow<'_, str>, Value)]| {
@@ -824,6 +856,9 @@ pub(crate) fn add_ndjson(store: &mut Store, text: &str) -> Result<(), String> {
     let mut lrefs: Vec<&str> = Vec::new();
     let mut prefs: Vec<(&str, Value)> = Vec::new();
     for (id, lsp, psp) in &staged.nodes {
+        if without.nodes.contains(&**id) {
+            continue;
+        }
         let (labels, props) = (span_of(&staged.labels, *lsp), span_of(&staged.props, *psp));
         if store.node_by_ext(id).is_some() {
             return Err(twice(id));
@@ -840,6 +875,10 @@ pub(crate) fn add_ndjson(store: &mut Store, text: &str) -> Result<(), String> {
         let id = id
             .as_ref()
             .ok_or("E_INVALID_VALUE: an edge needs an `id`")?;
+        let gone = |node: &str| without.gone.contains(node);
+        if without.edges.contains(&**id) || gone(from) || gone(to) {
+            continue;
+        }
         if store.edge_by_ext(id).is_some() {
             return Err(twice(id));
         }

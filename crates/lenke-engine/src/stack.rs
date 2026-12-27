@@ -6,7 +6,7 @@
 
 use crate::exec::{Executed, Rows};
 use crate::ir::Plan;
-use crate::ndjson::{field, json_str_array, json_string, params_from_obj, req, Json};
+use crate::ndjson::{field, json_str_array, json_string, params_from_obj, req, Json, Without};
 use crate::store::{validate_label, validate_prop_key, Savepoint, Store};
 use crate::value::Value;
 
@@ -53,8 +53,8 @@ struct NextBase {
     seen: (Vec<bool>, Vec<bool>),
     /// How far the sweep is: edge slots first, then node slots.
     swept: (u32, u32),
-    /// It keeps all that the base had, so there is nothing to sweep.
-    keep: bool,
+    /// It keeps all that the base had, so there is nothing to sweep. Holds what [`next_add`] is to pass over.
+    keep: Option<Without>,
 }
 
 /// What belongs to one store and not to its clones.
@@ -412,7 +412,7 @@ const NO_NEXT: &str =
 
 /// Start preparing a new base. It begins as the base is now, so that what does not differ is not written. With `keep` the
 /// base is only added to.
-pub fn next_begin(store: &mut Store, keep: bool) -> Result<(), String> {
+pub(crate) fn next_begin(store: &mut Store, keep: Option<Without>) -> Result<(), String> {
     let st = stack(store)?;
     st.expect(Phase::Idle, "replacing the base")?;
     st.own = Own::default();
@@ -438,7 +438,7 @@ pub fn next_put(store: &mut Store, items: &[Json]) -> Result<(), String> {
         return Err("E_INVALID_GRAPH_OP: the new base takes no more elements".into());
     }
     for item in items {
-        let Some((node, slot)) = write_element(&mut next.store, item)? else {
+        let Some((node, slot)) = write_element(&mut next.store, item, &mut Vec::new())? else {
             return Err(bad("a new base takes only `put`".into()));
         };
         let seen = if node {
@@ -456,14 +456,15 @@ pub fn next_put(store: &mut Store, items: &[Json]) -> Result<(), String> {
     Ok(())
 }
 
-/// Add NDJSON lines to a new base that keeps what was there. It must have none of these elements yet.
+/// Add NDJSON lines to a new base that keeps what was there. It must have none of these elements yet, other than those it
+/// was begun `without`, which are passed over.
 pub fn next_add(store: &mut Store, text: &str) -> Result<(), String> {
     let own = &mut stack(store)?.own;
     let mut next = own.next.take().ok_or(NO_NEXT)?;
-    if !next.keep {
+    let Some(without) = &next.keep else {
         return Err("E_INVALID_GRAPH_OP: the new base was not begun to add to the old one".into());
-    }
-    crate::ndjson::add_ndjson(&mut next.store, text).map_err(bad)?;
+    };
+    crate::ndjson::add_ndjson(&mut next.store, text, without).map_err(bad)?;
     stack(store)?.own.next = Some(next);
     Ok(())
 }
@@ -472,7 +473,7 @@ pub fn next_add(store: &mut Store, text: &str) -> Result<(), String> {
 pub fn next_sweep(store: &mut Store, slots: u32) -> Result<bool, String> {
     let own = &mut stack(store)?.own;
     let mut next = own.next.take().ok_or(NO_NEXT)?;
-    if next.keep {
+    if next.keep.is_some() {
         own.next = Some(next);
         return Ok(true);
     }
@@ -516,7 +517,9 @@ pub fn next_end(store: &mut Store, settles: &[u64]) -> Result<(), String> {
     let st = stack(store)?;
     st.expect(Phase::Idle, "replacing the base")?;
     let next = st.own.next.take().ok_or(NO_NEXT)?;
-    if !next.keep && next.swept != (next.store.edge_slots(), next.store.node_count() as u32) {
+    if next.keep.is_none()
+        && next.swept != (next.store.edge_slots(), next.store.node_count() as u32)
+    {
         return Err("E_INVALID_GRAPH_OP: the new base has not been swept to its end".into());
     }
     base_begin(store)?;
@@ -548,17 +551,47 @@ pub fn next_free(store: &mut Store) -> Result<(), String> {
 // ------------------------------------------------------ writing the base by id ---
 
 /// Apply `[{op, type, id, …}]` to the base, all or none. `put` replaces an element, `merge` sets only what it is given
-/// and creates what is missing, `delete` removes it (and a node's edges) and accepts one that is already gone.
-pub fn write_elements(store: &mut Store, items: &[Json]) -> Result<(), String> {
+/// and creates what is missing, `delete` removes it (and a node's edges) and accepts one that is already gone. With
+/// `skip_dangling` an edge that names a node that does not exist is left out, and otherwise it is an error.
+///
+/// Returns the edges at nodes whose labels changed. Nothing about them did, but a reader that picks edges by the labels of
+/// their nodes now sees others.
+pub fn write_elements(
+    store: &mut Store,
+    items: &[Json],
+    skip_dangling: bool,
+) -> Result<Vec<String>, String> {
     stack(store)?.expect(Phase::Base, "put(), merge() and delete()")?;
     let mark = store.savepoint();
-    let done = items
-        .iter()
-        .try_for_each(|item| write_element(store, item).map(|_| ()));
+    let mut relabeled = Vec::new();
+    let done = items.iter().try_for_each(|item| {
+        if skip_dangling && dangling(store, item) {
+            return Ok(());
+        }
+        write_element(store, item, &mut relabeled).map(|_| ())
+    });
     if done.is_err() {
         store.rollback_to(mark);
     }
-    done
+    done.map(|()| relabeled)
+}
+
+/// Whether it names an endpoint that does not exist.
+fn dangling(store: &Store, item: &Json) -> bool {
+    let Json::Obj(f) = item else { return false };
+    ["from", "to"]
+        .iter()
+        .any(|end| matches!(field(f, end), Some(Json::Str(id)) if store.node_by_ext(id).is_none()))
+}
+
+/// Some elements of the base as NDJSON, by id, nodes first. One that does not exist is left out.
+pub fn read_elements(
+    store: &mut Store,
+    nodes: &[String],
+    edges: &[String],
+) -> Result<String, String> {
+    stack(store)?.expect(Phase::Base, "read()")?;
+    Ok(crate::ndjson::elements(store, nodes, edges))
 }
 
 fn bad(e: String) -> String {
@@ -569,8 +602,14 @@ fn bad(e: String) -> String {
     }
 }
 
-/// Write one element. For a `put`, whether it is a node, and its slot.
-fn write_element(store: &mut Store, item: &Json) -> Result<Option<(bool, u32)>, String> {
+/// Write one element. For a `put`, which it is without an `op`, whether it is a node, and its slot.
+///
+/// The edges of a node whose labels it changes are added to `relabeled`.
+fn write_element(
+    store: &mut Store,
+    item: &Json,
+    relabeled: &mut Vec<String>,
+) -> Result<Option<(bool, u32)>, String> {
     let Json::Obj(f) = item else {
         return Err(bad("an element must be an object".into()));
     };
@@ -579,7 +618,11 @@ fn write_element(store: &mut Store, item: &Json) -> Result<Option<(bool, u32)>, 
             .and_then(json_string)
             .map_err(|e| bad(format!("element `{k}`: {e}")))
     };
-    let (op, id) = (text("op")?, text("id")?);
+    let op = match field(f, "op") {
+        Some(_) => text("op")?,
+        None => "put".into(),
+    };
+    let id = text("id")?;
     let node = match text("type")?.as_str() {
         "node" => true,
         "edge" => false,
@@ -626,7 +669,7 @@ fn write_element(store: &mut Store, item: &Json) -> Result<Option<(bool, u32)>, 
         props.push(("id".into(), Value::Str(id.as_str().into())));
     }
     if node {
-        let n = write_node(store, &id, labels, &props, put);
+        let n = write_node(store, &id, labels, &props, put, relabeled);
         return Ok(put.then_some((true, n)));
     }
     let end = |k: &str| match field(f, k) {
@@ -645,6 +688,7 @@ fn write_node(
     labels: Option<Vec<String>>,
     props: &[(String, Value)],
     put: bool,
+    relabeled: &mut Vec<String>,
 ) -> u32 {
     let Some(n) = store.node_by_ext(id) else {
         let labels = labels.unwrap_or_default();
@@ -660,6 +704,12 @@ fn write_node(
         }
         for l in want.iter().filter(|l| !have.contains(l)) {
             store.add_label(n, l);
+        }
+        if have.iter().any(|l| !want.contains(l)) || want.iter().any(|l| !have.contains(l)) {
+            let edges = store.out(n).iter().chain(store.inc(n).iter());
+            relabeled.extend(
+                edges.filter_map(|a| store.edge_ext_id_ref(a.eid).map(ToString::to_string)),
+            );
         }
     }
     if put {
@@ -773,6 +823,10 @@ pub fn command(store: &mut Store, input: &str) -> Result<String, RunError> {
         Some(Json::Arr(list)) => list.iter().map(token).collect::<Result<Vec<_>, _>>(),
         _ => Ok(Vec::new()),
     };
+    let ids = |f: &[(String, Json)], k: &str| match field(f, k) {
+        Some(list) => json_str_array(list).map_err(|e| ex(bad(format!("`{k}`: {e}")))),
+        None => Ok(Vec::new()),
+    };
     let none = || "{}".to_string();
     let after = |store: &Store| {
         let list: Vec<String> = hidden(store).iter().map(u64::to_string).collect();
@@ -816,13 +870,32 @@ pub fn command(store: &mut Store, input: &str) -> Result<String, RunError> {
             .map(|()| after(store))
             .map_err(ex),
         op @ ("write" | "nextPut") => match field(f, "elements") {
-            Some(Json::Arr(items)) if op == "write" => write_elements(store, items),
-            Some(Json::Arr(items)) => next_put(store, items),
+            Some(Json::Arr(items)) if op == "write" => {
+                write_elements(store, items, flag("skipDangling")).map(|edges| {
+                    let mut out = "{\"relabeled\":".to_string();
+                    crate::ndjson::encode_str_array(&mut out, &edges);
+                    out.push('}');
+                    out
+                })
+            }
+            Some(Json::Arr(items)) => next_put(store, items).map(|()| none()),
             _ => Err(bad("`elements` must be an array".into())),
         }
-        .map(|()| none())
         .map_err(ex),
-        "nextBegin" => next_begin(store, flag("keep")).map(|()| none()).map_err(ex),
+        "read" => read_elements(store, &ids(f, "nodes")?, &ids(f, "edges")?).map_err(ex),
+        "nextBegin" => {
+            let without = match field(f, "without") {
+                Some(Json::Obj(w)) => Without {
+                    nodes: ids(w, "nodes")?.into_iter().collect(),
+                    edges: ids(w, "edges")?.into_iter().collect(),
+                    gone: ids(w, "gone")?.into_iter().collect(),
+                },
+                _ => Without::default(),
+            };
+            next_begin(store, flag("keep").then_some(without))
+                .map(|()| none())
+                .map_err(ex)
+        }
         "nextSweep" => {
             let slots = match field(f, "slots") {
                 Some(Json::Num(n)) if *n >= 1.0 => *n as u32,

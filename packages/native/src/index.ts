@@ -66,6 +66,7 @@ export {
   type NextBase,
   type StackedGraph,
   type StackedTx,
+  type Without,
 } from './stacked.js';
 export { createStore, inferDeps, type LiveQuery, type StackedStore, type Store } from './store.js';
 // The engine-backed builder + thin ABI shape, re-exported so an out-of-tree host

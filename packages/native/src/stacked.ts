@@ -79,12 +79,29 @@ type OneOrMany<T> = T | readonly T[];
 
 /** What {@link StackedGraph.base}'s callback writes with: the graph without its guesses, and writes by id. */
 export type BaseGraph = RustGraph & {
-  /** Make elements exactly this, whatever they were. An edge whose endpoint does not exist throws. */
-  put: (elements: OneOrMany<ElementData>) => void;
+  /**
+   * Make elements exactly this, whatever they were. They can also be whole NDJSON lines, as {@link read} returns them. An
+   * edge whose endpoint does not exist throws, or with `skipDangling` is left out.
+   *
+   * Returns the edges of nodes whose labels this changed, as `merge` does. They are the same as before, but not to a
+   * reader that picks them by the labels of their nodes.
+   */
+  put: (
+    elements: OneOrMany<ElementData> | Uint8Array,
+    opts?: { skipDangling?: boolean | undefined },
+  ) => readonly string[];
   /** Set only the labels and properties given, creating what is missing. `labels`, when given, replaces them all. */
-  merge: (elements: OneOrMany<ElementPatch>) => void;
+  merge: (elements: OneOrMany<ElementPatch>) => readonly string[];
   /** Delete elements, and a node's edges with it. One that is already gone is skipped. */
   delete: (elements: OneOrMany<{ type: 'node' | 'edge'; id: string }>) => void;
+  /** These elements as they are now, as NDJSON lines, nodes first. One that does not exist is left out. */
+  read: (ids: ElementIds) => Uint8Array;
+};
+
+/** What an older document must not bring back: see {@link StackedGraph.nextBase}. */
+export type Without = ElementIds & {
+  /** Nodes that were deleted since, whether or not they exist again. Their edges went with them. */
+  readonly gone: readonly string[];
 };
 
 /**
@@ -96,7 +113,7 @@ export type BaseGraph = RustGraph & {
  */
 export type NextBase = {
   /** Put some of the elements it is to hold. An edge comes after its nodes. */
-  put: (elements: readonly ElementData[]) => void;
+  put: (elements: readonly ElementData[] | Uint8Array) => void;
   /**
    * Add NDJSON lines, for a base begun with `keep`. It is faster than `put`, and an element that is there already is an
    * error.
@@ -142,9 +159,10 @@ export type StackedGraph = RustGraph & {
   copyBase: () => RustGraph;
   /**
    * Prepare another base. There is one at a time: beginning one drops the one before. With `keep` it is this base plus what
-   * is added, and there is nothing to sweep.
+   * is added, and there is nothing to sweep. `add` then passes over the elements in `without`, and over the edges of its
+   * `gone` nodes, for adding data that is older than changes already made.
    */
-  nextBase: (opts?: { keep?: boolean }) => NextBase;
+  nextBase: (opts?: { keep?: boolean; without?: Without | undefined }) => NextBase;
 };
 
 type Touched = { created: ElementIds; changed: ElementIds; attached: readonly string[] };
@@ -154,6 +172,10 @@ const fail = (message: string): never => {
 };
 
 const decoder = new TextDecoder();
+
+/** NDJSON lines as the items of a JSON array. A newline inside a string is escaped, so the others all end a line. */
+const linesAsItems = (ndjson: Uint8Array): string =>
+  decoder.decode(ndjson).trimEnd().replaceAll('\n', ',');
 
 const watchers = new WeakMap<RustGraph, Set<() => void>>();
 
@@ -335,9 +357,9 @@ export const createStackedGraph = (
 
   let preparing: NextBase | undefined;
 
-  const nextBase = ({ keep = false }: { keep?: boolean } = {}): NextBase => {
+  const nextBase: StackedGraph['nextBase'] = ({ keep = false, without } = {}) => {
     expectIdle('nextBase()');
-    send({ op: 'nextBegin', keep });
+    send({ op: 'nextBegin', keep, without });
     const mine = (what: string): void => {
       if (preparing !== next) {
         fail(`lenke: ${what} is not possible: this base was freed, or another was begun since`);
@@ -501,13 +523,21 @@ export const createStackedGraph = (
   const writeElements = (
     command: 'write' | 'nextPut',
     op: 'put' | 'merge' | 'delete',
-    list: readonly object[],
-  ): void => {
+    list: readonly object[] | Uint8Array,
+    skipDangling = false,
+  ): Uint8Array => {
     let payload: string;
+
+    if (list instanceof Uint8Array) {
+      payload = `{"op":"${command}","skipDangling":${skipDangling},"elements":[${linesAsItems(list)}]}`;
+
+      return backend.stack(liveHandle(graph), payload);
+    }
 
     try {
       payload = JSON.stringify({
         op: command,
+        skipDangling,
         elements: list.map((element) => ({ ...element, op })),
       });
     } catch (error) {
@@ -517,22 +547,37 @@ export const createStackedGraph = (
       });
     }
 
-    backend.stack(liveHandle(graph), payload);
+    return backend.stack(liveHandle(graph), payload);
   };
-  const write = (op: 'put' | 'merge' | 'delete', elements: OneOrMany<object>): void =>
-    writeElements(
+  const write = (
+    op: 'put' | 'merge' | 'delete',
+    elements: OneOrMany<object> | Uint8Array,
+    skipDangling?: boolean,
+  ): readonly string[] => {
+    const reply = writeElements(
       'write',
       op,
-      Array.isArray(elements) ? (elements as readonly object[]) : [elements],
+      Array.isArray(elements) || elements instanceof Uint8Array
+        ? (elements as readonly object[] | Uint8Array)
+        : [elements],
+      skipDangling,
     );
+
+    return (JSON.parse(decoder.decode(reply)) as { relabeled: string[] }).relabeled;
+  };
   const baseGraph = Object.defineProperties(
     {},
     {
       ...Object.getOwnPropertyDescriptors(stacked),
       ...Object.getOwnPropertyDescriptors({
-        put: (elements: OneOrMany<ElementData>) => write('put', elements),
+        put: ((elements, { skipDangling } = {}) =>
+          write('put', elements, skipDangling)) satisfies BaseGraph['put'],
         merge: (elements: OneOrMany<ElementPatch>) => write('merge', elements),
-        delete: (elements: OneOrMany<{ type: string; id: string }>) => write('delete', elements),
+        delete: (elements: OneOrMany<{ type: string; id: string }>) => {
+          write('delete', elements);
+        },
+        read: ({ nodes, edges }: ElementIds) =>
+          backend.stack(liveHandle(graph), JSON.stringify({ op: 'read', nodes, edges })),
       }),
     },
   ) as BaseGraph;

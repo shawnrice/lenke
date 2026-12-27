@@ -153,7 +153,7 @@ Calls: one that succeeds returns a position that includes its effect, and one th
 
 ### Keeping the data in the browser
 
-`createSavedCopy` keeps the confirmed data and its feed position in one encrypted file in OPFS, so a start shows data at once and fetches only what it missed. Load from it, then give it to the engine, which saves to it:
+`createSavedCopy` keeps the confirmed data and its feed position, encrypted, in OPFS, so a start shows data at once and fetches only what it missed. Load from it, then give it to the engine, which saves to it:
 
 ```ts
 const key = await importSnapshotKey(rawKey); // the user's own, delivered at sign-in
@@ -170,16 +170,16 @@ const engine = createSyncEngine({
 });
 ```
 
-- **It is a cache.** If the file is missing, damaged, or from another version, user or key, the graph is empty and the engine takes a full copy. `error` says why, for your logs. It never holds a guess.
+- **It is a cache.** If the main file is missing, damaged, or from another version, user or key, the graph is empty and the engine takes a full copy. `error` says why, for your logs. It never holds a guess.
 - **`first`** is optional: the labels to load before anything else, such as those of the first page. `load` returns once their nodes and the edges among them are there, and the engine adds the rest a few milliseconds at a time. Until it is all in:
   - A live query that reads only those labels is `complete`. Every node in its pattern needs one of them: `(t:Task)-[:IN]->(p:Project)` is complete, while `(t:Task)-[:IN]->(p)` and a path of several hops are not. `graph.readsOnly(query, labels)` tells.
   - A one-shot query that reads more is answered when the rest is in, because its answer has no `complete` to say otherwise.
   - The engine is not connected yet, so calls are refused.
-- **When it saves:** right after a full copy, then at most once per `saveInterval` (a minute), and only if data changed. Closing the last tab does not save, because the browser ends the worker first. That costs a little catching up at the next start. A save that fails goes to `onError` and is tried again.
+- **When it saves:** right after a full copy, then at most once per `saveInterval` (a minute), and only if data changed. A save writes only the elements that changed, to a small second file. After more than 10,000 different ones it writes everything again. Closing the last tab does not save, because the browser ends the worker first. That costs a little catching up at the next start. A save that fails goes to `onError` and is tried again.
 - **`version`** is yours. Change it when a new build cannot use what an old one saved, for example because the server now sends another field on every element.
 - **Indexes are not saved.** Create them after `load`: `graph.base((base) => base.createIndex({ on: 'vertex', kind: 'hash', keys: ['id'] }))`.
 - **Users.** Each user has a directory, `lenke/<hash of the user id>/`. Two tabs signed in as different users also need two workers, so put the hash in the worker's name: `new SharedWorker(url, { name: await userDirectory(userId) })`.
-- **Signing out:** `await engine.save()` if you want the newest data kept, then `engine.close()` and forget the key. The file stays, unreadable without the key, so the next sign-in is quick. `saved.delete()` removes it.
+- **Signing out:** `await engine.save()` if you want the newest data kept, then `engine.close()` and forget the key. The files stay, unreadable without the key, so the next sign-in is quick. `saved.delete()` removes it.
 
 Browsers may delete stored files when space runs out, and Safari does after seven days without a visit. `navigator.storage.persist()`, called from a page, makes that less likely. Where a browser cannot write files from a SharedWorker, every save fails and every start takes a full copy.
 
@@ -193,19 +193,20 @@ Starting from the saved copy, in a worker in Chromium on a Linux desktop. The fi
 | with `first`: the first labels after       | 0.04 s                       | 0.07 s                       |
 | with `first`: everything after             | 0.30 s                       | 0.90 s                       |
 
-A page that has to start the worker as well adds about 0.1 s. A full copy of the smaller graph from a server on the same machine took 1.2 s.
+The changes in the second file add up to 0.04 s to the first labels, and 0.09 s to everything. A page that has to start the worker as well adds about 0.1 s. A full copy of the smaller graph from a server on the same machine took 1.2 s.
 
 Long work is done a few milliseconds at a time, so that tabs are answered in between. A full copy is written out of sight and shown at once when it is whole. What a tab can still notice are the few steps that copy or free the whole graph. The longest wait measured in Chromium:
 
 |                                                         | 100,000 nodes, 250,000 edges | 300,000 nodes, 750,000 edges |
 | ------------------------------------------------------- | ---------------------------- | ---------------------------- |
-| a save, 0.35 s and 1.1 s in all                         | 38 ms                        | 122 ms                       |
+| a save, 2 ms in all, or 35 ms with 9,900 changed        | 15 ms                        | 14 ms                        |
+| a save that writes everything, 0.35 s and 1.1 s in all  | 38 ms                        | 122 ms                       |
 | a full copy, 0.8 s and 1.8 s in all without the network | 23 ms                        | 62 ms                        |
 | 50,000 missed changes, 0.1 s in all                     | 14 ms                        | 7 ms                         |
 | a start with `first`                                    | 30 ms                        | 56 ms                        |
 | a start without it                                      | 194 ms                       | 577 ms                       |
 
-A full copy needs memory for a second graph while it is written, and a save while it runs.
+A full copy needs memory for a second graph while it is written, and so does a save that writes everything.
 
 Applying one server transaction costs what [`base`](../../docs/design/transactions.md#cost) does. A full copy writes only what differs. Messages that arrive together are applied together.
 

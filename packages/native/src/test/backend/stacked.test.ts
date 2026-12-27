@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createFfiEngineBackend } from '../../backend-ffi-engine.js';
 import { createWasmEngineBackend } from '../../backend-wasm-engine.js';
 import type { Backend } from '../../backend.js';
-import { graphFromNdjson } from '../../graph.js';
+import { graphFromNdjson, type RustGraph } from '../../graph.js';
 import { createStackedGraph, type OpenTransaction, type StackedTx } from '../../stacked.js';
 import { createStore } from '../../store.js';
 
@@ -399,6 +399,58 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     expect(code(() => next.add(new Uint8Array()))).toBe('E_INVALID_GRAPH_OP');
     const again = g.nextBase({ keep: true });
     expect(code(() => again.add(copy.toNdjson()))).toBe('E_INVALID_VALUE');
+  });
+
+  test('elements are read by id, and put over older data as they were read', async () => {
+    using g = await make();
+    using old = g.copyBase();
+    g.begin((tx) => tx.query("MATCH (t:Task {id: 't1'}) SET t.n = 99")); // a guess is not read
+    const edge = {
+      type: 'edge' as const,
+      id: 'e',
+      from: 't1',
+      to: 't2',
+      labels: ['R'],
+      properties: { id: 'e' },
+    };
+    const relabeled = g.base((base) => {
+      const text = 'a\n,"é"';
+      base.put([edge, { type: 'node', id: 'x', labels: ['Log'], properties: { text } }]);
+
+      return [
+        base.merge({ type: 'node', id: 't1', properties: { n: 2 } }),
+        base.merge({ type: 'node', id: 't1', labels: ['Done'] }),
+        base.put({ type: 'node', id: 't2', labels: ['Task'], properties: { n: 3 } }),
+      ];
+    });
+    expect(relabeled).toEqual([[], ['e'], []]);
+    const ids = { nodes: ['x', 't1', 't2', 'none'], edges: ['e', 'none'] };
+    const lines = g.base((base) => base.read(ids));
+    expect(lines.filter((byte) => byte === 10).length).toBe(4);
+    using now = g.copyBase();
+    const all = (graph: RustGraph) =>
+      new TextDecoder()
+        .decode(graph.toNdjson())
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { id: string })
+        .sort((a, b) => (a.id < b.id ? -1 : 1));
+
+    using part = createStackedGraph(await load());
+    expect(code(() => part.base((base) => base.put(edge)))).toBe('E_MISSING_VERTEX');
+    part.base((base) => {
+      base.put(new Uint8Array());
+      base.put([{ type: 'node', id: 't1', labels: [] }, edge], { skipDangling: true });
+    });
+    expect([part.vertexCount, part.edgeCount]).toEqual([1, 0]);
+    part.base((base) => base.put(lines));
+    expect(all(part)).toEqual(all(now));
+
+    const next = part.nextBase({ keep: true, without: { ...ids, gone: [] } });
+    next.add(old.toNdjson());
+    next.put(lines);
+    next.swap();
+    expect(all(part)).toEqual(all(now));
   });
 
   test('readsOnly()', async () => {

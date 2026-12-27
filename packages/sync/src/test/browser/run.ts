@@ -250,10 +250,18 @@ const scenarios: [string, () => Promise<void>][] = [
     'the file is in the directory of its user, and is not readable',
     async () => {
       const [, page] = browser.pages();
-      const [[path, text], ...others] = Object.entries(await files(page));
-      assert.deepEqual([path, others], [`lenke/${await userDirectory('ann')}/data.lnkc`, []]);
-      assert.equal(text.slice(0, 4), 'LNKC');
-      assert.ok(!text.includes('task'));
+      const found = Object.entries(await files(page));
+      const dir = `lenke/${await userDirectory('ann')}`;
+      // The rename changed one element, so the save after it did not write everything again.
+      assert.deepEqual(found.map(([path]) => path).sort(), [
+        `${dir}/changes.lnkc`,
+        `${dir}/data.lnkc`,
+      ]);
+
+      for (const [, text] of found) {
+        assert.equal(text.slice(0, 4), 'LNKC');
+        assert.ok(!text.includes('task') && !text.includes('position'));
+      }
     },
   ],
   [
@@ -324,9 +332,10 @@ const scenarios: [string, () => Promise<void>][] = [
       await until('bob', () => seen(bob), online("bob's", "bob's too", 'task 3'));
       assert.deepEqual(await seen(ann), online('unheard', 'while closed', 'guess'));
       const both = await Promise.all(['ann', 'bob'].map(userDirectory));
-      assert.deepEqual(
-        Object.keys(await files(ann)).sort(),
-        both.map((dir) => `lenke/${dir}/data.lnkc`).sort(),
+      await until(
+        'the files',
+        async () => Object.keys(await files(ann).catch(() => ({}))).sort(),
+        both.flatMap((dir) => [`lenke/${dir}/changes.lnkc`, `lenke/${dir}/data.lnkc`]).sort(),
       );
     },
   ],

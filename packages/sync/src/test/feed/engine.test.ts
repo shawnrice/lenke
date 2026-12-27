@@ -6,7 +6,7 @@ import type { ElementData } from '@lenke/native';
 
 import { createSyncClient } from '../../client.js';
 import { createSyncEngine, type SyncEngineOptions } from '../../feed/engine.js';
-import type { FeedMessage, FullCopyMessage } from '../../feed/messages.js';
+import type { Changed, FeedMessage, FullCopyMessage } from '../../feed/messages.js';
 import { createSyncHost } from '../../host.js';
 import type { HostMessage } from '../../protocol.js';
 import { Channel, Clock, drain, hasLib, newStore } from './support.js';
@@ -97,13 +97,20 @@ const manual = () => {
 
 /** A disk whose writes end when the test says so. */
 const manualDisk = () => {
-  const saves: { position: number; resolve: () => void; reject: (e: unknown) => void }[] = [];
+  const saves: {
+    position: number;
+    /** The nodes it was told have changed, or that anything may have. */
+    changed: string[] | 'anything';
+    resolve: () => void;
+    reject: (e: unknown) => void;
+  }[] = [];
 
   return {
     saves,
-    save: (_store: unknown, position: number) =>
+    save: (_store: unknown, position: number, changes?: Changed) =>
       new Promise<void>((resolve, reject) => {
-        saves.push({ position, resolve, reject });
+        const changed = changes ? [...changes.nodes] : 'anything';
+        saves.push({ position, changed, resolve, reject });
       }),
   };
 };
@@ -560,7 +567,7 @@ const setN = (
 
     await t.send({ position: 12, changes: [{ op: 'put', ...node('a', { n: 2 }) }] });
     await t.clock.advance(4000);
-    await t.send({ position: 13, changes: [{ op: 'put', ...node('a', { n: 3 }) }] });
+    await t.send({ position: 13, changes: [{ op: 'put', ...node('b', { n: 3 }) }] });
     expect(disk.saves.length).toBe(1);
     await t.clock.advance(1000);
     expect(disk.saves.map((s) => s.position)).toEqual([10, 13]);
@@ -583,6 +590,8 @@ const setN = (
     await t.clock.advance(20_000);
     await t.engine.save();
     expect(disk.saves.length).toBe(4); // nothing new
+    // Each is told what changed since the one before, whether that worked or not.
+    expect(disk.saves.map((s) => s.changed)).toEqual(['anything', ['a', 'b'], ['a'], []]);
   });
 
   test('saving: on request', async () => {

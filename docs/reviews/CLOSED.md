@@ -134162,6 +134162,30 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3762: BUILT — a save writes only what changed: 2 ms instead of 1.1 s at 300k nodes; and an edge id used again is found without a scan
+
+`createSavedCopy` now has two files. The engine tells each save which elements changed (`applyChanges` returns their ids), and the save writes
+those, as they are now, to `changes.lnkc`: no copy of the graph, and no old versions. Past 10,000 different ones it writes the main file again.
+Chromium, wasm, 300k nodes / 750k edges; "blocked" is the longest wait of a posted message:
+
+| changed since the main file | in all | blocked |
+| --------------------------- | ------ | ------- |
+| 10                          | 2 ms   | 0 ms    |
+| 1,000                       | 5 ms   | 1 ms    |
+| 9,900                       | 35 ms  | 14 ms   |
+| a save of everything        | 800 ms | 38 ms   |
+
+- The last row's 38 ms was measured with this item's script. Item 3759 measured 122 ms for that save, and the README keeps that.
+- **State, not a log of changes.** Putting an element as it is now is right however it got there, so order does not matter and a field written a
+  thousand times is stored once. Two things are not in the state and are recorded: nodes that were deleted (their edges went too, even if the node is
+  back), and the edges of nodes whose labels changed. Without the second, a node that gains a `first` label is shown without its edges by a query
+  that is called complete.
+- **A start pays for it:** with 9,900 changes, up to 40 ms before the first labels are there and 90 ms before everything is.
+- **`Store::edge_by_ext` was O(E) for an id whose first edge is dead**, 2.4 ms each at 250k edges. The feed deletes and adds an edge that moves or
+  changes type, so each later write to it scanned: 3,300 such edges made a start take 11 s. Item 615 had kept that scan to stay right when two edges
+  share an id. Now the map follows the live edge, and only a graph in which two live edges have shared an id scans.
+- **Found, not changed:** `graph.edgeCount` and `vertexCount` count deleted elements whose slot was not reused.
+
 ## Item 3761: BUILT — a start can load the most important labels first: 0.07 s instead of 0.71 s to the first answer at 300k nodes
 
 `createSavedCopy({ first: ['Task'] })` writes a file with two parts, `load()` returns with the first, and the engine adds the rest to `nextBase({ keep: true })`
@@ -134192,7 +134216,7 @@ reconnecting client, exactly-once dedupe for `mutate`, and `onDisconnect`. `exam
 
 ## Item 3759: BUILT — saves and full copies no longer hold the sync worker for 0.5 s and 2.5 s at 300k nodes
 
-The longest wait of a posted message, in Chromium on wasm, 100k nodes / 250k edges and 300k / 750k: save 38 and 122 ms, full copy 23 and 62 ms,
+The longest wait of a posted message, in Chromium on wasm, 100k nodes / 250k edges and 300k / 750k: save 38 and 122 ms (~~every save~~ only one that writes everything, item 3762), full copy 23 and 62 ms,
 50,000 missed changes 14 and 7 ms (it was one block of 92).
 
 - **Full copy:** `nextBase()` writes it to a clone of the base in parts, with no undo log, and swaps the stores. Epochs move only for what differs. It
