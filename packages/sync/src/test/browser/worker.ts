@@ -2,11 +2,11 @@
 import { createStore } from '@lenke/native';
 import { createWasmEngineBackend } from '@lenke/native/wasm-engine';
 
-import { createFeedEngine } from '../../feed/engine.js';
+import { createSyncEngine } from '../../feed/engine.js';
 import type { FeedMessage, FullCopyMessage } from '../../feed/messages.js';
 import { createSavedCopy } from '../../feed/saved.js';
+import { importSnapshotKey } from '../../feed/storage.js';
 import { serveSharedWorker } from '../../port.js';
-import { importSnapshotKey } from '../../snapshot.js';
 
 // A real app gets the key at sign-in, over the port. The name is only a short way to pass it in a test.
 const { userId, keyByte } = JSON.parse((globalThis as unknown as { name: string }).name) as {
@@ -54,7 +54,7 @@ const boot = async () => {
     console.error(error);
   }
 
-  return createFeedEngine({
+  return createSyncEngine({
     store: createStore(graph),
     position,
     saved,

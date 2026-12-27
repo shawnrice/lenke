@@ -6,7 +6,7 @@ import { connectSharedWorker, type ClientLiveQuery, type SyncClient } from '@len
 import { StrictMode, useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import { CLUSTERS } from '../datagen.ts';
+import { CLUSTERS, STATUSES } from '../datagen.ts';
 import { type GraphEdge, ServiceGraph } from './ServiceGraph.tsx';
 
 // ---------------------------------------------------------------------------
@@ -31,14 +31,10 @@ const worker = new SharedWorker(new URL('../worker.ts', import.meta.url), {
 // re-running its standing queries forever) and a `replay()` on bfcache revival.
 const client: SyncClient = connectSharedWorker(worker);
 
-const STATUSES = ['healthy', 'degraded', 'down'] as const;
-
 // Epoch dependency tokens: the labels/props whose changes must re-run this
 // query. `cluster` is included because the query filters on it (`WHERE s.cluster
-// = $cluster`) — a reassignment must re-run the standing query, even though
-// `cluster` is an immutable partition key in this demo. The demand-fill *scope*
-// (which cluster) rides the query's own `$cluster` param, which the worker's
-// keyed `services` collection reads directly.
+// = $cluster`): a reassignment must re-run the standing query, even though no
+// service moves in this demo.
 const deps = ['Service', 'name', 'tier', 'status', 'cluster'];
 
 const useLive = (live: ClientLiveQuery) => useSyncExternalStore(live.subscribe, live.getSnapshot);
@@ -94,25 +90,30 @@ const compareCol = (a: unknown, b: unknown, kind: ColKind): number => {
 // views
 // ---------------------------------------------------------------------------
 
-const StatusBar = () => {
-  // Reactive, poll-free: the host pushes `status` on every queue/connectivity
-  // change and the client wakes onStatus subscribers — straight into
-  // useSyncExternalStore, no interval.
-  const status = useSyncExternalStore(client.onStatus, client.getStatus);
+// Reactive, poll-free: the worker pushes its status whenever the connection or
+// the number of calls without an outcome changes.
+const useStatus = () => useSyncExternalStore(client.onStatus, client.getStatus);
 
-  // A `status` message only arrives while the worker→server link is up, so no status
-  // yet means "not connected" — the server may not be running. (A plain client can't
-  // observe its own transport dying; a reconnecting client's `connected()` would.)
-  if (!status) {
+const StatusBar = () => {
+  const status = useStatus();
+
+  if (status?.stopped) {
+    return <p style={{ color: '#b91c1c' }}>out of date, reload: {status.stopped.message}</p>;
+  }
+
+  if (!status?.connected) {
     return (
       <p style={{ fontFamily: 'monospace', color: '#b45309' }}>
-        connecting… (if this persists, start the server too — <code>npm run dev</code> runs both)
+        not connected, so read-only (if this persists, start the server too —{' '}
+        <code>npm run dev</code> runs both)
       </p>
     );
   }
 
   return (
-    <p style={{ fontFamily: 'monospace' }}>connected · {status.pendingWrites} unsynced change(s)</p>
+    <p style={{ fontFamily: 'monospace' }}>
+      connected · {status.pendingWrites} unconfirmed change(s)
+    </p>
   );
 };
 
@@ -204,6 +205,23 @@ const ServiceTable = ({ cluster }: { cluster: string }) => {
     [snap.rows],
   );
 
+  // Nothing can be changed without a server to decide about it.
+  const connected = useStatus()?.connected === true;
+  const [failure, setFailure] = useState<string | null>(null);
+
+  // The change shows in every tab before the server has answered. If the call
+  // fails, the worker has taken it back by the time we hear of it.
+  const setStatus = async (sid: string, name: string, status: string): Promise<void> => {
+    setFailure(null);
+    const outcome = await client.run('setStatus', { sid, status }).outcome;
+
+    if (!outcome.ok) {
+      setFailure(
+        `The status of ${name} was not saved (${outcome.reason}): ${outcome.error.message}`,
+      );
+    }
+  };
+
   const [selected, setSelected] = useState<string | null>(null);
   // Default to most-depended-on first: the services whose failure hurts most.
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: 'callers', dir: -1 });
@@ -229,6 +247,7 @@ const ServiceTable = ({ cluster }: { cluster: string }) => {
   return (
     <>
       {!snap.complete && <p>loading {cluster}…</p>}
+      {failure && <p style={{ color: '#b91c1c' }}>{failure}</p>}
       {impacted.size > 0 && (
         <p style={{ color: '#b91c1c', fontFamily: 'monospace' }}>
           ⚠ {impacted.size} service(s) impacted by a downstream outage — set a service to{' '}
@@ -282,14 +301,8 @@ const ServiceTable = ({ cluster }: { cluster: string }) => {
                 <td>
                   <select
                     value={String(row['s.status'])}
-                    onChange={(e) =>
-                      // Optimistic: the push updates every tab before the
-                      // server ever acks; offline it queues.
-                      void client.mutate(
-                        'MATCH (s:Service) WHERE s.sid = $sid SET s.status = $status',
-                        { sid, status: e.target.value },
-                      )
-                    }
+                    disabled={!connected}
+                    onChange={(e) => void setStatus(sid, String(row['s.name']), e.target.value)}
                   >
                     {STATUSES.map((s) => (
                       <option key={s}>{s}</option>
@@ -333,15 +346,15 @@ const App = () => {
       >
         <p style={{ marginTop: 0 }}>
           A live map of a microservice fleet — every node is a service, every edge a{' '}
-          <code>CALLS</code> dependency. It's a vertical slice of a <strong>local-first</strong> app
-          built on <strong>lenke</strong>:
+          <code>CALLS</code> dependency. It's a vertical slice of an app built on{' '}
+          <strong>lenke</strong>:
         </p>
         <ul style={{ margin: '0 0 4px' }}>
           <li>
             The whole graph lives in a <strong>SharedWorker</strong> (one embedded lenke store for
-            all your tabs). An authoritative Node server holds the source of truth; the worker{' '}
-            <strong>demand-fills</strong> each cluster the first time you open it, then keeps a warm
-            in-memory copy.
+            all your tabs). An authoritative Node server holds the source of truth; the worker takes
+            a <strong>full copy</strong> once, then follows the server's <strong>feed</strong> of
+            changes.
           </li>
           <li>
             The table and the graph are <strong>live GQL queries</strong> — they re-render
@@ -351,9 +364,9 @@ const App = () => {
           </li>
           <li>
             Change a service's <strong>status</strong> and the edit is <strong>optimistic</strong>:
-            it updates every open tab instantly, replicates to the server, and queues offline. Set
-            one to <code>down</code> to watch its blast radius spread through the graph in real
-            time.
+            it shows in every open tab at once, and is taken back if the server refuses it. Without
+            a connection the map is read-only. Set one to <code>down</code> to watch its blast
+            radius spread through the graph in real time.
           </li>
         </ul>
       </section>

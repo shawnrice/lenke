@@ -1,18 +1,18 @@
-# service map — a local-first vertical slice
+# service map — a vertical slice
 
 A small but complete lenke application: a live **service-dependency map**. ~240
 services across 4 clusters, `CALLS` edges between them, and one editable
 `status` column. It is deliberately small — a bare HTML `<table>`, no UI library
 — because the app itself isn't the point. The point is the **plumbing**: this one
 feature is threaded through every layer lenke offers, so you can read one repo
-and see how the pieces compose into a real local-first app.
+and see how the pieces compose into a real app.
 
 Concretely, the same status edit travels:
 
 ```
-React tab  ──►  sync client  ──►  SharedWorker (wasm store + sync engine)  ──►  WebSocket  ──►  Node server (native store)
-    ▲                                      │
-    └──────────── live push ◄──────────────┘   (and to every other open tab)
+React tab  ──►  sync client  ──►  SharedWorker (wasm store + sync engine)  ──►  HTTP  ──►  Node server (native store)
+    ▲                                      │      ▲                                              │
+    └──────────── live push ◄──────────────┘      └─────────── feed of changes ◄─────────────────┘
 ```
 
 ## What it demonstrates
@@ -20,12 +20,13 @@ React tab  ──►  sync client  ──►  SharedWorker (wasm store + sync en
 - **One in-memory graph store, queried with GQL and Gremlin** — no database.
 - **Live queries**: the UI _subscribes_ to a standing query and is pushed a new
   result only when that result actually changes, instead of re-fetching.
-- **The same sync host over two transports** — a `MessagePort` between tab and
-  worker, and a `WebSocket` between worker and server. A socket is structurally
-  a port, so both ends run the identical host.
-- **Local-first**: optimistic edits apply instantly, survive a page reload via an
-  OPFS snapshot, and replicate to the server when it's reachable — offline is
-  just "the socket isn't up yet," not a separate code path.
+- **An authoritative server**: the worker takes a full copy once, then follows the
+  server's feed of changes. Nothing else writes confirmed data.
+- **Optimistic edits**: an edit shows in every tab at once, as a guess on top of the
+  confirmed data, and is taken back if the server refuses it.
+- **A saved copy**: with a user's key, the confirmed data is kept in OPFS, encrypted, so
+  the next visit starts from it even without a server, read-only. The demo has no
+  login and so no key; the e2e suite passes one.
 - **Both Rust reach-paths**: the browser runs the engine as **WebAssembly**; the
   server runs it as the **native N-API addon** — same core, same queries.
 
@@ -38,20 +39,19 @@ bun install
 bun run --cwd ../../packages/native build:wasm     # → lenke_engine.wasm  (browser)
 bunx nx build @lenke/node                          # → native addon     (server)
 
-bun run dev       # runs BOTH the ws server and vite; open the printed URL
+bun run dev       # runs BOTH the server and vite; open the printed URL
 ```
 
-`dev` starts the WebSocket server _and_ the Vite dev server together — the app
-is inert without the server, because each cluster's rows are demand-filled by
-querying it. (Need them apart? `bun run server` and `bun run frontend` run each
-half on its own.)
+`dev` starts the server _and_ the Vite dev server together: the
+app is inert without the server, because all of its data comes from it. (Need them
+apart? `bun run server` and `bun run frontend` run each half on its own.)
 
 Open it in Chrome first — it leans on `SharedWorker` and OPFS.
 
 Two ways to check it without clicking around:
 
-- `bun run smoke` — spawns the real Node server and drives it with a protocol
-  client over a real socket (no browser). Fast; covers the server + protocol.
+- `bun run smoke` — spawns the real Node server and reads the full copy and the
+  feed, and makes calls, the way the worker does (no browser).
 - `bun run e2e` — `bunx playwright install chromium` once, then this boots the
   server + vite and drives the slice in a real Chromium. It's the only harness
   that exercises the browser-only paths: the SharedWorker, the wasm engine,
@@ -67,14 +67,10 @@ Two ways to check it without clicking around:
    per-row **blast radius** button lists the affected callers explicitly. Sort
    the table by `← callers` to find the services whose failure hurts most, and
    drag nodes in the graph to untangle it.
-2. **Demand-fill.** Switch to a cluster you haven't opened. It renders
-   `loading…` first (the subscription's result is marked incomplete), the worker
-   fetches just that cluster from the server, the rows arrive, and it flips to
-   complete. Data is loaded lazily, per cluster, on first view.
-3. **Pull the cable.** Kill the server (Ctrl-C in terminal 1). Edits still apply
-   instantly and the status bar counts the unsynced changes. Reload the tab
-   _while still offline_ — the OPFS snapshot warm-boots the store with your
-   queued edits intact. Restart the server and the queue drains to zero.
+2. **Pull the cable.** Kill the server (Ctrl-C). The map still answers every query,
+   and the statuses cannot be changed. Start the server again: the worker connects by
+   itself. The demo's server keeps its changes in memory, so after a restart it tells
+   the worker that it is too far behind, and the worker takes a new full copy.
 
 ## How it's built
 
@@ -83,9 +79,9 @@ Four files, one per layer. Read them in this order.
 ### `src/main.tsx` — the tab
 
 A React view over a **sync client**. It creates one `SharedWorker` for the origin
-and a `createSyncClient` that talks to it over `worker.port`. Views subscribe to
-live queries through `useSyncExternalStore`, so a component re-renders exactly
-when its query's snapshot changes — nothing polls.
+and a sync client that talks to it (`connectSharedWorker`). Views subscribe to live
+queries through `useSyncExternalStore`, so a component re-renders exactly when its
+query's snapshot changes — nothing polls.
 
 A subscription declares its **dependency tokens** (`['Service', 'status', …]`) —
 the labels and property keys whose mutation must re-run it. A `status` flip
@@ -102,28 +98,20 @@ right, so it's here rather than hidden.
 
 One lenke store per origin, shared by every tab. It owns:
 
-- **The graph** — a `createStore` over the **wasm** backend.
-- **A snapshot store** (`createSnapshotStore`, OPFS-backed) — warm-boots the
-  store on load and persists the store + pending write queue on a debounce, so a
-  reload (even offline) comes back where you left off.
-- **The sync engine** (`createSyncEngine`) — holds the optimistic write queue and
-  the **demand-fill collections**. One `services` collection is `key`ed on
-  `cluster`, so the engine tracks completeness and lazy-loading _per cluster
-  value_, reading the value straight off each subscription's `$cluster` param.
-- **The server link** (`createReconnectingClient`) — a reconnecting WebSocket
-  that re-dials with back-off and re-subscribes on reconnect. Loaders are
-  one-shot `query`s against it; write-back is `mutate`. While it's down, writes
-  simply stay queued.
-- **One host per tab** — the SharedWorker's `connect` event hands over a
-  `MessagePort` per tab, and each gets its own `engine.createHost`. This is the
-  identical one-host-per-connection shape the server uses for sockets.
+- **The graph** — a `createStore` over a stacked graph on the **wasm** backend:
+  confirmed data, with unconfirmed changes on top.
+- **The saved copy** (`createSavedCopy`) — OPFS, if there is a key.
+- **The sync engine** (`createSyncEngine`) — follows the feed, connects again after a
+  drop, and makes the one call there is, `setStatus`: `apply` shows the change,
+  `send` asks the server for it.
+- **One host per tab** — `serveSharedWorker` gives each tab its own, and closes it when
+  the tab goes away.
 
 ### `server.ts` — the authoritative server
 
-The whole fleet in an embedded lenke store — here on the **native N-API addon**,
-the fast production Node path — with one `createSyncHost` per WebSocket. This is
-the payoff of the transport symmetry: the _same_ `createSyncHost` that sits
-behind the worker's `postMessage` serves TCP sockets here, unchanged. ~45 lines.
+The whole fleet in an embedded lenke store, on the **native N-API addon**, and the three
+endpoints a sync engine needs: `GET /feed`, `GET /copy` and `POST /set-status`. A server
+over Postgres would have the same three.
 
 ### `datagen.ts` — the fixture
 
@@ -141,10 +129,9 @@ to seed both the server store and the tests. No lenke concepts — just data.
   pushes only when the snapshot reference actually changes. The grid subscribes
   with a row `key`, so a single status flip ships one changed cell (`patch`), not
   the whole cluster.
-- **Offline is the default, not a mode.** Optimistic writes land in a durable,
-  version-gated queue; the OPFS snapshot carries that queue across reloads; the
-  reconnecting client replays it when the socket returns. There is no "offline
-  branch" — the socket just isn't settling yet.
+- **The server decides.** The browser's copy is a cache, so there is nothing to merge
+  and nothing to lose: a call that fails is taken back, and anything missed arrives
+  through the feed.
 - **Injection-safe by construction.** GQL values are sent as `params` and bind to
   already-parsed slots — they never touch the query parser. Gremlin has no engine
   param binding, so its values are escaped through the `` gremlin`…` `` tag /

@@ -6,19 +6,13 @@
  * - {@link createSyncClient} — the client registry the UI consumes
  *   (dedupe, refcounts, stable `useSyncExternalStore`-ready snapshots).
  * - {@link createReconnectingClient} — the same client with connection
- *   lifecycle: re-dial with back-off, re-subscribe on reconnect, park writes
- *   while offline (durability still belongs to the engine's write-back queue).
- * - {@link createFeedEngine} — follows an authoritative server's feed, over a
- *   stacked store: a call shows its change at once and takes it back if it fails.
- * - {@link createSyncEngine} — the sync loop between store and network:
- *   per-collection completeness, demand-fill loaders, push ingestion, and the
- *   optimistic write-back queue. `engine.createHost()` wires a host into it.
- *
- * Persistence for the feed engine is {@link createSavedCopy}: the confirmed data and
- * its feed position, in OPFS. For the older engine:
- * {@link createSnapshotStore} (the OPFS snapshot, warmth only) and
- * {@link openWriteJournal} (the pending-write journal, which is truth). That
- * engine stays persistence-agnostic: hydrate the store, hand it the journal.
+ *   lifecycle: re-dial with back-off, re-subscribe on reconnect, park requests
+ *   while offline.
+ * - {@link createSyncEngine} — keeps a stacked store in step with an
+ *   authoritative server's feed: a call shows its change at once and takes it
+ *   back if it fails. `engine.createHost()` serves a tab.
+ * - {@link createSavedCopy} — keeps the engine's confirmed data and its feed
+ *   position in OPFS, so that a start does not need a full copy.
  */
 
 export {
@@ -32,18 +26,9 @@ export {
 } from './client.js';
 export {
   createSyncEngine,
-  type CollectionDefinition,
-  type CollectionScope,
-  type CollectionState,
-  type SyncWrite,
   type SyncEngine,
   type SyncEngineOptions,
-} from './engine.js';
-export {
-  createFeedEngine,
-  type FeedEngine,
-  type FeedEngineOptions,
-  type FeedStatus,
+  type SyncStatus,
 } from './feed/engine.js';
 export {
   createSavedCopy,
@@ -51,15 +36,10 @@ export {
   type SavedCopyOptions,
   userDirectory,
 } from './feed/saved.js';
+export { importSnapshotKey, memorySnapshotStorage, type SnapshotStorage } from './feed/storage.js';
 export type { CallDefinition, CallDefinitions } from './feed/calls.js';
 export type { FeedChange, FeedMessage, FullCopyMessage } from './feed/messages.js';
 export { createSyncHost, type SyncHost, type SyncHostOptions } from './host.js';
-export {
-  createWriteLog,
-  type WriteLog,
-  type WriteLogEntry,
-  type WriteLogOptions,
-} from './writelog.js';
 export {
   createDedupRegistry,
   type DedupOptions,
@@ -91,33 +71,6 @@ export {
   type ReconnectingConnection,
 } from './reconnect.js';
 export {
-  decodeJournal,
-  encodeJournal,
-  openWriteJournal,
-  type RestoredJournal,
-  type WriteJournal,
-  type WriteJournalOptions,
-} from './journal.js';
-export {
-  createSnapshotStore,
-  decodeSnapshot,
-  encodeSnapshot,
-  graphFromSnapshot,
-  importSnapshotKey,
-  memorySnapshotStorage,
-  opfsStorage,
-  peekHeader,
-  readSnapshot,
-  type Snapshot,
-  type SnapshotCrypto,
-  type SnapshotExpectation,
-  type SnapshotHeader,
-  type SnapshotSaveMeta,
-  type SnapshotStore,
-  type SnapshotStorage,
-} from './snapshot.js';
-export {
-  applySchemaOp,
   isClientMessage,
   isHostMessage,
   runWrite,
@@ -133,11 +86,10 @@ export {
   type ResultMessage,
   type RowPatch,
   type RowsMessage,
-  type SchemaOp,
   type StatusMessage,
   type SubscribeMessage,
   type SyncMessage,
+  type SyncWrite,
   type UnsubscribeMessage,
   type WireError,
 } from './protocol.js';
-export { applySchema, type ApplySchemaOptions } from './schema.js';

@@ -13,12 +13,11 @@
  *   fresh host if a bye'd port speaks again ({@link servePort}).
  *
  * {@link serveSharedWorker} wires `self.onconnect` to {@link servePort} for
- * every connecting tab and (given the upstream link) broadcasts status on
- * connectivity flips — collapsing the whole worker-side `onconnect` block.
+ * every connecting tab — collapsing the whole worker-side `onconnect` block.
  */
 
 import { createSyncClient, type SyncClient, type SyncClientOptions } from './client.js';
-import type { SyncEngine } from './engine.js';
+import type { SyncEngine } from './feed/engine.js';
 import type { SyncHost } from './host.js';
 
 /** The sentinel a tab posts so the worker tears its host down promptly. */

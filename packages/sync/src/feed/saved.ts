@@ -19,8 +19,8 @@ import {
   type StackedStore,
 } from '@lenke/native';
 
-import type { SnapshotStorage } from '../snapshot.js';
 import { isPosition } from './messages.js';
+import type { SnapshotStorage } from './storage.js';
 import { realTimers } from './stream.js';
 
 const MAGIC = [0x4c, 0x4e, 0x4b, 0x43]; // "LNKC"
@@ -174,7 +174,7 @@ const gzip = async (parts: Iterable<Uint8Array<ArrayBuffer>>): Promise<ArrayBuff
   return result;
 };
 
-/** A user's saved copy. Give it to `createFeedEngine`, which saves to it, and start from its `load()`. */
+/** A user's saved copy. Give it to `createSyncEngine`, which saves to it, and start from its `load()`. */
 export const createSavedCopy = ({
   userId,
   key,

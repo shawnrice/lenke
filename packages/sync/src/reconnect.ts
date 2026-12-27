@@ -18,12 +18,10 @@
  *   `replay` re-sends it once reconnected, and the original promise settles on
  *   the eventual answer.
  *
- * **This assumes a durable engine sits behind it.** The manager gives you
- * at-least-once delivery (a write whose ack was lost on a dying socket replays
- * and may apply twice); exactly-once needs server-side request-id dedupe, a
- * protocol concern this layer does not own. The persisted write-back queue that
- * makes an outage lossless lives in {@link createSyncEngine}, not here — this is
- * connection lifecycle, not durability.
+ * The manager gives you at-least-once delivery: a write whose ack was lost on a
+ * dying socket replays and may apply twice, unless the host has a `dedup`
+ * registry. Parked writes are in memory only. This is connection lifecycle, not
+ * durability.
  *
  * ```ts
  * const client = createReconnectingClient({
@@ -73,11 +71,8 @@ export type ReconnectingClientOptions = {
    */
   retry?: { baseMs?: number; maxMs?: number };
   /**
-   * This client's stable identity, passed through to the inner client. Crucial for
-   * multiplayer over a reconnecting transport: the SAME `clientId` re-attaches on
-   * every re-dial, so the host's origin-skip and write-stream dedupe hold ACROSS a
-   * reconnect (a re-sent write isn't echoed back as if from a new peer). Omit for a
-   * per-connection random id (fine for a pure read/live-query client).
+   * This client's stable identity, passed through to the inner client, by which the
+   * host dedupes a write that is sent again after a reconnect. Omit for a random one.
    */
   clientId?: string;
   /**
@@ -89,9 +84,8 @@ export type ReconnectingClientOptions = {
 };
 
 /**
- * The client surface plus connectivity. Includes the full CDC/multiplayer surface
- * — `clientId`, `subscribeWrites`, `onDisconnect` — which survive reconnect via the
- * manager's internal {@link SyncClient.replay}, so multiplayer + reconnect compose.
+ * The client surface plus connectivity. All of it survives a reconnect, via the
+ * manager's internal {@link SyncClient.replay}.
  * `receive` and `replay` are absent by design: the manager owns the transport, so
  * inbound messages and re-emits are driven internally, never by the caller.
  */
@@ -103,8 +97,6 @@ export type ReconnectingClient = Pick<
   | 'gremlin'
   | 'mutate'
   | 'mutateGremlin'
-  | 'pushWrite'
-  | 'subscribeWrites'
   | 'onDisconnect'
   | 'getStatus'
   | 'onStatus'
@@ -234,11 +226,6 @@ export const createReconnectingClient = (
     gremlin: inner.gremlin,
     mutate: inner.mutate,
     mutateGremlin: inner.mutateGremlin,
-    pushWrite: inner.pushWrite,
-    // The CDC surface — writes subscription + presence teardown. Both live on the
-    // long-lived inner client and re-emit on reconnect via replay(), so a
-    // multiplayer app keeps its cross-client stream and presence across drops.
-    subscribeWrites: inner.subscribeWrites,
     onDisconnect: inner.onDisconnect,
     getStatus: inner.getStatus,
     onStatus: inner.onStatus,

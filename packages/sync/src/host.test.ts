@@ -582,4 +582,26 @@ suite('@lenke/sync host · protocol v1', () => {
     expect(past.rows).toEqual([]);
     expect(past.complete).toBe(true);
   });
+
+  test('the cleanup writes run when the connection closes, and other clients see it', () => {
+    const store = newStore();
+    const sent: HostMessage[] = [];
+    const watcher = createSyncHost(store, { send: (m) => sent.push(m) });
+    const host = createSyncHost(store, { send: () => {} });
+    watcher.receive({
+      type: 'subscribe',
+      sub: 's',
+      query: 'MATCH (p:Presence) RETURN p.sid',
+      deps: ['Presence'],
+    });
+    host.receive({
+      type: 'onDisconnect',
+      writes: [{ text: 'NOT VALID GQL' }, { text: 'MATCH (p:Presence) DETACH DELETE p' }],
+    });
+    host.receive({ type: 'mutate', req: 'm', text: "INSERT (:Presence {sid: 'x'})" });
+    expect((sent.at(-1) as RowsMessage).rows).toHaveLength(1);
+
+    host.close(); // the bad one does not stop the good one
+    expect((sent.at(-1) as RowsMessage).rows).toEqual([]);
+  });
 });

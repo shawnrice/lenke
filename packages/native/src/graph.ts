@@ -90,11 +90,9 @@ export type TaggedTemporal = Readonly<Record<`@${string}`, string>>;
  * invariant / index (or an index drop). These are set up via the programmatic API
  * ({@link RustGraph.createUniqueConstraint} …), so this union is the serializable
  * form: {@link applySchemaOp} applies one to a graph, {@link RustGraph.dumpSchema}
- * reads them all back out. `@lenke/sync` rides them over the CDC log so a replica
- * stays schema-in-lock-step, and the snapshot codec persists them for cold boot.
+ * reads them all back out, to keep beside an NDJSON dump, which holds only data.
  * (`defineNode`/`defineEdge` are NOT here: they bind a label to a host-side JS
- * validator, which isn't engine state and can't be serialized — their *writes*
- * replicate instead.)
+ * validator, which isn't engine state and can't be serialized.)
  */
 export type SchemaOp =
   | { op: 'createVertexIndex'; key: string }
@@ -122,8 +120,7 @@ export type SchemaOp =
 
 /**
  * Apply one {@link SchemaOp} to a graph by calling the matching declaration
- * method — the inverse of {@link RustGraph.dumpSchema}, and the single dispatch
- * shared by CDC replay (`@lenke/sync`) and snapshot cold-boot. Any throw (e.g.
+ * method — the inverse of {@link RustGraph.dumpSchema}. Any throw (e.g.
  * existing data already violates the constraint) surfaces to the caller.
  */
 export const applySchemaOp = (g: RustGraph, s: SchemaOp): void => {
@@ -763,17 +760,16 @@ export type RustGraph = {
    * The full active schema as replayable {@link SchemaOp}s — constraints,
    * validators, invariants, and indexes — in a deterministic order. The read side
    * of the `create*` declarations (their inverse): feed each back through
-   * {@link applySchemaOp} to reconstruct the schema on another graph. This is how
-   * the snapshot codec persists schema alongside the graph data, so a cold boot
-   * restores the constraints/validators/indexes that can't be derived from data.
+   * {@link applySchemaOp} to reconstruct the schema on another graph, since
+   * NDJSON holds only data.
    * `defineNode`/`defineEdge` are NOT here — a host-side JS validator isn't engine
    * state.
    */
   dumpSchema: () => SchemaOp[];
   /**
    * The distinct values of property `key` across the vertices the most recent
-   * committed write touched — that write's content-derived **value-scope**, for CDC
-   * interest routing (`lastWriteScope('room')` → `{ scopes: ['42'], open: false }`
+   * committed write touched — that write's content-derived **value-scope**, for
+   * routing changes to those who need them (`lastWriteScope('room')` → `{ scopes: ['42'], open: false }`
    * right after a write into room 42). `open` is the fail-open flag: `true` when the
    * write also touched an element with no derivable scope (an edge change, or a node
    * missing `key`), meaning the write is relevant to ALL scopes. A subscriber to

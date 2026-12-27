@@ -1,8 +1,7 @@
 // The Gremlin write path — the twin of the GQL one. Reads were already
 // bilingual (liveGremlin / lang:'gremlin'); these prove a mutation can travel as
-// Gremlin end to end: host applies it, it notifies standing queries, the client
-// escapes values safely through `mutateGremlin`, and the engine queues a
-// `lang:'gremlin'` write upstream. Run: bun test packages/sync/src/gremlin-write.test.ts
+// Gremlin end to end: host applies it, it notifies standing queries, and the
+// client escapes values safely through `mutateGremlin`. Run: bun test packages/sync/src/gremlin-write.test.ts
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 
@@ -10,7 +9,6 @@ import { createStore, graphFromNdjson, type Store } from '@lenke/native';
 import { createFfiEngineBackend } from '@lenke/native/ffi-engine';
 
 import { createSyncClient, type SyncClient } from './client.js';
-import { createSyncEngine, type SyncEngineOptions, type SyncWrite } from './engine.js';
 import { createSyncHost } from './host.js';
 import type { HostMessage } from './protocol.js';
 
@@ -52,31 +50,15 @@ const newStore = (): Store => {
   return store;
 };
 
-const until = async (check: () => boolean): Promise<void> => {
-  for (let i = 0; i < 500; i += 1) {
-    if (check()) {
-      return;
-    }
-
-    await new Promise((r) => {
-      setTimeout(r, 2);
-    });
-  }
-
-  throw new Error('until(): condition never became true');
-};
-
-/** Engine + one client wired through engine.createHost (mirrors engine.test's helper). */
-const connect = (opts: Omit<SyncEngineOptions, 'store'> = {}) => {
+/** One client on a host. */
+const connect = () => {
   const store = newStore();
-  const engine = createSyncEngine({ store, ...opts });
   let deliver: (m: unknown) => void = () => {};
-  const host = engine.createHost({ send: (m) => deliver(m) });
+  const host = createSyncHost(store, { send: (m) => deliver(m) });
   const client: SyncClient = createSyncClient({ send: (m) => host.receive(m) });
   deliver = (m) => client.receive(m);
-  host.sendStatus();
 
-  return { store, engine, host, client };
+  return { store, client };
 };
 
 const names = (rows: readonly Record<string, unknown>[]): unknown[] =>
@@ -150,58 +132,6 @@ suite('@lenke/sync · gremlin write path', () => {
     expect(rows).toHaveLength(1);
   });
 
-  test('engine.mutate(lang:gremlin) applies locally and queues a gremlin write upstream', async () => {
-    const store = newStore();
-    const pushed: SyncWrite[] = [];
-    const engine = createSyncEngine({
-      store,
-      upstream: {
-        push: async (w) => {
-          pushed.push(w);
-        },
-      },
-    });
-
-    const before = store.graph.vertexCount;
-    engine.mutate("g.addV('Person').property('name', 'x')", undefined, 'gremlin');
-
-    expect(store.graph.vertexCount).toBe(before + 1); // optimistic local apply
-    await until(() => pushed.length === 1);
-    expect(pushed[0]).toEqual({ text: "g.addV('Person').property('name', 'x')", lang: 'gremlin' });
-  });
-
-  test('a gremlin write replicates upstream AS gremlin (worker → wire → server)', async () => {
-    // The full replication chain: a worker-side engine queues a Gremlin write,
-    // upstream.push forwards it through a wire client (with its lang), and the
-    // server-side host runs it through the Gremlin engine — not as GQL.
-    const serverStore = newStore();
-    let deliver: (m: unknown) => void = () => {};
-    const serverHost = createSyncHost(serverStore, { send: (m) => deliver(m) });
-    const wire: SyncClient = createSyncClient({ send: (m) => serverHost.receive(m) });
-    deliver = (m) => wire.receive(m);
-
-    const workerStore = newStore();
-    const pushed: SyncWrite[] = [];
-    const engine = createSyncEngine({
-      store: workerStore,
-      upstream: {
-        push: async (w) => {
-          pushed.push(w);
-          await wire.mutate(w.text, w.params, w.lang); // the bridge forwards lang
-        },
-      },
-    });
-
-    engine.mutate("g.addV('Person').property('name', 'replicated')", undefined, 'gremlin');
-
-    await until(() => serverStore.graph.vertexCount === 2); // seed + the replicated vertex
-    expect(pushed[0]?.lang).toBe('gremlin');
-    const rows = serverStore.graph.query('MATCH (p:Person) WHERE p.name = $n RETURN p.name', {
-      n: 'replicated',
-    });
-    expect(rows).toHaveLength(1);
-  });
-
   test('client.mutate rejects a gremlin write carrying params', async () => {
     const { client } = connect();
 
@@ -209,24 +139,5 @@ suite('@lenke/sync · gremlin write path', () => {
     expect(
       client.mutate("g.addV('Person').property('name', $n)", { n: 'x' }, 'gremlin'),
     ).rejects.toThrow('no param binding');
-  });
-
-  test('a collection loader can materialize its scope with a gremlin write', async () => {
-    const { client } = connect({
-      collections: {
-        people: {
-          labels: ['Person'],
-          load: async (): Promise<SyncWrite[]> => [
-            { text: "g.addV('Person').property('name', 'loaded')", lang: 'gremlin' },
-          ],
-        },
-      },
-    });
-
-    const live = client.liveQuery('MATCH (p:Person) RETURN p.name', { deps: ['Person'] });
-    live.subscribe(() => {});
-
-    await until(() => live.getSnapshot().complete && live.getSnapshot().rows.length === 2);
-    expect(names(live.getSnapshot().rows)).toEqual(['loaded', 'local']);
   });
 });

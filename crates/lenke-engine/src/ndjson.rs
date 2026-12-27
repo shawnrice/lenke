@@ -650,8 +650,7 @@ fn stage_ndjson_threads(text: &str, threads: u32) -> Result<StagedNdjson<'_>, St
     stage_lines(text, 0)
 }
 
-/// What a [`merge_ndjson`] applied vs. skipped — so a caller (the sync demand-fill
-/// path) can surface anything that did not land cleanly. Empty skip/phantom lists
+/// What a [`merge_ndjson`] applied vs. skipped — so a caller can surface anything that did not land cleanly. Empty skip/phantom lists
 /// mean a clean merge. Mirrors the TS engine's `MergeReport`.
 #[derive(Default)]
 pub struct MergeReport {
@@ -672,7 +671,7 @@ pub struct MergeReport {
 /// explicit id is skipped; an undeclared edge endpoint is created as a bare vertex
 /// and reported as a phantom; explicit edge ids are preserved. An id-less edge is
 /// always inserted (it has no identity to dedup on). Schema lines (constraints)
-/// are applied if present. This is the bulk demand-fill path — NOT an upsert; the
+/// are applied if present. NOT an upsert; the
 /// keyed upsert is GQL `_MERGE`.
 pub fn merge_ndjson(store: &mut Store, text: &str) -> Result<MergeReport, String> {
     let staged = stage_ndjson(text)?;

@@ -9,11 +9,9 @@ import { existsSync } from 'node:fs';
 import { createStore, graphFromNdjson } from '@lenke/native';
 import { createFfiEngineBackend } from '@lenke/native/ffi-engine';
 
-import { createSyncClient } from './client.js';
 import { createSyncHost } from './host.js';
 import type { HostMessage } from './protocol.js';
 import { createReconnectingClient } from './reconnect.js';
-import { createWriteLog, type WriteLog } from './writelog.js';
 
 const LIB_EXTENSIONS: Partial<Record<NodeJS.Platform, string>> = { darwin: 'dylib', win32: 'dll' };
 const LIB_EXT = LIB_EXTENSIONS[process.platform] ?? 'so';
@@ -73,10 +71,7 @@ suite('createReconnectingClient', () => {
   // A controllable transport: each connection gets a fresh host over the shared
   // store (exactly the per-socket-host topology a server runs). `cut()` drops
   // the live connection, which triggers the manager's re-dial.
-  const makeTransport = (
-    store: ReturnType<typeof createStore>,
-    opts?: { syncOpen?: boolean; writeLog?: WriteLog },
-  ) => {
+  const makeTransport = (store: ReturnType<typeof createStore>, opts?: { syncOpen?: boolean }) => {
     let liveClosed: (() => void) | null = null;
     let liveHost: ReturnType<typeof createSyncHost> | null = null;
     let allow = true; // when false, every dial fails to open (a held outage)
@@ -96,7 +91,6 @@ suite('createReconnectingClient', () => {
       connects++;
       const host = createSyncHost(store, {
         send: (m: HostMessage) => queueMicrotask(() => received(m)),
-        writeLog: opts?.writeLog,
       });
       liveHost = host;
       liveClosed = closed;
@@ -226,51 +220,31 @@ suite('createReconnectingClient', () => {
     client.close();
   });
 
-  test('the CDC write stream + clientId survive a reconnect (multiplayer + reconnect)', async () => {
+  test('the clientId and the cleanup writes survive a reconnect', async () => {
     const store = newStore();
-    // The CDC stream needs a shared op log across every per-connection host.
-    const writeLog = createWriteLog();
-    const t = makeTransport(store, { writeLog });
+    const t = makeTransport(store);
     const client = createReconnectingClient({
       connect: t.connect,
       retry: { baseMs: 1, maxMs: 5 },
       clientId: 'me',
     });
+    const present = (): number => store.graph.query('MATCH (p:Presence) RETURN p.sid').length;
 
-    // clientId is part of the reconnect client's public surface.
     expect(client.clientId).toBe('me');
-
-    // A second, independent client on the same server — the "other player".
-    const box: { c?: ReturnType<typeof createSyncClient> } = {};
-    const otherHost = createSyncHost(store, {
-      send: (m) => queueMicrotask(() => box.c?.receive(m)),
-      writeLog,
-    });
-    box.c = createSyncClient({ send: (m) => queueMicrotask(() => otherHost.receive(m)) });
-    const other = box.c;
-
     await until(() => client.connected(), 'first open');
+    client.onDisconnect([{ text: 'MATCH (p:Presence) DETACH DELETE p' }]);
+    await client.mutate("INSERT (:Presence {sid: 'me'})");
+    expect(present()).toBe(1);
 
-    // Subscribe to the CDC stream on the reconnecting client (the widened surface).
-    const seen: string[] = [];
-    client.subscribeWrites((w) => seen.push(...w.map((x) => x.text)));
-    // onDisconnect is exposed too — registering ephemeral teardown must not throw.
-    client.onDisconnect([{ text: "MATCH (p:Presence {sid: 'me'}) DETACH DELETE p" }]);
-
-    // The other player's write arrives on the reconnecting client's CDC stream.
-    await other.mutate("INSERT (:Person {name: 'carol'})");
-    await until(() => seen.length === 1, 'first cross-client write');
-
-    // Drop + auto-reconnect; replay() must re-subscribe the write stream from the cursor.
-    t.cut();
-    await until(() => !client.connected(), 'offline');
+    t.cut(); // the first host runs the cleanup
+    await until(() => present() === 0, 'gone after the first drop');
     await until(() => client.connected(), 'reconnect');
 
-    // A write AFTER the reconnect still reaches the stream — proving replay
-    // re-subscribed it (this is exactly "multiplayer + reconnect together").
-    await other.mutate("INSERT (:Person {name: 'dave'})");
-    await until(() => seen.length === 2, 'cross-client write after reconnect');
-    expect(seen).toEqual(["INSERT (:Person {name: 'carol'})", "INSERT (:Person {name: 'dave'})"]);
+    await client.mutate("INSERT (:Presence {sid: 'me'})");
+    expect(present()).toBe(1);
+
+    t.cut(); // the second host knows it only because replay sent it again
+    await until(() => present() === 0, 'gone after the second drop');
 
     client.close();
   });

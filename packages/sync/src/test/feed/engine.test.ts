@@ -5,7 +5,7 @@ import { describe, expect, test } from 'bun:test';
 import type { ElementData } from '@lenke/native';
 
 import { createSyncClient } from '../../client.js';
-import { createFeedEngine, type FeedEngineOptions } from '../../feed/engine.js';
+import { createSyncEngine, type SyncEngineOptions } from '../../feed/engine.js';
 import type { FeedMessage, FullCopyMessage } from '../../feed/messages.js';
 import { createSyncHost } from '../../host.js';
 import type { HostMessage } from '../../protocol.js';
@@ -21,14 +21,14 @@ const node = (id: string, properties: Record<string, unknown> = {}): ElementData
 const COPY: FullCopyMessage[] = [{ elements: [node('a', { n: 1 }), node('b')] }, { position: 10 }];
 
 /** An engine over scripted copies and hand-fed feeds. Unless told otherwise it is connected, at position 10. */
-const start = async (opts: Partial<FeedEngineOptions> & { copies?: FullCopyMessage[][] } = {}) => {
+const start = async (opts: Partial<SyncEngineOptions> & { copies?: FullCopyMessage[][] } = {}) => {
   const { copies = [COPY], ...rest } = opts;
   const clock = new Clock();
   const store = newStore();
   const feeds: { after: number; signal: AbortSignal; channel: Channel<FeedMessage> }[] = [];
   const errors: string[] = [];
   let taken = 0;
-  const engine = createFeedEngine({
+  const engine = createSyncEngine({
     store,
     feed: (after, { signal }) => {
       const channel = new Channel<FeedMessage>();

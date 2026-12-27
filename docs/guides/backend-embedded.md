@@ -70,7 +70,7 @@ const dump = store.graph.toNdjson(); // Uint8Array — persist to disk/blob
 const store2 = createStore(graphFromNdjson(backend, dump));
 ```
 
-The OPFS/encryption snapshot tooling in `@lenke/sync` is browser-oriented; on a server, `toNdjson` / `graphFromNdjson` is the round-trip. (The service-map server doesn't persist at all — it regenerates its fleet each boot.)
+`createSavedCopy` in `@lenke/sync` is for browsers; on a server, `toNdjson` / `graphFromNdjson` is the round-trip. (The service-map server doesn't persist at all — it regenerates its fleet each boot.)
 
 ## Multi-tenancy
 
@@ -91,7 +91,7 @@ function storeFor(tenantId: string): Store {
 
 Each `Graph`/`Store` is fully self-contained — a mutation on one can't reach another (`clone()` makes the same guarantee explicit). lenke ships no registry, pool, or "tenant" concept; the `Map<tenantId, Store>` above is the whole pattern.
 
-Note the distinction from _per-connection_ isolation: the service-map server keeps one shared graph and a protocol **host per socket** — every connection sees the same data. That's connection fan-out, not tenant isolation. For tenant isolation you want one graph per tenant, as above.
+Note the distinction from _per-connection_ isolation: the service-map server keeps one shared graph and one open feed per browser — every connection sees the same data. That's connection fan-out, not tenant isolation. For tenant isolation you want one graph per tenant, as above.
 
 ## Memory
 

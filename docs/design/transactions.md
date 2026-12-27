@@ -40,7 +40,7 @@ transactional writes pays nothing.
 
 **Events** buffer during a transaction and dispatch as one batch on commit
 (discarded on rollback), preserving the "an emitted event == a committed write"
-contract that React reactivity and the sync `WriteLog`/CDC rely on. A buffered
+contract that React reactivity relies on. A buffered
 event captures its reactive tokens at buffer time, because a removal evicts the
 element before the event dispatches at commit.
 

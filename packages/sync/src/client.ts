@@ -64,7 +64,6 @@ import {
   type RowsMessage,
   type SyncWrite,
   type WireError,
-  type WritesMessage,
 } from './protocol.js';
 
 /** What a standing query currently knows. Stable reference between pushes. */
@@ -104,9 +103,7 @@ export type SyncClient = {
   /**
    * This client's stable identity — the `clientId` option verbatim, or the
    * random default generated when it was omitted. Threaded into every `mutate`
-   * and `subscribeWrites` for exactly-once dedupe and origin-skip. Read it to
-   * **persist a generated default** (e.g. to `localStorage`) so a later
-   * `createSyncClient` can pass it back and keep origin-skip across a restart.
+   * for exactly-once dedupe.
    */
   readonly clientId: string;
   /** Feed one inbound (already-parsed) host message. Unknown tags are ignored. */
@@ -140,12 +137,6 @@ export type SyncClient = {
        * `ORDER BY` so the page is stable.
        */
       window?: { offset: number; limit: number };
-      /**
-       * Demand-fill priority hint (default 0). Higher-priority subscriptions'
-       * loads run first when they contend for the engine's load concurrency —
-       * a user-facing query can jump ahead of background prefetches.
-       */
-      priority?: number;
     },
   ) => ClientLiveQuery;
   /**
@@ -172,9 +163,7 @@ export type SyncClient = {
   /**
    * Apply a mutation; resolves on `ack ok`, rejects with the coded error. GQL
    * by default (values ride `params`). `lang: 'gremlin'` sends the text as a
-   * Gremlin mutation — this is the replication bridge's seam (`upstream.push`
-   * forwards a queued `SyncWrite`'s language here so a Gremlin write doesn't
-   * degrade to GQL on the wire); for hand-written Gremlin prefer
+   * Gremlin mutation; for hand-written Gremlin prefer
    * {@link SyncClient.mutateGremlin}, which escapes interpolated values.
    */
   mutate: (text: string, params?: QueryParams, lang?: 'gql' | 'gremlin') => Promise<void>;
@@ -191,27 +180,15 @@ export type SyncClient = {
     (traversal: TemplateStringsArray, ...subs: readonly GremlinLiteral[]): Promise<void>;
   };
   /**
-   * Replicate a whole queued {@link SyncWrite} upstream — the drop-in for a
-   * sync engine's `upstream.push`, so `upstream: { push: client.pushWrite }` is
-   * the entire wiring. It forwards the write's `text`, `params`, AND `lang`
-   * together, so a Gremlin write can't lose its language and silently degrade
-   * to GQL on the wire (the exact footgun of hand-calling
-   * `mutate(w.text, w.params)` and forgetting the third argument). A local
-   * bulk `ndjson` load is never replicated, so passing one is a programming
-   * error and rejects.
-   */
-  pushWrite: (write: SyncWrite) => Promise<void>;
-  /**
    * Make a call that the worker registered under `name`. Its change shows at once, through live queries, and is removed
    * if the call does not succeed. `args` must be plain data. A call already waits for earlier ones that touch the same
    * elements; `after` names any others it must wait for.
    */
   run: (name: string, args?: unknown, opts?: { after?: readonly string[] }) => ClientCall;
   /**
-   * The host's last `status` message, if any. Carries `pendingWrites` (the
-   * write-back backlog). It intentionally does NOT report connectivity: a status
-   * message only arrives while the wire is up, so a bound client can never see it
-   * flip to offline — use {@link createReconnectingClient}'s `connected()` /
+   * The host's last `status` message, if any. Its `connected` is about the
+   * host's own server, not about this client's transport: a status message only
+   * arrives while that is up — use {@link createReconnectingClient}'s `connected()` /
    * `onConnectivity()` for outage detection.
    */
   getStatus: () => ClientStatus | null;
@@ -225,34 +202,8 @@ export type SyncClient = {
   /** Live wire-subscription count — for tests and debugging. */
   subscriptionCount: () => number;
   /**
-   * Opt into the CDC write stream: `onWrites` receives every OTHER client's
-   * committed writes, in order, to hand to a local optimistic engine's `ingest`
-   * — so cross-client changes appear locally without re-querying. Returns an
-   * unsubscribe. `onResync` (optional) fires when the server's op log has moved
-   * past this client's cursor (a long disconnect): the local write-stream is
-   * stale and the app should cold-boot from a fresh snapshot. `onIngestError`
-   * (optional) fires when handing a batch to `onWrites` throws — the batch is
-   * isolated so it can't wedge the transport, but ingest isn't atomic yet
-   * so a partial apply means the app should cold-boot to re-sync.
-   * Survives reconnect (resumes from the last cursor via {@link replay}).
-   */
-  subscribeWrites: (
-    onWrites: (writes: readonly SyncWrite[]) => void,
-    opts?: {
-      onResync?: () => void;
-      onIngestError?: (error: unknown, writes: readonly SyncWrite[]) => void;
-      /**
-       * Value-scope filter — only receive writes whose content-derived scope
-       * intersects these values (e.g. `['42']` for room 42), so a many-room app
-       * replicates just this client's rooms. Requires the host to be configured
-       * with a `scopeKey`. Survives reconnect (re-sent via {@link replay}).
-       */
-      scopes?: readonly string[];
-    },
-  ) => () => void;
-  /**
    * Register ephemeral cleanup writes — run by the host when this connection
-   * closes (and broadcast over the CDC stream), so a presence node vanishes for
+   * closes, so a presence node vanishes for
    * everyone on disconnect. Presence itself is a normal `mutate` (an `_MERGE`
    * upsert); this is just the teardown, e.g. `[{ text: 'MATCH (p:Presence {sid:
    * $s}) DETACH DELETE p', params: { s } }]`. Re-registering replaces; survives
@@ -263,8 +214,8 @@ export type SyncClient = {
    * Re-emit every active subscription and every unanswered one-shot over the
    * current transport. A reconnect manager calls this once a fresh connection
    * is open: subscribes are idempotent (the host replaces by `sub` id), reads
-   * re-run harmlessly, and writes replay at-least-once (host/engine dedupe is
-   * the deferred protocol concern). Pending promises are untouched — they
+   * re-run harmlessly, and writes replay at-least-once (give the host a
+   * `dedup` registry to apply them exactly once). Pending promises are untouched — they
    * settle when the replayed request is answered.
    */
   replay: () => void;
@@ -288,15 +239,9 @@ export type SyncClientOptions = {
    */
   maxInactiveQueries?: number;
   /**
-   * A **stable identity for this client**, threaded into every `mutate` and
-   * `subscribeWrites` message. The host uses it two ways: to dedupe a re-sent
-   * write (exactly-once) and — crucially — for **origin-skip**, so the CDC
-   * stream never echoes your own writes back to you. Supply a durable value
-   * (persisted per device/tab) to keep origin-skip working **across a
-   * reconnect**: a fresh host re-learns which origin is "you" from this id, so
-   * writes you made before the drop aren't replayed to you as if foreign. If
-   * omitted, a random per-instance id is generated — unique, but it changes on
-   * every `createSyncClient`, so it can't survive a process restart.
+   * A **stable identity for this client**, threaded into every `mutate` message,
+   * where the host uses it to dedupe a re-sent write (exactly-once). If omitted,
+   * a random per-instance id is generated.
    */
   clientId?: string;
 };
@@ -452,8 +397,6 @@ type Entry = {
   lang?: 'gql' | 'gremlin';
   /** Windowed read (keyless GQL only), retained for replay. */
   window?: { offset: number; limit: number };
-  /** Demand-fill priority hint, retained so {@link SyncClient.replay} re-emits it. */
-  priority?: number;
   /** Current rows by canonical key — the base each keyed diff is applied onto. */
   rowsByKey?: Map<string, Row>;
   snapshot: ClientSnapshot;
@@ -512,11 +455,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
   let nextId = 0;
   // A stable per-client id — makes each mutate `req` globally unique so the
   // server can dedupe a re-sent write (exactly-once) across a reconnect, where
-  // the connection (and per-connection counters) would otherwise reset. It's
-  // ALSO the origin-skip key: an explicit `clientId` persisted by the caller
-  // keeps the host filtering out our own writes across a reconnect (a fresh host
-  // re-learns "us" from it). Omitted → a random per-instance id (unique, but
-  // reborn on every construction, so origin-skip resets on a process restart).
+  // the connection (and per-connection counters) would otherwise reset.
   const clientId =
     options.clientId ??
     (globalThis as { crypto?: { randomUUID?: () => string } }).crypto?.randomUUID?.() ??
@@ -525,7 +464,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
   // deliberately not the durable `clientId`. It scopes the server's exactly-once
   // window: replay within this session reuses it (so a re-sent write still
   // dedupes), while a restart gets a fresh one. Without that, a client that
-  // persists `clientId` — which it should, for origin-skip — and restarts its
+  // persists `clientId` and restarts its
   // counter would re-issue sequence 1, 2, 3… and have its NEW writes silently
   // dropped as duplicates of the previous session's.
   const epoch =
@@ -542,8 +481,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
   // E_RESOURCE_EXHAUSTED instead of having its ids silently evicted.
   let ackedThrough = 0;
   // Resolved-but-not-yet-contiguous sequences (a later write acked before an
-  // earlier one — the host NACKs individually, and applies route through an async
-  // queue, so gaps and reordering are both normal).
+  // earlier one — the host NACKs individually, so gaps and reordering are both normal).
   const resolvedAhead = new Set<number>();
 
   const resolveSeq = (seq: number | undefined): void => {
@@ -561,16 +499,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
   let status: ClientStatus | null = null;
   const statusListeners = new Set<() => void>();
 
-  // CDC write stream: the handler that ingests other clients' writes, the
-  // last-applied op cursor (retained across reconnects to resume via `replay`),
-  // and the cold-boot hook for when the server's log has moved past the cursor.
-  let writeHandler: ((writes: readonly SyncWrite[]) => void) | undefined;
-  let writeResync: (() => void) | undefined;
-  let writeIngestError: ((error: unknown, writes: readonly SyncWrite[]) => void) | undefined;
-  let writeCursor = 0;
-  let writesSubscribed = false;
-  // Value-scope filter for the CDC stream (retained so `replay` re-sends it).
-  let writeScopes: readonly string[] | undefined;
   // Ephemeral cleanup writes registered for this connection (presence teardown);
   // re-sent on reconnect so the fresh host runs them when THAT connection drops.
   let disconnectWrites: readonly SyncWrite[] | undefined;
@@ -606,11 +534,9 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
       lang?: 'gql' | 'gremlin';
       /** Keyless GQL only: fetch a `slice(offset, offset+limit)` page; scroll by re-subscribing with a new window. */
       window?: { offset: number; limit: number };
-      priority?: number;
     },
   ): ClientLiveQuery => {
-    // Deps are semantically a SET (epoch gating sums them; collection matching
-    // is membership), so sort them for the signature: two consumers declaring
+    // Deps are semantically a SET (epoch gating takes the highest), so sort them for the signature: two consumers declaring
     // the same tokens in different orders share one entry. Sorted HERE only —
     // `canonical` must keep arrays ordered in general, because array-valued
     // params are order-significant values. `null` (recompute-always) stays
@@ -646,7 +572,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
       key: opts.key,
       lang: opts.lang,
       window: opts.window,
-      priority: opts.priority,
       snapshot: INITIAL,
       listeners: new Set(),
       handle: {
@@ -704,7 +629,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
         key: opts.key,
         lang: opts.lang,
         window: opts.window,
-        priority: opts.priority,
       });
     };
 
@@ -791,21 +715,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
       send(msg);
     });
 
-  const pushWrite = (write: SyncWrite): Promise<void> => {
-    if (write.ndjson) {
-      // A bulk ndjson batch is a local demand-fill load, not a user mutation —
-      // it never enters the upstream queue. Reaching here means one was routed
-      // to replication by mistake; fail loud rather than send an empty `text`.
-      return Promise.reject(
-        new LenkeError('lenke: a bulk ndjson load is never replicated upstream', {
-          code: ErrorCode.InvalidGraphOp,
-        }),
-      );
-    }
-
-    return mutate(write.text, write.params, write.lang);
-  };
-
   // Apply a keyed diff (patch / remove / order) onto the entry's retained rows.
   // Unchanged rows keep their object identity, so React list reconciliation
   // skips them — including across a reconnect, where the fresh host re-pushes
@@ -862,54 +771,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
     settle(entry, { rows, complete: msg.complete ?? true, version: msg.version });
   };
 
-  // Apply a CDC `writes` batch: cold-boot on a resync/gap/reorder, skip a
-  // stale/duplicate, otherwise advance the cursor and ingest. Split out of
-  // `receive` to keep that dispatcher's branching in check.
-  const handleWrites = (msg: WritesMessage): void => {
-    if (msg.resync) {
-      // The op log moved past us: adopt the resume point and cold-boot.
-      writeCursor = msg.cursor;
-      writeResync?.();
-
-      return;
-    }
-
-    // Idempotence guard: a batch at or below the cursor was already applied (a
-    // duplicate, or a stale echo from before a reconnect). Skip it; never regress.
-    if (msg.cursor <= writeCursor) {
-      return;
-    }
-
-    // Gap/reorder guard: `from` is the cursor this batch contiguously follows. If
-    // it doesn't match ours, a live-tail message was lost or delivered out of
-    // order (a non-FIFO transport / reordered send) — applying it would silently
-    // skip the missing writes, so cold-boot instead. `from === undefined` (an
-    // older host) disables the check, keeping the prior in-order assumption.
-    if (msg.from !== undefined && msg.from !== writeCursor) {
-      writeCursor = msg.cursor;
-      writeResync?.();
-
-      return;
-    }
-
-    // Advance even on an empty batch (own-origin cursor ticks) so a later resume
-    // asks from the right place — and PAST a failed batch (a poison op is usually
-    // deterministic, so holding the cursor would replay it forever). Move on and
-    // surface the error instead.
-    writeCursor = msg.cursor;
-
-    if (msg.writes.length > 0) {
-      // Isolate ingest: an un-appliable write must not escape `receive()` and
-      // wedge the transport pump. Since ingest isn't atomic yet the batch
-      // may have partially applied, so the app should cold-boot to re-sync.
-      try {
-        writeHandler?.(msg.writes);
-      } catch (error) {
-        writeIngestError?.(error, msg.writes);
-      }
-    }
-  };
-
   const receive = (msg: unknown): void => {
     if (!isHostMessage(msg)) {
       return; // forward-compat: unknown tags fall through silently
@@ -924,20 +785,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
         }
 
         if (msg.error) {
-          if (msg.retryable) {
-            // A demand-fill LOAD failed (the standing query is fine). Surface the
-            // error but KEEP the subscription and its warm rows — the next
-            // successful load clears it with a fresh push. Tearing down here
-            // would drop rows and force a re-subscribe on every transient blip.
-            settle(entry, {
-              ...entry.snapshot,
-              complete: msg.complete ?? entry.snapshot.complete,
-              error: msg.error,
-            });
-
-            return;
-          }
-
           // The host closed this subscription: surface the error and go wire-
           // inactive. The handle stays canonical — a later subscribe retries.
           bySub.delete(msg.sub);
@@ -1049,10 +896,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
         calls.delete(msg.req);
 
         return;
-      case 'writes':
-        handleWrites(msg);
-
-        return;
       default:
     }
   };
@@ -1065,7 +908,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
     gremlin,
     mutate,
     mutateGremlin,
-    pushWrite,
     run,
     getStatus: () => status,
     onStatus: (cb) => {
@@ -1074,21 +916,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
       return () => statusListeners.delete(cb);
     },
     subscriptionCount: () => bySub.size,
-    subscribeWrites: (onWrites, opts) => {
-      writeHandler = onWrites;
-      writeResync = opts?.onResync;
-      writeIngestError = opts?.onIngestError;
-      writeScopes = opts?.scopes;
-      writesSubscribed = true;
-      send({ type: 'subscribeWrites', since: writeCursor, clientId, scopes: writeScopes });
-
-      return () => {
-        writeHandler = undefined;
-        writeResync = undefined;
-        writeIngestError = undefined;
-        writesSubscribed = false;
-      };
-    },
     onDisconnect: (writes) => {
       disconnectWrites = writes;
       send({ type: 'onDisconnect', writes: [...writes] });
@@ -1111,7 +938,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
           key: entry.key,
           lang: entry.lang,
           window: entry.window,
-          priority: entry.priority,
         });
       }
 
@@ -1126,14 +952,6 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
             ? { ...p.msg, dedup: { ...p.msg.dedup, ackedThrough } }
             : p.msg,
         );
-      }
-
-      // Resume the CDC write stream from the last applied cursor — the host
-      // replays the op tail after it, or answers `resync` if we've fallen off.
-      // `clientId` re-identifies us to the FRESH host so origin-skip filters our
-      // own writes out of the replayed backlog (the reconnect re-apply bug).
-      if (writesSubscribed) {
-        send({ type: 'subscribeWrites', since: writeCursor, clientId, scopes: writeScopes });
       }
 
       // Re-register the ephemeral cleanup so the fresh host tears it down if THIS

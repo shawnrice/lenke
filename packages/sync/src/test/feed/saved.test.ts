@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createStore, type RustGraph } from '@lenke/native';
 
 import { createSavedCopy, type SavedCopyOptions, userDirectory } from '../../feed/saved.js';
-import { importSnapshotKey, memorySnapshotStorage } from '../../snapshot.js';
+import { importSnapshotKey, memorySnapshotStorage } from '../../feed/storage.js';
 import { hasLib, newBackend, newStore, shownGraph } from './support.js';
 
 const DATA = [

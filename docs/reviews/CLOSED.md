@@ -134162,6 +134162,17 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3760: DONE — the older sync engine is gone, and `createFeedEngine` is `createSyncEngine`
+
+The write queue, its journal, the per-collection loaders, the LNKS snapshots and the write stream between clients (with schema
+replication over it) are removed from `@lenke/sync`, with their tests: what replaces them is the server's feed, the full copy,
+calls (item 3757) and the saved copy (item 3758). Kept, because none of it depended on them: the host and client, the
+reconnecting client, exactly-once dedupe for `mutate`, and `onDisconnect`. `examples/service-map` follows its server over HTTP
+(`/feed`, `/copy`, `/set-status`) and no longer needs `ws`.
+
+- `graph.lastWriteScope` in `@lenke/native` has no user in this repo now. It was the write stream's routing.
+- Earlier items about the queue, the journal, `subscribeWrites`, `scopeKey` or `createSnapshotStore` describe code that is gone.
+
 ## Item 3759: BUILT — saves and full copies no longer hold the sync worker for 0.5 s and 2.5 s at 300k nodes
 
 The longest wait of a posted message, in Chromium on wasm, 100k nodes / 250k edges and 300k / 750k: save 38 and 122 ms, full copy 23 and 62 ms,

@@ -1,15 +1,15 @@
 import { expect, test } from '@playwright/test';
 
 // The slice, driven for real: React → createSyncClient → SharedWorker (wasm +
-// createSyncEngine + OPFS) → WebSocket → the node server. If these pass, the
+// createSyncEngine) → HTTP → the node server. If these pass, the
 // browser-only paths that the headless bun/node suites can't touch actually work.
 
 test('the map renders from the wasm engine, and SharedWorker + OPFS are live', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('h1')).toHaveText('service map');
 
-  // A populated table proves: worker booted, wasm instantiated, the first
-  // cluster demand-filled from the server, and the client rendered its rows.
+  // A populated table proves: worker booted, wasm instantiated, the full
+  // copy arrived from the server, and the client rendered its rows.
   const rows = page.locator('table tbody tr');
   await expect(rows.first()).toBeVisible();
   expect(await rows.count()).toBeGreaterThan(1);
@@ -34,7 +34,7 @@ test('live everywhere: a status flip in one tab appears in another', async ({ br
   const service = (await firstRow.locator('td').first().textContent())?.trim();
   expect(service).toBeTruthy();
 
-  // Flip the first service to `down` in tab A (optimistic local write + queue).
+  // Flip the first service to `down` in tab A (shown at once, before the server answers).
   await firstRow.locator('select').selectOption('down');
 
   // Tab B, watching the same store, sees the epoch-routed push land on the

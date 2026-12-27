@@ -1,7 +1,6 @@
-// One command to run the whole demo: the WebSocket server AND the Vite dev
-// server, together. The frontend is inert on its own — every cluster's rows are
-// demand-filled by querying the server, so with no server running the table
-// just sits on "loading…". Running both here is what makes `npm run dev` (or
+// One command to run the whole demo: the server AND the Vite dev
+// server, together. The frontend is inert on its own: its data comes from
+// the server, so with no server running the table just sits on "loading…". Running both here is what makes `npm run dev` (or
 // `node dev.ts`) Just Work. Ctrl-C stops both; if either exits, the other is
 // torn down too.
 import { spawn, type ChildProcess } from 'node:child_process';

@@ -3,7 +3,7 @@
 // authenticated principal so one client cannot answer for another, and keeps a
 // restarted client's re-used sequence numbers apart from its previous session's.
 //
-// This is the one CDC path that fails CLOSED — a forgotten id re-applies a write
+// This path fails CLOSED — a forgotten id re-applies a write
 // and an over-remembered one drops it, both silently, both as wrong data — so
 // each claim gets its own test rather than riding along in a broader one.
 // Run: bun test packages/sync/src/exactly-once.test.ts
@@ -81,6 +81,18 @@ const write = (
 const nacks = (sent: HostMessage[]): HostMessage[] => sent.filter((m) => m.type === 'ack' && !m.ok);
 
 suite('exactly-once writes (host + registry)', () => {
+  test('a write that failed is not remembered, so it can be tried again', () => {
+    const store = newStore();
+    const dedup = createDedupRegistry();
+    const { host, sent } = connect(store, dedup);
+    const good = write('c', 'e', 1);
+
+    host.receive({ ...good, text: 'NOT VALID GQL' });
+    expect(nacks(sent)).toHaveLength(1);
+    host.receive(good);
+    expect(widgets(store)).toBe(1);
+  });
+
   test('a full window refuses the write instead of evicting an id it still needs', () => {
     const store = newStore();
     const dedup = createDedupRegistry({ capacity: 2 });
@@ -257,5 +269,18 @@ suite('exactly-once writes (client wire shape)', () => {
 
     h.ack(two.req);
     await second;
+  });
+
+  test('without a clientId, two clients still get different ids and requests', () => {
+    const sent: ClientMessage[] = [];
+    const a = createSyncClient({ send: (m) => sent.push(m) });
+    const b = createSyncClient({ send: (m) => sent.push(m) });
+    void a.mutate('INSERT (:Widget)');
+    void b.mutate('INSERT (:Widget)');
+
+    const [first, second] = sent as MutateMessage[];
+    expect(a.clientId).not.toBe('');
+    expect(a.clientId).not.toBe(b.clientId);
+    expect(first.req).not.toBe(second.req);
   });
 });

@@ -16,8 +16,7 @@ export { useLiveQuery } from './useLiveQuery.js';
 
 // The sync-client connector — drive React from a `@lenke/sync` client
 // (createSyncClient / createReconnectingClient) whose snapshot carries
-// completeness, demand-fill, and offline behavior. Structural client shape, so
-// this adds no `@lenke/sync` dependency.
+// completeness. Structural client shape, so this adds no `@lenke/sync` dependency.
 export { SyncClientProvider } from './SyncClientProvider.js';
 export {
   type ClientLiveQueryHandle,

@@ -33,18 +33,7 @@
  */
 
 import { isLenkeError } from '@lenke/errors';
-import {
-  applySchemaOp,
-  type QueryParams,
-  type Row,
-  type RustGraph,
-  type SchemaOp,
-} from '@lenke/native';
-
-// `SchemaOp` + `applySchemaOp` are native primitives (they describe / dispatch a
-// `RustGraph`'s own schema methods, and pair with `RustGraph.dumpSchema`). Re-
-// exported here so wire consumers keep importing them from `@lenke/sync`.
-export { applySchemaOp, type SchemaOp } from '@lenke/native';
+import type { QueryParams, Row, RustGraph } from '@lenke/native';
 
 /** A failure crossing the wire: the stable code is the contract, the message is free to change. */
 export type WireError = {
@@ -61,7 +50,7 @@ export const toWireError = (e: unknown): WireError => {
   return { code: 'Unknown', message: e instanceof Error ? e.message : String(e) };
 };
 
-/** One replicable write: query text, its language, and (GQL only) `$name` bindings. */
+/** One write: query text, its language, and (GQL only) `$name` bindings. */
 export type SyncWrite = {
   /** Query text — GQL DML, or a Gremlin mutation traversal when `lang: 'gremlin'`. */
   text: string;
@@ -74,52 +63,10 @@ export type SyncWrite = {
   lang?: 'gql' | 'gremlin';
   /** `$name` bindings (GQL only). */
   params?: QueryParams;
-  /**
-   * A bulk NDJSON payload — a `COPY FROM` into the graph, applied via
-   * `mergeNdjson` at bulk speed instead of a per-record `INSERT`. When set, `text`
-   * is ignored (use `''`). Intended for LOCAL demand-fill (populating a cache
-   * from a batch of rows), not for wire-replicated user mutations, since bytes
-   * don't cross the JSON protocol.
-   */
-  ndjson?: Uint8Array;
-  /**
-   * A schema declaration to (re)apply instead of a data write. When set, `text`
-   * is ignored (use `''`). This is how constraints/validators/invariants/indexes
-   * replicate across the CDC log — see [`SchemaOp`].
-   */
-  schema?: SchemaOp;
 };
 
-/**
- * Apply one write to a graph: GQL via `query`, Gremlin via `gremlin`, or a schema
- * declaration via [`applySchemaOp`]. The ONE write-language dispatch — the
- * engine's loop and the host's default `applyMutation` both route through it, so a
- * new language (or a per-language step) lands in exactly one place. Lives here
- * because both import protocol and host can't import engine (cycle).
- */
+/** Apply one write to a graph: GQL via `query`, Gremlin via `gremlin`. */
 export const runWrite = (g: RustGraph, w: SyncWrite): void => {
-  if (w.schema) {
-    applySchemaOp(g, w.schema);
-
-    return;
-  }
-
-  if (w.ndjson) {
-    // Bulk COPY FROM — the fast demand-fill path. Surface anything that didn't
-    // land cleanly (a rare event for disjoint batches) so it isn't swallowed.
-    const report = g.mergeNdjson(w.ndjson);
-
-    if (report.nodesSkipped.length || report.edgesSkipped.length || report.phantomVertices.length) {
-      // eslint-disable-next-line no-console -- dev-visible signal, matching the store's other diagnostics
-      console.warn(
-        `lenke: mergeNdjson had conflicts — ${report.nodesSkipped.length} node id(s), ` +
-          `${report.edgesSkipped.length} edge id(s) skipped; ${report.phantomVertices.length} phantom endpoint(s).`,
-      );
-    }
-
-    return;
-  }
-
   if (w.lang === 'gremlin') {
     g.gremlin(w.text);
   } else {
@@ -155,13 +102,6 @@ export type SubscribeMessage = {
    *
    * A client that wants inference derives the array itself with
    * `inferDeps(query)` before subscribing.
-   *
-   * **Demand-fill routes off these tokens.** A query over a demand-fill
-   * collection MUST list that collection's labels here, or it will neither
-   * load nor gate on it: `[]`/`null` match no collection, so the host reports
-   * `complete: true` immediately over whatever is already local (no skeleton,
-   * no load). Recompute-always (`null`) and demand-fill are therefore mutually
-   * exclusive — declare the labels to get demand-fill.
    */
   deps: readonly string[] | null;
   /**
@@ -189,13 +129,6 @@ export type SubscribeMessage = {
    * `complete` still reflects the whole scope, not the page.
    */
   window?: { offset: number; limit: number };
-  /**
-   * Demand-fill priority hint. Higher runs first when loads contend for the
-   * scheduler's limited concurrency (default 0). Routed to the load job so an
-   * app-supplied `loadScheduler` — or the default priority-ordered gate — can
-   * front-run a user-facing query ahead of background prefetches.
-   */
-  priority?: number;
 };
 
 /** Tear down a standing query. */
@@ -204,7 +137,7 @@ export type UnsubscribeMessage = {
   sub: string;
 };
 
-/** One-shot query (loaders, event handlers) — answered once with `result`. */
+/** One-shot query — answered once with `result`. */
 export type QueryMessage = {
   type: 'query';
   /** Client-chosen request id. */
@@ -255,14 +188,7 @@ export type MutateMessage = {
   lang?: 'gql' | 'gremlin';
   /** `$name` bindings (GQL only). */
   params?: QueryParams;
-  /**
-   * The committing client's **stable id** (the same id embedded in `req`). The
-   * host tags this write's op-log entry with it so origin-skip can filter the
-   * write out of the author's OWN CDC backlog — even across a reconnect, where a
-   * fresh host would otherwise mint a new per-connection origin and echo the
-   * write back to its author. Absent (a legacy client) → a per-connection
-   * fallback (echo-skip within one connection only).
-   */
+  /** The client's **stable id** (the same id embedded in `req`), which dedupe is kept by. */
   clientId?: string;
   /**
    * Exactly-once bookkeeping. Absent from a legacy client, whose writes dedupe on
@@ -290,41 +216,8 @@ export type MutateMessage = {
 };
 
 /**
- * Opt into the CDC write stream: after this, the host pushes every OTHER
- * client's committed write as a {@link WritesMessage}, so a local optimistic
- * engine can `ingest` them (cross-client optimism over a socket). `since`
- * requests catch-up — replay the ops after that cursor from a prior session;
- * omit (or `0`) to start from the current head. If `since` has fallen off the
- * server's retained op log, the host answers with a `resync` writes message and
- * the client must cold-boot from a snapshot.
- */
-export type SubscribeWritesMessage = {
-  type: 'subscribeWrites';
-  since?: number;
-  /**
-   * The subscribing client's **stable id** — so the host knows which op-log
-   * entries are this client's own and skips them in the backlog + live tail.
-   * Stable across reconnect, so a re-dialed client never re-ingests a write it
-   * already applied optimistically. Absent (a legacy client) → per-connection
-   * fallback (the prior behavior; breaks on reconnect).
-   */
-  clientId?: string;
-  /**
-   * Value-scope filter — the set of scope-key values this client cares about
-   * (e.g. `['42']` for room 42). When set, the host forwards only writes whose
-   * content-derived value-scope intersects it, so a many-room app replicates just
-   * the client's rooms rather than the whole graph. Requires the host to be
-   * configured with a `scopeKey` (the property that names the scope, e.g.
-   * `'room'`); without one, or omitted here, the stream is unscoped (every write,
-   * subject to token routing). Interest routing, not a security boundary — the
-   * host may still enforce/derive scopes from auth.
-   */
-  scopes?: readonly string[];
-};
-
-/**
  * Register the **ephemeral cleanup** for THIS connection: writes the host runs
- * when the connection closes (and broadcasts over the CDC stream), so a client's
+ * when the connection closes, so a client's
  * presence node vanishes for everyone the moment it drops. Presence itself is a
  * normal `_MERGE` upsert; this is just the tear-down. Re-registering replaces
  * the prior set; the client re-sends it on reconnect. See the README on presence.
@@ -352,7 +245,6 @@ export type ClientMessage =
   | UnsubscribeMessage
   | QueryMessage
   | MutateMessage
-  | SubscribeWritesMessage
   | OnDisconnectMessage;
 
 // ---------------------------------------------------------------------------
@@ -396,23 +288,11 @@ export type RowsMessage = {
   /**
    * Whether the underlying scope is fully loaded — so a query over a
    * partially-synced collection can distinguish "no results" from "not loaded
-   * yet" and the UI can render skeletons honestly. When the host is driven by a
-   * {@link createSyncEngine}, this reflects real per-collection completeness
-   * (`empty`/`loading`/`complete`) and flips as demand-fill lands. A **bare**
-   * host (no engine, a local-only store) is trivially `complete: true`.
+   * yet" and the UI can render skeletons honestly. A **bare** host (no
+   * engine, a local-only store) is trivially `complete: true`.
    */
   complete?: boolean;
   error?: WireError;
-  /**
-   * How the client should treat `error`. `true` — a demand-fill LOAD failed
-   * (the standing query is fine, the fetch for its data errored): surface the
-   * error but keep the subscription and its warm rows; a later successful load
-   * clears it. `false`/absent — the standing query itself failed: the host
-   * closed the subscription (the client goes wire-inactive; a re-subscribe
-   * retries). Set by the engine, which knows whether it caught a loader vs a
-   * query-execution failure — not inferred from the code.
-   */
-  retryable?: boolean;
 };
 
 /** The single answer to a one-shot `query`. */
@@ -470,39 +350,7 @@ export type StatusMessage = {
   protocol: 1;
 } & Partial<ConnectionStatus>;
 
-/**
- * A CDC push: committed writes from OTHER clients, in seq order, for a local
- * engine to `ingest`. `cursor` is the seq of the last write here — the client
- * retains it as its resume point across reconnects. `resync: true` (with no
- * writes) means the requested `since` fell off the server's retained op log: the
- * local write-stream is unrecoverable and the client must cold-boot from a
- * fresh snapshot.
- */
-export type WritesMessage = {
-  type: 'writes';
-  writes: SyncWrite[];
-  cursor: number;
-  /**
-   * The cursor this batch contiguously FOLLOWS (the last cursor the host sent
-   * this client). A client compares it to its own cursor to detect a gap or a
-   * reordered message on the live tail — `from !== myCursor` means a batch was
-   * lost or delivered out of order, so it cold-boots (resyncs) rather than
-   * silently skipping the missing writes. Optional for back-compat: a host that
-   * omits it (older, or none configured) simply disables the check, and the tail
-   * falls back to assuming in-order delivery. Own-origin/uninterested writes tick
-   * the cursor via empty batches, so `from` still chains contiguously.
-   */
-  from?: number;
-  resync?: boolean;
-};
-
-export type HostMessage =
-  | RowsMessage
-  | ResultMessage
-  | AckMessage
-  | StatusMessage
-  | WritesMessage
-  | CalledMessage;
+export type HostMessage = RowsMessage | ResultMessage | AckMessage | StatusMessage | CalledMessage;
 
 export type SyncMessage = ClientMessage | HostMessage;
 
@@ -515,11 +363,10 @@ const CLIENT_TYPES = new Set([
   'unsubscribe',
   'query',
   'mutate',
-  'subscribeWrites',
   'onDisconnect',
   'call',
 ]);
-const HOST_TYPES = new Set(['rows', 'result', 'ack', 'status', 'writes', 'called']);
+const HOST_TYPES = new Set(['rows', 'result', 'ack', 'status', 'called']);
 
 /** Cheap structural gate: is this a tagged message at all? (Not a validator.) */
 const tagOf = (msg: unknown): string | null => {

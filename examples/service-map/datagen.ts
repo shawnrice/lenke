@@ -10,7 +10,7 @@ export type ServiceRec = {
   name: string;
   cluster: string;
   tier: 'edge' | 'api' | 'core' | 'data';
-  status: 'healthy' | 'degraded' | 'down';
+  status: (typeof STATUSES)[number];
 };
 
 export type CallRec = {
@@ -27,6 +27,8 @@ export type Fleet = {
   ndjson: string;
   clusters: string[];
 };
+
+export const STATUSES = ['healthy', 'degraded', 'down'] as const;
 
 export const CLUSTERS = ['prod-east', 'prod-west', 'staging', 'tools'] as const;
 

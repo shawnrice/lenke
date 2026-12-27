@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import type { StackedStore, StackedTx } from '@lenke/native';
 
 import { createSyncClient, type SyncClient } from '../../client.js';
-import { createFeedEngine, type FeedEngine } from '../../feed/engine.js';
+import { createSyncEngine, type SyncEngine } from '../../feed/engine.js';
 import type { CallOutcome } from '../../protocol.js';
 import { Clock, drain, hasLib, newStore, Server, shown, shownGraph } from './support.js';
 
@@ -78,7 +78,7 @@ class Simulation {
   });
   readonly counts = new Map<string, number>();
   store!: StackedStore;
-  engine!: FeedEngine;
+  engine!: SyncEngine;
   client!: SyncClient;
   requests: Request[] = [];
   made: Made[] = [];
@@ -117,7 +117,7 @@ class Simulation {
 
   start(): void {
     this.store = newStore(this.saved?.ndjson);
-    this.engine = createFeedEngine({
+    this.engine = createSyncEngine({
       store: this.store,
       position: this.saved?.position,
       feed: (after) => this.server.feed(after),

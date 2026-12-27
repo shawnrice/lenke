@@ -27,16 +27,13 @@
  * a push goes out only when the snapshot reference (or its completeness)
  * actually changed.
  *
- * The optional hooks are the sync loop's seams (see `engine.ts` —
- * `engine.createHost()` wires them): `onSubscribe` triggers demand-fill,
- * `isComplete` computes the honest `complete` flag from per-collection state,
- * `applyMutation` routes client writes through the write-back queue, and
- * `pendingWrites` feeds the status message. A bare host (no hooks) behaves as
- * a complete, local-only store.
+ * The optional hooks are for a sync engine (`engine.createHost()` wires them):
+ * `isComplete` says whether what a query reads has loaded, `call` makes a
+ * registered call, and `pendingWrites` and `connection` feed the status
+ * message. A bare host (no hooks) behaves as a complete, local-only store.
  */
 
 import { ErrorCode, LenkeError } from '@lenke/errors';
-import { inferDeps } from '@lenke/native';
 import type { LiveQuery, QueryParams, Row, Store } from '@lenke/native';
 
 import type { DedupRegistry, DedupTicket } from './dedup.js';
@@ -56,11 +53,8 @@ import {
   type RowsMessage,
   type OnDisconnectMessage,
   type SubscribeMessage,
-  type SubscribeWritesMessage,
   type SyncWrite,
-  type WireError,
 } from './protocol.js';
-import type { WriteLog, WriteLogEntry } from './writelog.js';
 
 export type SyncHost = {
   /** Feed one inbound (already-parsed) client message. Unknown tags are ignored. */
@@ -71,12 +65,12 @@ export type SyncHost = {
   subscriptionCount: () => number;
   /**
    * Re-evaluate every standing query and push anything whose rows or
-   * completeness changed. The sync loop calls this when a collection load
-   * lands (an empty scope flips `complete` without moving the graph version,
-   * which store listeners alone would never surface).
+   * completeness changed. A sync engine calls this when data has loaded: an
+   * empty load flips `complete` without moving the graph version, which store
+   * listeners alone would never surface.
    */
   refresh: () => void;
-  /** Send a fresh `status` message (queue-length changes ride this). */
+  /** Send a fresh `status` message. */
   sendStatus: () => void;
 };
 
@@ -86,53 +80,20 @@ export type SyncHostOptions = {
   /**
    * Apply one client mutation. Defaults to running `text` on the store —
    * `g.query(text, params)` for GQL, `g.gremlin(text)` for `lang: 'gremlin'`.
-   * The sync loop overrides this to also enqueue the write for upstream
-   * (`engine.mutate`).
    */
   applyMutation?: (text: string, params: QueryParams | undefined, lang?: 'gql' | 'gremlin') => void;
   /**
-   * Is the data a query with these dependency tokens (and params, which scope
-   * value-keyed collections) needs fully loaded? Defaults to `true` (a bare
-   * host is a complete local store). `null` deps declare no collection to fill.
+   * Is all the data that a query with these dependency tokens reads loaded?
+   * `null` means the query may read anything. Defaults to `true` (a bare host
+   * is a complete local store).
    */
-  isComplete?: (deps: readonly string[] | null, params?: QueryParams) => boolean;
-  /**
-   * The demand-fill LOAD error for a subscription's scope, if its last load
-   * failed (else `undefined`). Surfaced to the client as a **retryable** error
-   * that keeps the subscription alive — distinct from a standing-query failure,
-   * which closes it. Only the engine host wires this; a bare host has no loads.
-   */
-  loadError?: (deps: readonly string[] | null, params?: QueryParams) => WireError | undefined;
-  /**
-   * Called on every subscribe with its declared deps and params — the
-   * demand-fill trigger (params carry the scope of value-keyed collections).
-   */
-  onSubscribe?: (deps: readonly string[] | null, params?: QueryParams, priority?: number) => void;
-  /** Pending write-back count for the status message. Defaults to 0. */
+  isComplete?: (deps: readonly string[] | null) => boolean;
+  /** Calls without an outcome, for the status message. Defaults to 0. */
   pendingWrites?: () => number;
   /** Make a registered call. A host without this answers that it knows none. */
   call?: (msg: CallMessage) => Promise<CallOutcome>;
   /** The state of the feed, for the status message. */
   connection?: () => ConnectionStatus;
-  /**
-   * The shared server-side op log behind the CDC write stream. When present,
-   * this host appends every committed write to it (tagged with its own origin)
-   * and, once its client opts in via `subscribeWrites`, forwards OTHER clients'
-   * writes as {@link WritesMessage}s for the client's optimistic engine to
-   * `ingest`. All hosts on one server share one `WriteLog` (as they share one
-   * `Store`). Omit it and the host behaves exactly as before (no write stream).
-   */
-  writeLog?: WriteLog;
-  /**
-   * The property whose value names a write's **scope** for value-level CDC routing
-   * (e.g. `'room'` or `'tenant'`). When set, every committed write is tagged with
-   * the distinct values of this property across the elements it touched (via the
-   * native `graph.lastWriteScope`), and a client that subscribes with a `scopes`
-   * filter receives only writes whose scope intersects it — so a many-room app
-   * replicates just the client's rooms, not the whole graph. Omit for label-only
-   * interest routing (the prior behavior). Optimization, not a security boundary.
-   */
-  scopeKey?: string;
   /**
    * Shared server-side dedupe for **exactly-once** writes. When present, a
    * re-sent write (a lost-ack reconnect replay) is re-acked without re-applying —
@@ -254,44 +215,8 @@ const diffRows = (
   };
 };
 
-/** The label / edge-type / property-key tokens a wire write touches, for CDC
- *  interest routing. Gremlin can't be token-inferred (inferDeps is GQL-shaped),
- *  so it returns `undefined` → the write is forwarded to every subscriber. */
-const writeTokens = (text: string, lang?: 'gql' | 'gremlin'): string[] | undefined =>
-  lang === 'gremlin' ? undefined : inferDeps(text);
-
-// Per-connection fallback origin for a legacy client that sends no stable id.
-let connCounter = 0;
-
 export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost => {
-  const { send, writeLog, dedup, scopeKey, principal } = options;
-  // The just-committed write's value-scope (distinct scope-key values across its
-  // touched elements), read straight off the store — `undefined` when no scopeKey
-  // is configured, so an unscoped host stays exactly as before. The store also
-  // reports an `open` fail-open flag (the write touched an unscoped element — an
-  // edge change or a node missing the key); we collapse that to `undefined` here,
-  // which the routing filter (`inScope`) already treats as "deliver to everyone".
-  // So the CDC entry carries a concrete scope list only for a write that is fully
-  // classifiable, exactly matching the store's `open || scopes.includes(S)` rule.
-  const writeScope = (): readonly string[] | undefined => {
-    if (scopeKey === undefined) {
-      return undefined;
-    }
-
-    const { scopes, open } = store.graph.lastWriteScope(scopeKey);
-
-    return open ? undefined : scopes;
-  };
-  // Origin-skip identity. A write's op-log entry is tagged with the committing
-  // client's STABLE id (not a per-connection id), so the author's own write is
-  // filtered out of its CDC backlog even across a reconnect (a fresh host for the
-  // same client). We learn the id from the first message that carries it (mutate
-  // / subscribeWrites); a legacy client that sends none gets a per-connection
-  // fallback, preserving the old within-connection-only echo-skip.
-  const fallbackOrigin = `conn:${connCounter++}`;
-  let clientId: string | undefined;
-  const myOrigin = (): string => clientId ?? fallbackOrigin;
-  let writeStreamStop: (() => void) | undefined;
+  const { send, dedup, principal } = options;
   // Ephemeral cleanup: writes to run when this connection closes (presence
   // teardown). Re-registering replaces; the client re-sends on reconnect.
   let disconnectWrites: SyncWrite[] = [];
@@ -300,13 +225,11 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
     ((text: string, params: QueryParams | undefined, lang?: 'gql' | 'gremlin') =>
       store.mutate((g) => runWrite(g, { text, params, lang })));
   const isComplete = options.isComplete ?? (() => true);
-  const loadError = options.loadError ?? (() => undefined);
   const pendingWrites = options.pendingWrites ?? (() => 0);
 
   type Subscription = {
     live: LiveQuery<unknown>;
     deps: readonly string[] | null;
-    params?: QueryParams;
     /** Row-identity column → this subscription sends keyed diffs, not full rows. */
     key?: string;
     /** A Gremlin standing query → pushes carry `values`, not `rows`/diffs. */
@@ -318,8 +241,6 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
     prevOrder: string[];
     last: unknown;
     lastComplete: boolean | null;
-    /** Code of the last pushed load error (so an error's arrival/clear re-pushes). */
-    lastErrorKey: string | undefined;
     /** Has an authoritative (complete) push gone out yet this (re)subscribe? */
     authoritativeSent: boolean;
     stop: () => void;
@@ -352,11 +273,9 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
       return;
     }
 
-    const complete = isComplete(s.deps, s.params);
-    const err = loadError(s.deps, s.params);
-    const errKey = err?.code;
+    const complete = isComplete(s.deps);
 
-    if (rows === s.last && complete === s.lastComplete && errKey === s.lastErrorKey) {
+    if (rows === s.last && complete === s.lastComplete) {
       return;
     }
 
@@ -374,18 +293,6 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
 
     s.last = rows;
     s.lastComplete = complete;
-    s.lastErrorKey = errKey;
-
-    // A demand-fill LOAD for this scope failed. Surface it as a RETRYABLE error
-    // — the client shows it but keeps the subscription and its warm rows, and a
-    // later successful load (the next demand re-triggers) clears it with a fresh
-    // push. This is NOT the getSnapshot() failure above, which closes the sub:
-    // there the standing query itself is broken.
-    if (err) {
-      send({ type: 'rows', sub, error: err, retryable: true, complete, version: store.version });
-
-      return;
-    }
 
     if (complete) {
       s.authoritativeSent = true;
@@ -461,7 +368,6 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
     // field; a malformed message that omits it degrades to the safe coarse
     // default (recompute-always), never a crash.
     const deps = msg.deps ?? null;
-    options.onSubscribe?.(deps, msg.params, msg.priority);
 
     // Gremlin standing queries push full `values`; the `key` (keyed diffs) is a
     // GQL-rows notion and is ignored for them.
@@ -479,7 +385,6 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
     const s: Subscription = {
       live,
       deps,
-      params: msg.params,
       key: gremlin ? undefined : msg.key,
       lang: gremlin ? 'gremlin' : undefined,
       window,
@@ -487,7 +392,6 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
       prevOrder: [],
       last: null,
       lastComplete: null,
-      lastErrorKey: undefined,
       authoritativeSent: false,
       stop: () => {},
     };
@@ -559,7 +463,7 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
 
     if (msg.dedup) {
       return {
-        session: `${ns}::${msg.clientId ?? myOrigin()}::${msg.dedup.epoch}`,
+        session: `${ns}::${msg.clientId ?? ''}::${msg.dedup.epoch}`,
         seq: msg.dedup.seq,
         id: msg.req,
       };
@@ -578,11 +482,6 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
     // rejecting a perfectly valid write with a baffling parse error.
     const text = msg.text ?? (msg as { gql?: unknown }).gql;
 
-    // Learn this connection's stable client id (for origin-skip) from the write.
-    if (msg.clientId) {
-      ({ clientId } = msg);
-    }
-
     try {
       if (typeof text !== 'string') {
         throw new LenkeError('lenke: mutate carried no query text', {
@@ -591,7 +490,7 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
       }
 
       // Exactly-once: a re-sent write (a lost-ack reconnect replay) whose id was
-      // already applied is re-acked WITHOUT re-running it — and not re-broadcast.
+      // already applied is re-acked WITHOUT re-running it.
       const ticket = dedupTicket(msg);
 
       if (dedup) {
@@ -614,109 +513,11 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
       }
 
       applyMutation(text, msg.params, msg.lang);
-      // Publish the committed write to the shared op log so other clients'
-      // stream subscribers ingest it (CDC). No-op if no writeLog is configured.
-      // The tokens ride along for interest routing at fan-out time. Tagged with
-      // this client's stable id so its own backlog skips it across reconnects.
-      // Read the write's value-scope right after it commits (before any other
-      // write moves the store's last-write pointer), so the CDC entry carries it.
-      writeLog?.append(
-        myOrigin(),
-        { text, lang: msg.lang, params: msg.params },
-        writeTokens(text, msg.lang),
-        writeScope(),
-      );
       dedup?.mark(ticket); // record only AFTER a successful apply
       send({ type: 'ack', req: msg.req, ok: true });
     } catch (e) {
       send({ type: 'ack', req: msg.req, ok: false, error: toWireError(e) });
     }
-  };
-
-  const subscribeWrites = (msg: SubscribeWritesMessage): void => {
-    if (!writeLog) {
-      return; // no CDC configured on this host — silently ignore (forward-compat)
-    }
-
-    // Learn this connection's stable client id, so the skip below filters this
-    // client's own writes out of its backlog + tail — stable across reconnect.
-    if (msg.clientId) {
-      ({ clientId } = msg);
-    }
-
-    writeStreamStop?.(); // a re-subscribe (reconnect) replaces the prior tail
-
-    // Interest routing: forward a write only if its tokens intersect the union
-    // of this client's live-query dependency tokens — so a client watching only
-    // Users never receives a Resource write. No subscriptions (or any
-    // recompute-on-everything sub, or a token-less/Gremlin write) → forward it.
-    // Recomputed per fan-out; `subs` is small (a client's live viewports). This
-    // narrows by label/key, not by row value — see the README on interest
-    // routing's scope (a homogeneous-label app narrows on a different axis).
-    const wants = (tokens: readonly string[] | undefined): boolean => {
-      if (tokens === undefined || tokens.length === 0 || subs.size === 0) {
-        return true;
-      }
-
-      const interest = new Set<string>();
-
-      for (const s of subs.values()) {
-        if (s.deps === null) {
-          return true; // a null-deps sub recomputes on any change → wants all
-        }
-
-        for (const d of s.deps) {
-          interest.add(d);
-        }
-      }
-
-      return tokens.some((t) => interest.has(t));
-    };
-
-    // Value-scope routing: a client that declared `scopes` receives only writes
-    // whose content-derived scope intersects it (e.g. a room-42 client skips a
-    // room-7 write). No filter, or an unscoped write (no scopeKey / touched no
-    // scoped element), forwards regardless — fail-open, so scope only ever narrows.
-    const scopeFilter = msg.scopes && msg.scopes.length > 0 ? new Set(msg.scopes) : undefined;
-    const inScope = (scope: readonly string[] | undefined): boolean =>
-      scopeFilter === undefined ||
-      scope === undefined ||
-      scope.length === 0 || // touched no scoped element → unclassifiable → fail-open
-      scope.some((v) => scopeFilter.has(v));
-
-    const deliver = (entry: WriteLogEntry): boolean =>
-      entry.origin !== myOrigin() && wants(entry.tokens) && inScope(entry.scope);
-
-    // The last cursor sent to this client, stamped as `from` on each batch so the
-    // client can verify the tail is contiguous (gap/reorder → cold-boot). Starts
-    // at the client's resume point; a `resync` restarts the chain at head.
-    let lastSentCursor = msg.since ?? 0;
-    const sendWrites = (writes: SyncWrite[], cursor: number): void => {
-      send({ type: 'writes', writes, cursor, from: lastSentCursor });
-      lastSentCursor = cursor;
-    };
-
-    const backlog = writeLog.since(msg.since ?? 0);
-
-    if (backlog === null) {
-      // The requested cursor fell off the retained op log → the client must
-      // cold-boot from a snapshot; point it at the head to resume live after.
-      const head = writeLog.head();
-      send({ type: 'writes', writes: [], cursor: head, resync: true });
-      lastSentCursor = head;
-    } else if (backlog.length > 0) {
-      sendWrites(
-        backlog.filter(deliver).map((e) => e.write),
-        backlog[backlog.length - 1].seq,
-      );
-    }
-
-    // Live tail: an op is forwarded only if it's another client's AND of
-    // interest; otherwise the batch is empty but STILL ticks the cursor, so the
-    // client stays exactly at head and a later `since` never spuriously resyncs.
-    writeStreamStop = writeLog.subscribe((entry) => {
-      sendWrites(deliver(entry) ? [entry.write] : [], entry.seq);
-    });
   };
 
   const onDisconnect = (msg: OnDisconnectMessage): void => {
@@ -739,7 +540,6 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
     unsubscribe: (msg: { sub: string }) => drop(msg.sub),
     query,
     mutate,
-    subscribeWrites,
     onDisconnect,
     call,
   };
@@ -769,19 +569,17 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
     },
     close: () => {
       // Ephemeral cleanup: run this connection's registered writes (presence
-      // teardown) and broadcast them over the CDC stream so other clients see
-      // the node vanish. Best-effort — a bad cleanup write can't block teardown.
+      // teardown), so other clients' live queries see the node vanish.
+      // Best-effort — a bad cleanup write can't block teardown.
       for (const w of disconnectWrites) {
         try {
           applyMutation(w.text, w.params, w.lang);
-          writeLog?.append(myOrigin(), w, writeTokens(w.text, w.lang));
         } catch {
           // ignore — teardown must always complete
         }
       }
 
       disconnectWrites = [];
-      writeStreamStop?.();
 
       for (const s of subs.values()) {
         s.stop();

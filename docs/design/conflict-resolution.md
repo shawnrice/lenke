@@ -105,7 +105,5 @@ ingest path directly; the trust rules are identical.
   much heavier. lenke deliberately does not put clients in that position: the host is
   always in the write path.
 
-See also: the CDC write stream (`packages/sync/README.md` → "Multiplayer") and the
-value-scope routing that decides _which_ writes a client receives
-(`../guides/frontend-worker.md`) — scope routing is likewise an optimization, not a
-security boundary, and is enforced at the host.
+The write stream between clients that this note was written for was removed in favor of a server's feed of changes, where the
+last write to a field wins (`packages/sync/README.md`). The note still holds for an app that resolves conflicts itself.

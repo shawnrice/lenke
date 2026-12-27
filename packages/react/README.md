@@ -84,7 +84,7 @@ const backlinks = useLiveQuery('MATCH (:Note {id: $id})<-[:LINKS_TO]-(n) RETURN 
 
 ### Sync-client connector
 
-Drive React from a `@lenke/sync` client (`createSyncClient` / `createReconnectingClient`) — the port/WebSocket path, whose snapshot carries completeness, demand-fill, and offline behavior (unlike the _local_ store above). The client shape is structural, so this adds no `@lenke/sync` dependency.
+Drive React from a `@lenke/sync` client (`createSyncClient` / `createReconnectingClient`) — the port/WebSocket path, whose snapshot says whether the data has loaded (unlike the _local_ store above). The client shape is structural, so this adds no `@lenke/sync` dependency.
 
 - `SyncClientProvider({ client, children })` — supplies a sync client to the hooks below.
 - `useSyncClient()` — reads the client from context; throws outside a `SyncClientProvider`.

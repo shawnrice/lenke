@@ -1,7 +1,7 @@
 {
   "name": "@lenke/example-service-map",
   "private": true,
-  "description": "The vertical slice: a live service-dependency map — SharedWorker-resident lenke store, OPFS warm boot, demand-fill per cluster, optimistic offline edits replicating to a Node WebSocket server.",
+  "description": "The vertical slice: a live service-dependency map — SharedWorker-resident lenke store, kept in OPFS, following the feed of an authoritative Node server, with optimistic edits.",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -17,13 +17,11 @@
     "@lenke/node": "workspace:*",
     "@lenke/sync": "workspace:*",
     "react": "^19.2.8",
-    "react-dom": "^19.2.8",
-    "ws": "^8.21.3"
+    "react-dom": "^19.2.8"
   },
   "devDependencies": {
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
-    "@types/ws": "^8.5.10",
     "vite": "8.1.0"
   }
 }

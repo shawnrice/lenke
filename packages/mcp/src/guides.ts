@@ -336,18 +336,27 @@ Numeric columns come through as real numbers, and a fixed-length numeric-list co
 const syncGuide: Guide = {
   id: 'multiplayer-sync',
   title: 'Multiplayer / sync',
-  description: 'Live queries, collaborative writes, and CDC with @lenke/sync.',
+  description: 'Live queries, calls, and following a server with @lenke/sync.',
   text: `# Multiplayer / sync
 
-\`@lenke/sync\` turns a graph into a live, collaborative store over any message channel (a Worker port, a WebSocket, …). The graph lives on one side (a host); UIs subscribe from the other (clients).
+\`@lenke/sync\` keeps a graph in the browser in step with your server, and serves live queries over it. The server is authoritative: its feed of changes is the only thing that writes confirmed data, and a call shows its change as a guess until its outcome is known. The graph lives on one side (a host, usually in a SharedWorker); UIs subscribe from the other (clients).
 
 ## Host side (holds the graph)
 \`\`\`ts
 import { createSyncEngine } from '@lenke/sync';
-import { createStore, graphFromNdjson } from '@lenke/native';
+import { createStackedGraph, createStore } from '@lenke/native';
 
-const store = createStore(graphFromNdjson(backend, seedBytes));
-const engine = createSyncEngine({ store, collections, upstream });   // demand-fill loaders + write queue
+const engine = createSyncEngine({
+  store: createStore(createStackedGraph(backend)),
+  feed: (after, { signal }) => api.changes({ after, signal }),   // every change after a position, then new ones
+  fullCopy: ({ signal }) => api.fullCopy({ signal }),            // everything, then the position of that moment
+  calls: {
+    rename: {
+      apply: (tx, { id, name }) => tx.query('MATCH (p:Person {id: $id}) SET p.name = $name', { id, name }),
+      send: (args, { signal }) => api.rename(args, { signal }),  // resolves to { position }
+    },
+  },
+});
 const host = engine.createHost({ send: (msg) => channel.post(msg) });
 channel.onMessage((msg) => host.receive(msg));
 \`\`\`
@@ -364,22 +373,14 @@ channel.onMessage((msg) => client.receive(msg));
 const q = client.liveQuery('MATCH (p:Person) RETURN p.name AS name', { deps: ['Person', 'name'] });
 q.subscribe(() => render(q.getSnapshot().rows));
 
-// Writes replicate to everyone:
-await client.mutate('INSERT (:Person {name: $n})', { n: 'ada' });
+// A call shows its change at once, and takes it back if it fails:
+const outcome = await client.run('rename', { id: '7', name: 'ada' }).outcome;
 \`\`\`
 
-## Change data capture (CDC)
-See other clients' committed writes in order — the basis for presence, notifications, and derived state:
-\`\`\`ts
-const stop = client.subscribeWrites(
-  (writes) => writes.forEach(applyLocally),
-  { scopes: ['room-42'] },        // value-scope the stream (host must set a scopeKey)
-);
-\`\`\`
-Writes carry the originating \`clientId\` for origin-skip and exactly-once dedupe; ordering is by a monotonic op-log cursor (a gap triggers a cold-boot resync). \`client.pushWrite(write)\` is a drop-in for forwarding a write upstream.
+Without a connection, queries still answer and calls are refused. A plain \`createSyncHost(store, { send })\` serves live queries over a store with no server behind it; there \`client.mutate(text, params)\` writes to it directly.
 
 ## Reconnection & persistence
-\`createReconnectingClient(...)\` re-dials with backoff, re-subscribes, and parks writes while offline. Snapshot the store to OPFS/memory with \`createSnapshotStore\` + \`encodeSnapshot\`/\`graphFromSnapshot\`. What crosses the channel is query results and writes — not the whole graph.
+The engine connects again by itself and reads what it missed. \`createSavedCopy({ userId, key, version })\` keeps the confirmed data in OPFS, encrypted, so a start does not need a full copy. Over a WebSocket, \`createReconnectingClient(...)\` re-dials with backoff and re-subscribes. What crosses the channel is query results and calls — not the graph.
 
 A common shape: the graph + engine + host in a Web Worker, the client + \`liveQuery\` on the UI thread. See the \`workers\` guide.`,
 };
@@ -395,12 +396,12 @@ For a local-first UI, put the graph in a Web Worker so queries never block rende
 ## Worker (\`graph.worker.ts\`)
 \`\`\`ts
 import { createWasmEngineBackend } from '@lenke/native/wasm-engine';
-import { createStore, graphFromNdjson } from '@lenke/native';
+import { createStackedGraph, createStore } from '@lenke/native';
 import { createSyncEngine } from '@lenke/sync';
 
 const backend = await createWasmEngineBackend(fetch(wasmUrl));   // wasmUrl → the lenke wasm engine
-const store = createStore(graphFromNdjson(backend, seedBytes));
-const engine = createSyncEngine({ store, collections, upstream });
+const store = createStore(createStackedGraph(backend));
+const engine = createSyncEngine({ store, feed, fullCopy, calls });   // see the multiplayer-sync guide
 const host = engine.createHost({ send: (m) => self.postMessage(m) });
 self.onmessage = (e) => host.receive(e.data);
 \`\`\`
@@ -416,7 +417,7 @@ worker.onmessage = (e) => client.receive(e.data);
 const people = client.liveQuery('MATCH (p:Person) RETURN p.name', { deps: ['Person', 'name'] });
 \`\`\`
 
-Only query results (and NDJSON snapshots for persistence) cross the worker boundary — never the graph itself. The lenke local-first and wasm guides have the full recipe, including OPFS persistence.`,
+Only query results and calls cross the worker boundary — never the graph itself. The lenke local-first and wasm guides have the full recipe, including OPFS persistence.`,
 };
 
 const transactionsGuide: Guide = {

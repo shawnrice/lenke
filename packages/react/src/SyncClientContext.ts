@@ -59,8 +59,7 @@ export type SyncClientLike = {
  * React context for the **sync-client** connector — the port/WebSocket path
  * (`@lenke/sync`), a third connector alongside {@link GraphContext} (in-process
  * `Graph`) and {@link StoreContext} (local native `Store`). Unlike the local
- * store, this client's snapshot carries completeness + demand-fill + offline
- * behavior, so its hook returns the whole `{ rows, complete, error }` snapshot.
+ * store, this client's snapshot says whether the data has loaded, so its hook returns the whole `{ rows, complete, error }` snapshot.
  *
  * Defaults to `null`; {@link useSyncClient} throws a clear error when a hook is
  * used outside a {@link SyncClientProvider}.

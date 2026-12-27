@@ -1,6 +1,6 @@
 {
   "name": "@lenke/sync",
-  "description": "The lenke sync engine: the v1 live-query wire protocol and the transport-agnostic host that serves it — the same code over a Worker postMessage port or a server WebSocket.",
+  "description": "The lenke sync engine: keeps a graph in the browser in step with an authoritative server, and serves live queries over a Worker port or a WebSocket.",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,

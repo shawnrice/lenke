@@ -8,10 +8,9 @@ import { ErrorCode, LenkeError } from '@lenke/errors';
  * duplicating non-idempotent INSERTs. A `DedupRegistry` remembers applied writes
  * and lets the host re-ack a duplicate WITHOUT re-applying.
  *
- * All hosts on one server share ONE registry (as they share one `Store` and
- * `WriteLog`), so it survives the reconnect that swaps the connection.
+ * All hosts on one server share ONE registry (as they share one `Store`), so it survives the reconnect that swaps the connection.
  *
- * This is the one CDC path that fails **closed**: everywhere else a mistake shows
+ * This path fails **closed**: everywhere else a mistake shows
  * up as a loud error, but a dedupe that forgets re-applies a write, and a dedupe
  * that over-remembers drops one — both silently, both as wrong data. The shape
  * below follows from that.
@@ -58,7 +57,7 @@ export type DedupTicket = {
    * epoch, already joined by the host. Two sessions never share a window.
    *
    * The epoch matters on its own: a client that persists its `clientId` (which it
-   * should, for CDC origin-skip) but resets its in-memory counter on restart
+   * may) but resets its in-memory counter on restart
    * would otherwise re-issue sequence 1, 2, 3 … and have its NEW writes silently
    * deduped away as duplicates of the old ones. A fresh epoch per client instance
    * keeps replay-within-a-session working while making a restart unmistakable.

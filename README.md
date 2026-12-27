@@ -117,10 +117,10 @@ Under Bun, swap `@lenke/native/wasm-engine` for `@lenke/native/ffi-engine` (`cre
 
 **React & live queries**
 
-| Package                          | Description                                                                             |
-| -------------------------------- | --------------------------------------------------------------------------------------- |
-| [`@lenke/react`](packages/react) | Hooks and providers exposing a graph (TS or native) as a reactive store.                |
-| [`@lenke/sync`](packages/sync)   | Declarative live-query protocol + a transport-agnostic host (WebSocket or Worker port). |
+| Package                          | Description                                                                               |
+| -------------------------------- | ----------------------------------------------------------------------------------------- |
+| [`@lenke/react`](packages/react) | Hooks and providers exposing a graph (TS or native) as a reactive store.                  |
+| [`@lenke/sync`](packages/sync)   | Live queries over a Worker port or WebSocket, and a sync engine that follows your server. |
 
 **Building blocks**
 

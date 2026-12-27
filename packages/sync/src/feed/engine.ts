@@ -25,7 +25,7 @@ import {
 import type { SavedCopy } from './saved.js';
 import { type Messages, readStream, realTimers, type Timers } from './stream.js';
 
-export type FeedEngineOptions = {
+export type SyncEngineOptions = {
   /** Built on `createStackedGraph`. The engine is its only writer. */
   store: StackedStore;
   /**
@@ -61,18 +61,18 @@ export type FeedEngineOptions = {
   timers?: Timers;
 };
 
-export type FeedStatus = ConnectionStatus & {
+export type SyncStatus = ConnectionStatus & {
   /** Whether the server's data has loaded at all. Until then an empty result means "not loaded yet". */
   complete: boolean;
   /** Calls without an outcome. */
   pendingCalls: number;
 };
 
-export type FeedEngine = {
+export type SyncEngine = {
   readonly store: StackedStore;
   /** The feed position the base is at. Undefined until the first full copy. Save it with `copyBase()`, in one step. */
   readonly position: number | undefined;
-  status: () => FeedStatus;
+  status: () => SyncStatus;
   /** Told when {@link status} changes; returns an unsubscribe function. */
   onStatus: (listener: () => void) => () => void;
   /** Make a call from the worker itself. A tab uses `client.run`. `id` must be unique; `after` names calls by it. */
@@ -101,7 +101,7 @@ const SWEEP = 2000;
 /** Thrown out of a connection to end it because the local copy has to be replaced. */
 class NeedsFullCopy extends Error {}
 
-export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
+export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
   const { store, timers = realTimers, onError = () => {} } = options;
   const { baseMs = 250, maxMs = 30_000 } = options.retry ?? {};
   const { saveInterval = 60_000 } = options;
@@ -536,7 +536,7 @@ export const createFeedEngine = (options: FeedEngineOptions): FeedEngine => {
 
   void connect();
 
-  const status = (): FeedStatus => ({
+  const status = (): SyncStatus => ({
     connected,
     complete: position !== undefined,
     pendingCalls: calls.pending(),
