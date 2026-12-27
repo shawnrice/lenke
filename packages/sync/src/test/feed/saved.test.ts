@@ -436,7 +436,8 @@ const fakeOpfs = () => {
                 throw new Error('no space');
               }
 
-              written = Uint8Array.from(Buffer.concat([written, bytes]));
+              // The whole buffer, also of a view of a part of it, as WebKit does.
+              written = Uint8Array.from(Buffer.concat([written, new Uint8Array(bytes.buffer)]));
             },
             close: async () => void files.set(file, written),
             abort: async () => {

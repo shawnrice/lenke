@@ -186,7 +186,8 @@ const userFile = (userId: string, name: string): SnapshotStorage => {
       try {
         for (const part of parts) {
           for (let at = 0; at < part.length; at += WRITE) {
-            await writable.write(part.subarray(at, at + WRITE) as Uint8Array<ArrayBuffer>);
+            // A copy, because WebKit writes the whole buffer of a view, not only the bytes in view.
+            await writable.write(part.slice(at, at + WRITE));
           }
         }
       } catch (error) {

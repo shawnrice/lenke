@@ -1,12 +1,13 @@
 // The feed engine in a real browser: a SharedWorker with the wasm engine, a feed over HTTP, and the data in OPFS. Closing
-// the browser and opening it again over the same profile is a restart. Not part of `bun test`, because it needs Chromium.
+// the browser and opening it again over the same profile is a restart. Not part of `bun test`, because it needs a browser.
 // Run: cd packages/sync && bun run test:browser   (first `bun run build:wasm` in packages/native)
+// In another browser: BROWSER=firefox or BROWSER=webkit, after `bunx playwright install` with that name.
 import { strict as assert } from 'node:assert';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { type BrowserContext, chromium, type Page } from '@playwright/test';
+import { type BrowserContext, chromium, firefox, type Page, webkit } from '@playwright/test';
 
 import type { FeedMessage } from '../../feed/messages.js';
 import { userDirectory } from '../../feed/saved.js';
@@ -128,6 +129,8 @@ const server = Bun.serve({
         const elements = [
           ...[...mine.titles.keys()].map((id) => mine.element(id)),
           { type: 'node', id: 'n1', labels, properties: { id: 'n1', text: 'hello' } },
+          // More than is written to a file at a time.
+          { type: 'node', id: 'n2', labels, properties: { id: 'n2', text: 'long '.repeat(1e6) } },
           { type: 'edge', id: 'e1', from: 't1', to: 'n1', labels: ['HAS'], properties: {} },
         ];
 
@@ -161,9 +164,11 @@ const heartbeat = setInterval(() => {
 
 const profile = await mkdtemp(join(tmpdir(), 'lenke-browser-'));
 let browser: BrowserContext;
+const kind = { chromium, firefox, webkit }[process.env.BROWSER ?? 'chromium'];
+assert.ok(kind, 'BROWSER is chromium, firefox or webkit');
 
 const launch = async (): Promise<void> => {
-  browser = await chromium.launchPersistentContext(profile);
+  browser = await kind.launchPersistentContext(profile);
 };
 
 const open = async (user: string, key = 1): Promise<Page> => {

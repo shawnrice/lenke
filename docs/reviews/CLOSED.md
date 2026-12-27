@@ -134162,6 +134162,17 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3769: FIXED — in WebKit, a saved copy above 4 MB was written wrong
+
+`FileSystemWritableFileStream.write(view)` in WebKit 26.6 writes the whole buffer behind a typed array, not only the bytes in view. The saved copy was written as `subarray`s of 4 MB, so
+each piece wrote its whole part: 25 MB became 150 MB on disk. With `first`, the rest then did not open and every start took a full copy. Without it, the right bytes happened to come
+first, so it loaded. At 300k nodes the page crashed. Pieces are now copied (`slice`).
+
+- The browser test passed in WebKit all the same, because its data fit in one piece. It now has a text of 5 MB, and the fake OPFS of the unit tests writes as WebKit does.
+- `BROWSER=firefox` and `BROWSER=webkit` run the browser test there. WebKit needs Ubuntu's libraries: elsewhere use the container `mcr.microsoft.com/playwright`.
+- 300k nodes / 750k edges, first labels / everything / longest wait in ms: Chromium 54 / 466 / 38, Firefox 46 / 526 / 28, WebKit 55 / 493 / 23.
+- **Not tested:** Safari on a Mac or an iPhone.
+
 ## Item 3768: BUILT — the app's own indexes are filled a block at a time while the saved copy loads
 
 `createSavedCopy({ indexes })` creates them on the empty graph, so `load`, the rest after the first labels, and a full copy all fill them as the data comes in. The engine

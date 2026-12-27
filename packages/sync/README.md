@@ -181,7 +181,7 @@ const engine = createSyncEngine({
 - **Users.** Each user has a directory, `lenke/<hash of the user id>/`. Two tabs signed in as different users also need two workers, so put the hash in the worker's name: `new SharedWorker(url, { name: await userDirectory(userId) })`.
 - **Signing out:** `await engine.save()` if you want the newest data kept, then `engine.close()` and forget the key. The files stay, unreadable without the key, so the next sign-in is quick. `saved.delete()` removes it.
 
-Browsers may delete stored files when space runs out, and Safari does after seven days without a visit. `navigator.storage.persist()`, called from a page, makes that less likely. Where a browser cannot write files from a SharedWorker, every save fails and every start takes a full copy.
+Browsers may delete stored files when space runs out, and Safari does after seven days without a visit. `navigator.storage.persist()`, called from a page, makes that less likely. Tested in Chromium, Firefox 155 and WebKit 26.6, all on Linux and not in Safari itself. Where a browser cannot write files from a SharedWorker, every save fails and every start takes a full copy.
 
 ### Cost
 
@@ -194,6 +194,8 @@ Starting from the saved copy, in a worker in Chromium on a Linux desktop. Each n
 | with `first`: everything after             | 0.16 s                       | 0.47 s                       |
 
 The changes in the second file add up to 0.05 s to the first labels, and 0.15 s to everything. A page that has to start the worker as well adds about 0.1 s. A full copy of the smaller graph from a server on the same machine took 1.2 s.
+
+In Firefox and WebKit the larger graph takes 0.05 s to the first labels, and about 0.5 s to everything. No start or save there made a tab wait longer than in Chromium.
 
 Long work is done a few milliseconds at a time, so that tabs are answered in between. A full copy is written out of sight and shown at once when it is whole. What a tab can still notice are the few steps that copy or free the whole graph. The longest wait measured in Chromium:
 
