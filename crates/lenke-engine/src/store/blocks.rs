@@ -22,11 +22,14 @@ pub(crate) mod tests;
 
 use std::collections::HashMap;
 
-use super::{validate_label, validate_prop_key, Adj, Column, EdgeMap, Store, U32Map};
+use super::{
+    resolve_path, validate_label, validate_prop_key, Adj, Column, EdgeMap, OrdVal, Store, U32Map,
+    CSR_STEPS,
+};
 use crate::binary::{Reader, Writer};
 use crate::gstr::GStr;
 use crate::ndjson::Without;
-use crate::value::Value;
+use crate::value::{group_key, Value};
 
 const NODES: u8 = 0;
 const EDGES: u8 = 1;
@@ -641,6 +644,12 @@ impl Store {
             }
         }
 
+        let label_ids: Vec<Vec<u32>> = sets
+            .iter()
+            .map(|labels| labels.iter().map(|l| self.label_id_of(l)).collect())
+            .collect();
+        let mut having: U32Map<Vec<u32>> = U32Map::default();
+
         let first = self.node_count as u32;
         for (row, id) in ids.iter().enumerate() {
             if skip.get(row) == Some(&true) {
@@ -678,15 +687,17 @@ impl Store {
                 ix.by_lo.push(Vec::new());
                 ix.by_hi.push(Vec::new());
             }
-            for label in &sets[of_row[row] as usize] {
-                // Slots only go up, so the list stays sorted.
-                if let Some(nodes) = self.by_label.get_mut(*label) {
-                    nodes.push(slot);
-                } else {
-                    self.by_label.insert((*label).to_string(), vec![slot]);
-                }
-                self.forward_add_label(slot, label);
+            let set = &label_ids[of_row[row] as usize];
+            for l in set {
+                having.entry(*l).or_default().push(slot);
             }
+            self.node_labels.resize(slot as usize, Vec::new());
+            self.node_labels.push(set.clone());
+        }
+        for (l, nodes) in having {
+            // Slots only go up, so the list stays sorted.
+            let label = self.label_names[l as usize].clone();
+            self.by_label.entry(label).or_default().extend(nodes);
         }
         for label in sets.iter().flatten() {
             self.bump_epoch(label);
@@ -694,27 +705,13 @@ impl Store {
 
         for (key, col) in cols {
             self.bump_epoch(key);
-            if self.index_on_base(key) || self.is_range_indexed(key) {
-                // One at a time, which keeps the index right.
-                let kept = (0..col.len()).filter(|i| skip.get(*i) != Some(&true));
-                for (slot, i) in (first..).zip(kept) {
-                    if let Some(own) = self.props.get_mut(key) {
-                        while own.len() <= slot as usize {
-                            own.push_absent();
-                        }
-                    }
-                    if col.present_at(i) {
-                        self.apply_set_prop(slot, key, col.read(i));
-                    }
-                }
-                continue;
-            }
             if !self.props.contains_key(key) {
                 let own = Column::new_absent(&col.sample(), first as usize);
                 self.props.insert(key.to_string(), own);
             }
             let own = self.props.get_mut(key).expect("present or just inserted");
             own.append(col, &skip);
+            self.index_from(key, first, nodes);
         }
         for own in self.props.values_mut() {
             while own.len() < self.node_count {
@@ -722,6 +719,32 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// Put a property of the nodes from slot `first` on into its indexes. `in_all` is how many nodes there will be.
+    fn index_from(&mut self, key: &str, first: u32, in_all: usize) {
+        let col = &self.props[key];
+        // Without the property it reads as null, which is in no index.
+        let values = || (first..col.len() as u32).map(|slot| (slot, col.read(slot as usize)));
+        for index in self.indexes.iter_mut().filter(|i| i.base() == key) {
+            // With a value for each node, as an id is, it grows as large as the graph.
+            if index.map.len() * 2 > first as usize {
+                let more = in_all.min(RESERVE).saturating_sub(index.map.len());
+                index.map.reserve(more);
+            }
+            for (slot, value) in values() {
+                let value = resolve_path(&value, &index.path[1..]);
+                if !value.is_null() {
+                    let nodes = index.map.entry(group_key(&value));
+                    nodes.or_insert_with(|| Vec::with_capacity(1)).push(slot);
+                }
+            }
+        }
+        for index in self.ranges.iter_mut().filter(|i| i.key == key) {
+            for (slot, value) in values().filter(|(_, v)| !v.is_null()) {
+                index.map.entry(OrdVal(value)).or_default().push(slot);
+            }
+        }
     }
 
     fn add_edge_block(
@@ -824,20 +847,21 @@ impl Store {
     }
 
     /// One step of making a store that much was added to as quick to read as one that was loaded at once. Whether it was
-    /// the last. Call it with 0, 1, 2 and so on.
+    /// the last. Call it with 0, 1, 2 and so on, and from 0 again after a write.
     pub(crate) fn tidy(&mut self, step: usize) -> bool {
+        const COLUMNS_AT: usize = CSR_STEPS + 1;
         match step {
-            0 => self.rebuild_csr(),
-            1 => self.rebuild_edge_num(),
+            0..CSR_STEPS => self.rebuild_csr_step(step),
+            CSR_STEPS => self.rebuild_edge_num(),
             _ => {
                 let cap = self.limits.dict_max_distinct as usize;
-                if let Some(key) = self.prop_keys().get(step - 2) {
+                if let Some(key) = self.prop_keys().get(step - COLUMNS_AT) {
                     if let Some(col) = self.props.get_mut(key) {
                         col.try_dict_encode(cap);
                     }
                 }
             }
         }
-        step > self.props.len()
+        step + 1 >= COLUMNS_AT + self.props.len()
     }
 }

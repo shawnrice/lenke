@@ -47,6 +47,9 @@ pub fn validate_prop_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// See [`Store::rebuild_csr_step`].
+const CSR_STEPS: usize = 4;
+
 /// Identity hasher for dense `u32` keys (edge ids). Edge ids are assigned
 /// sequentially, so hashing an id to itself spreads the SwissTable buckets nearly
 /// perfectly while skipping SipHash's per-probe mixing — the edge-property map is
@@ -2284,31 +2287,29 @@ impl Store {
     /// — called once after a load, and on demand after a batch of writes. Marks the
     /// overlay fresh, so subsequent `out`/`inc` use the contiguous arrays.
     pub fn rebuild_csr(&mut self) {
+        (0..CSR_STEPS).for_each(|step| self.rebuild_csr_step(step));
+    }
+
+    /// One of [`CSR_STEPS`] about equal steps of [`rebuild_csr`], for a host that has other work in between. All must run,
+    /// in order, without a write in between.
+    pub(crate) fn rebuild_csr_step(&mut self, step: usize) {
+        self.csr_fresh = false;
         // Cache disabled (a measurement mode): leave the overlay stale so every read
         // falls back to the per-node `Vec`s — the engine's behaviour WITHOUT the CSR.
         if self.csr_disabled {
-            self.csr_fresh = false;
             return;
         }
         let n = self.out_adj.len();
-        self.csr_out_off.clear();
-        self.csr_out.clear();
-        self.csr_in_off.clear();
-        self.csr_in.clear();
-        self.csr_out_off.reserve(n + 1);
-        self.csr_in_off.reserve(n + 1);
-        self.csr_out_off.push(0);
-        for adj in &self.out_adj {
-            self.csr_out.extend_from_slice(adj);
-            self.csr_out_off
-                .push(u32::try_from(self.csr_out.len()).expect("edge count exceeds u32"));
-        }
-        self.csr_in_off.push(0);
-        for adj in &self.in_adj {
-            self.csr_in.extend_from_slice(adj);
-            self.csr_in_off
-                .push(u32::try_from(self.csr_in.len()).expect("edge count exceeds u32"));
-        }
+        let flat = |adjs: &[Vec<Adj>], off: &mut Vec<u32>, all: &mut Vec<Adj>| {
+            off.clear();
+            all.clear();
+            off.reserve(n + 1);
+            off.push(0);
+            for adj in adjs {
+                all.extend_from_slice(adj);
+                off.push(u32::try_from(all.len()).expect("edge count exceeds u32"));
+            }
+        };
         // Per-type partitions: one (off, adj) per etype id, filled in out_adj/in_adj order.
         //
         // COST, AND WHY RE-ARMING THIS ON A WRITE IS NOT A FREE WIN (items 851/852). Nothing
@@ -2368,9 +2369,15 @@ impl Store {
             }
             typed
         };
-        self.csr_out_typed = build_typed(&self.out_adj);
-        self.csr_in_typed = build_typed(&self.in_adj);
-        self.csr_fresh = true;
+        match step {
+            0 => flat(&self.out_adj, &mut self.csr_out_off, &mut self.csr_out),
+            1 => flat(&self.in_adj, &mut self.csr_in_off, &mut self.csr_in),
+            2 => self.csr_out_typed = build_typed(&self.out_adj),
+            _ => {
+                self.csr_in_typed = build_typed(&self.in_adj);
+                self.csr_fresh = true;
+            }
+        }
     }
 
     /// Turn the CSR adjacency cache on or off (a measurement knob — see the

@@ -39,7 +39,7 @@ import {
 } from '@lenke/native';
 
 import { addChanged, type Changed, type Changes, isPosition, noChanges } from './messages.js';
-import type { SnapshotStorage } from './storage.js';
+import { joined, type SnapshotStorage } from './storage.js';
 import { realTimers } from './stream.js';
 
 const MAGIC = [0x4c, 0x4e, 0x4b, 0x43]; // "LNKC"
@@ -49,6 +49,8 @@ const LENGTH_AT = IV_AT + 12;
 const DATA_AT = LENGTH_AT + 4;
 /** Where the changes begin in their file, after two IVs. */
 const CHANGES_AT = LENGTH_AT + 12;
+/** Bytes written to a file at a time. Each is copied first, which takes about a millisecond. */
+const WRITE = 1 << 22;
 /** Bytes of NDJSON put at a time, about a millisecond each. */
 const PIECE = 1 << 15;
 /**
@@ -142,7 +144,7 @@ const userFile = (userId: string, name: string): SnapshotStorage => {
   };
 
   return {
-    read: async () => {
+    read: async (from, to) => {
       let handle: FileSystemFileHandle;
 
       try {
@@ -159,7 +161,7 @@ const userFile = (userId: string, name: string): SnapshotStorage => {
       // reading it fails in Chromium, even with `NotFoundError`. The new file is there right after.
       for (let attempt = 1; ; attempt += 1) {
         try {
-          return new Uint8Array(await (await handle.getFile()).arrayBuffer());
+          return new Uint8Array(await (await handle.getFile()).slice(from, to).arrayBuffer());
         } catch (error) {
           if (attempt === 10) {
             throw error;
@@ -171,12 +173,16 @@ const userFile = (userId: string, name: string): SnapshotStorage => {
         }
       }
     },
-    write: async (bytes) => {
+    write: async (...parts) => {
       const handle = await (await directory(true)).getFileHandle(name, { create: true });
       const writable = await handle.createWritable();
 
       try {
-        await writable.write(bytes as Uint8Array<ArrayBuffer>);
+        for (const part of parts) {
+          for (let at = 0; at < part.length; at += WRITE) {
+            await writable.write(part.subarray(at, at + WRITE) as Uint8Array<ArrayBuffer>);
+          }
+        }
       } catch (error) {
         await writable.abort().catch(() => {}); // most likely out of space, so give back what this took
 
@@ -199,20 +205,17 @@ const userFile = (userId: string, name: string): SnapshotStorage => {
 
 const NEWLINE = 10;
 
+/** What the main file holds, up to where the rest begins. */
+type FirstPart = {
+  position: number;
+  first?: string[];
+  iv: Uint8Array;
+  restAt: number;
+  blocks: Uint8Array;
+};
+
 /** What the file of changes holds. */
 type SavedChanges = Without & { position: number; nodeLines: Uint8Array; edgeLines: Uint8Array };
-
-const joined = (parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> => {
-  const all = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-  let at = 0;
-
-  for (const part of parts) {
-    all.set(part, at);
-    at += part.length;
-  }
-
-  return all;
-};
 
 /** The engine's blocks, one at a time. Each begins with the length of the rest of it. */
 // oxlint-disable-next-line func-style -- a generator cannot be an arrow function
@@ -284,40 +287,53 @@ export const createSavedCopy = ({
     return { name: 'AES-GCM', iv: own, additionalData };
   };
 
-  const open = async (bytes: Uint8Array, isRest: boolean): Promise<ArrayBuffer> => {
-    const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(LENGTH_AT, true);
-    const part = isRest
-      ? bytes.subarray(DATA_AT + length)
-      : bytes.subarray(DATA_AT, DATA_AT + length);
-
-    return crypto.subtle.decrypt(
-      sealed(bytes.subarray(IV_AT, LENGTH_AT), isRest),
-      key,
-      part as Uint8Array<ArrayBuffer>,
+  const open = (part: Uint8Array, iv: Uint8Array, isRest: boolean): Promise<Uint8Array> =>
+    crypto.subtle.decrypt(sealed(iv, isRest), key, part as Uint8Array<ArrayBuffer>).then(
+      (plain) => new Uint8Array(plain),
+      (cause: unknown) => {
+        throw unreadable(cause);
+      },
     );
-  };
 
-  const decode = async (
-    bytes: Uint8Array,
-  ): Promise<{ position: number; first?: string[]; blocks: Uint8Array }> => {
-    if (!isKnown(bytes)) {
+  /** The first part of the main file. The rest can be much larger, so it is not read yet. */
+  const readFirst = async (isRetry = false): Promise<FirstPart | undefined> => {
+    const head = await files.main.read(0, DATA_AT);
+
+    if (!head) {
+      return undefined;
+    }
+
+    if (!isKnown(head) || head.length < DATA_AT) {
       throw new LenkeError('lenke: the saved copy is in another format', {
         code: ErrorCode.InvalidShape,
       });
     }
 
-    const plain = new Uint8Array(
-      await open(bytes, false).catch((cause: unknown) => {
-        throw unreadable(cause);
-      }),
-    );
+    const iv = head.slice(IV_AT, LENGTH_AT);
+    const restAt = DATA_AT + new DataView(head.buffer, head.byteOffset).getUint32(LENGTH_AT, true);
+    const part = await files.main.read(DATA_AT, restAt);
+    let plain: Uint8Array;
+
+    try {
+      plain = await open(part ?? new Uint8Array(), iv, false);
+    } catch (error) {
+      // Another worker may have replaced the file between the two reads, for example the one that a reload just ended.
+      const now = await files.main.read(IV_AT, LENGTH_AT);
+
+      if (!isRetry && now?.some((byte, i) => byte !== iv[i])) {
+        return readFirst(true);
+      }
+
+      throw error;
+    }
+
     const end = plain.indexOf(NEWLINE) + 1;
     const about = JSON.parse(new TextDecoder().decode(plain.subarray(0, end))) as {
       position: number;
       first?: string[];
     };
 
-    return { ...about, blocks: plain.subarray(end) };
+    return { ...about, iv, restAt, blocks: plain.subarray(end) };
   };
 
   /** The changes on disk, if they are changes to this main file. */
@@ -417,11 +433,10 @@ export const createSavedCopy = ({
       main = undefined;
 
       try {
-        const bytes = await files.main.read();
+        const found = await readFirst();
 
-        if (bytes) {
-          const { position, first: labels, blocks } = await decode(bytes);
-          const iv = bytes.slice(IV_AT, LENGTH_AT);
+        if (found) {
+          const { position, first: labels, iv, restAt, blocks } = found;
           // The main file alone is older and just as right, so whatever is wrong here only means more to catch up on.
           const newer = await readChanges(iv).catch((thrown: unknown) => {
             error = thrown;
@@ -446,11 +461,10 @@ export const createSavedCopy = ({
 
           // oxlint-disable-next-line func-style -- a generator cannot be an arrow function
           const read = async function* (): AsyncGenerator<Uint8Array> {
-            const data = await open(bytes, true).catch((cause: unknown) => {
-              throw unreadable(cause);
-            });
+            // If the file was replaced since, this does not open, and the engine takes a full copy.
+            const part = await files.main.read(restAt);
 
-            yield* eachBlock(new Uint8Array(data));
+            yield* eachBlock(await open(part ?? new Uint8Array(), iv, true));
           };
 
           const rest: SavedRest = {
@@ -497,14 +511,17 @@ export const createSavedCopy = ({
       const iv = crypto.getRandomValues(new Uint8Array(LENGTH_AT - IV_AT));
       const seal = async (isRest: boolean): Promise<Uint8Array> => {
         const about = `${JSON.stringify({ position, first: labels })}\n`;
-        const parts = isRest ? [] : [new TextEncoder().encode(about)];
+        const parts: Uint8Array[] = isRest ? [] : [new TextEncoder().encode(about)];
 
         for (const block of base.blocks(undefined, labels && { labels, rest: isRest })) {
-          parts.push(block as Uint8Array<ArrayBuffer>);
+          parts.push(block);
           await realTimers.breathe();
         }
 
-        return new Uint8Array(await crypto.subtle.encrypt(sealed(iv, isRest), key, joined(parts)));
+        const plain = joined(parts);
+        await realTimers.breathe();
+
+        return new Uint8Array(await crypto.subtle.encrypt(sealed(iv, isRest), key, plain));
       };
       let firstPart: Uint8Array;
       let rest: Uint8Array;
@@ -518,7 +535,7 @@ export const createSavedCopy = ({
 
       const head = new Uint8Array([...MAGIC, FORMAT, ...iv, 0, 0, 0, 0]);
       new DataView(head.buffer).setUint32(LENGTH_AT, firstPart.length, true);
-      await files.main.write(joined([head, firstPart, rest]));
+      await files.main.write(head, firstPart, rest);
       main = { iv, changed: noChanges() };
       await files.changes.delete().catch(() => {}); // they are ignored from now on, and this only frees the space
     },

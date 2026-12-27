@@ -189,9 +189,9 @@ Starting from the saved copy, in a worker in Chromium on a Linux desktop. Each n
 
 |                                            | 100,000 nodes, 250,000 edges | 300,000 nodes, 750,000 edges |
 | ------------------------------------------ | ---------------------------- | ---------------------------- |
-| without `first`: everything is there after | 0.15 s                       | 0.45 s                       |
-| with `first`: the first labels after       | 0.06 s                       | 0.11 s                       |
-| with `first`: everything after             | 0.16 s                       | 0.46 s                       |
+| without `first`: everything is there after | 0.14 s                       | 0.40 s                       |
+| with `first`: the first labels after       | 0.03 s                       | 0.06 s                       |
+| with `first`: everything after             | 0.15 s                       | 0.41 s                       |
 
 The changes in the second file add up to 0.05 s to the first labels, and 0.15 s to everything. A page that has to start the worker as well adds about 0.1 s. A full copy of the smaller graph from a server on the same machine took 1.2 s.
 
@@ -200,11 +200,11 @@ Long work is done a few milliseconds at a time, so that tabs are answered in bet
 |                                                         | 100,000 nodes, 250,000 edges | 300,000 nodes, 750,000 edges |
 | ------------------------------------------------------- | ---------------------------- | ---------------------------- |
 | a save, 2 ms in all, or 28 ms with 9,900 changed        | 22 ms                        | 22 ms                        |
-| a save that writes everything, 0.17 s and 0.36 s in all | 34 ms                        | 94 ms                        |
+| a save that writes everything, 0.17 s and 0.36 s in all | 25 ms                        | 69 ms                        |
 | a full copy, 0.8 s and 1.8 s in all without the network | 23 ms                        | 62 ms                        |
 | 50,000 missed changes, 0.1 s in all                     | 14 ms                        | 7 ms                         |
-| a start with `first`                                    | 34 ms                        | 55 ms                        |
-| a start without it                                      | 18 ms                        | 63 ms                        |
+| a start with `first`                                    | 18 ms                        | 37 ms                        |
+| a start without it                                      | 15 ms                        | 28 ms                        |
 
 A full copy needs memory for a second graph while it is written, and so does a save that writes everything.
 

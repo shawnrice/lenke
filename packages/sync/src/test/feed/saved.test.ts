@@ -9,7 +9,11 @@ import { createStore, type RustGraph } from '@lenke/native';
 import { createSyncEngine } from '../../feed/engine.js';
 import { addChanged, applyChanges, type FeedChange, noChanges } from '../../feed/messages.js';
 import { createSavedCopy, type SavedCopyOptions, userDirectory } from '../../feed/saved.js';
-import { importSnapshotKey, memorySnapshotStorage } from '../../feed/storage.js';
+import {
+  importSnapshotKey,
+  memorySnapshotStorage,
+  type SnapshotStorage,
+} from '../../feed/storage.js';
 import { hasLib, newBackend, newStore, shownGraph } from './support.js';
 
 const DATA = [
@@ -222,6 +226,72 @@ const setup = async () => {
     }
   });
 
+  test('only the first part is read before the first labels are there', async () => {
+    const { file, options } = await setup();
+    using store = newStore(DATA);
+    const asked: (number | undefined)[] = [];
+    const main: SnapshotStorage = {
+      ...file,
+      read: (from, to) => {
+        asked.push(to);
+
+        return file.read(from, to);
+      },
+    };
+    const saved = createSavedCopy({
+      ...options,
+      first: ['T'],
+      files: { main, changes: memorySnapshotStorage() },
+    });
+    await saved.save(store, 41);
+    const { length } = (await file.read()) as Uint8Array;
+    const { graph, rest } = await saved.load(newBackend());
+    using _ = graph;
+    expect(asked.length).toBe(2);
+    expect(asked.every((to) => to !== undefined && to < length)).toBe(true);
+
+    for await (const _block of rest?.read() ?? []) {
+      // reading is all that is asked
+    }
+
+    expect(asked.slice(2)).toEqual([undefined]);
+  });
+
+  test('a file that is replaced between two reads: the new one is loaded, but not without end', async () => {
+    const { file, options, saved } = await setup();
+    using store = newStore(DATA);
+    await saved.save(store, 41);
+    const older = (await file.read()) as Uint8Array;
+    store.base((base) => base.put({ type: 'node', id: 'new', labels: [] }));
+    await saved.save(store, 42);
+    const newer = (await file.read()) as Uint8Array;
+    const load = (files: Uint8Array[]) => {
+      let at = 0;
+      // Every read of a header is followed by a replacement.
+      const read: SnapshotStorage['read'] = async (from, to) => {
+        const bytes = files[Math.min(at, files.length - 1)].slice(from, to);
+        at += Number(from === 0);
+
+        return bytes;
+      };
+
+      return createSavedCopy({
+        ...options,
+        files: { main: { ...file, read }, changes: memorySnapshotStorage() },
+      }).load(newBackend());
+    };
+    const once = await load([older, newer]);
+    using _once = once.graph;
+    expect([once.position, once.error, nodes(once.graph)]).toEqual([
+      42,
+      undefined,
+      nodes(store.graph),
+    ]);
+    const always = await load([older, newer, older, newer]);
+    using _always = always.graph;
+    expect([always.position, always.error]).toMatchObject([undefined, { code: 'E_INVALID_SHAPE' }]);
+  });
+
   test('a disk that cannot be read is not the end either', async () => {
     const { options } = await setup();
     const read = () => Promise.reject(new Error('no storage here'));
@@ -297,17 +367,19 @@ const fakeOpfs = () => {
 
       return {
         getFile: async () => ({
-          arrayBuffer: async () => {
-            state.reads += 1;
+          slice: (from?: number, to?: number) => ({
+            arrayBuffer: async () => {
+              state.reads += 1;
 
-            if (state.broken > 0) {
-              state.broken -= 1;
+              if (state.broken > 0) {
+                state.broken -= 1;
 
-              throw missing();
-            }
+                throw missing();
+              }
 
-            return (files.get(file) as Uint8Array).slice().buffer;
-          },
+              return (files.get(file) as Uint8Array).slice(from, to).buffer;
+            },
+          }),
         }),
         createWritable: async () => {
           let written = new Uint8Array();
@@ -318,7 +390,7 @@ const fakeOpfs = () => {
                 throw new Error('no space');
               }
 
-              written = bytes.slice();
+              written = Uint8Array.from(Buffer.concat([written, bytes]));
             },
             close: async () => void files.set(file, written),
             abort: async () => {
@@ -667,6 +739,24 @@ const FIRST =
     opfs.state.reads = 0;
     const { position, error } = await load('ann');
     expect([position, (error as Error).message, opfs.state.reads]).toEqual([undefined, 'gone', 10]);
+  });
+
+  test('a file larger than what is written at a time', async () => {
+    const text = Array.from({ length: 1_000_000 }, (_, i) => i).join(' ');
+    using store = newStore(
+      [{ type: 'node', id: 'a', labels: ['T'], properties: { text } }]
+        .map((n) => JSON.stringify(n))
+        .join(),
+    );
+    await (await copyOf('ann')).save(store, 5);
+    const [file] = [...opfs.files.values()];
+    expect(file.length).toBe(21 + new DataView(file.buffer).getUint32(17, true));
+    const { graph, position } = await (await copyOf('ann')).load(newBackend());
+    using _ = graph;
+    expect([position, graph.query('MATCH (t:T) RETURN t.text AS text')[0]?.text === text]).toEqual([
+      5,
+      true,
+    ]);
   });
 
   test('a save that does not fit fails, gives the space back, and leaves the old file', async () => {

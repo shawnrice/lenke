@@ -444,6 +444,7 @@ pub fn next_put(store: &mut Store, items: &[Json], skip_dangling: bool) -> Resul
     if next.swept != (0, 0) {
         return Err("E_INVALID_GRAPH_OP: the new base takes no more elements".into());
     }
+    next.tidied = 0;
     for item in items {
         if skip_dangling && dangling(&next.store, item) {
             continue;
@@ -474,6 +475,7 @@ pub fn next_add(store: &mut Store, blocks: &[u8]) -> Result<(), String> {
     let Some(without) = &next.keep else {
         return Err("E_INVALID_GRAPH_OP: the new base was not begun to add to the old one".into());
     };
+    next.tidied = 0;
     next.store
         .add_blocks(blocks, &mut next.places, without)
         .map_err(bad)?;

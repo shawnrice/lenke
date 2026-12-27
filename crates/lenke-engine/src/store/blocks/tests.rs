@@ -181,10 +181,7 @@ fn check_indexes(store: &Store) {
     fresh.create_edge_type_index();
     fresh.create_interval_index("k", "w");
     for (own, new) in store.indexes.iter().zip(&fresh.indexes) {
-        // A write also notes a value without the inner key, as a null. Nothing looks for that.
-        let mut own_map = own.map.clone();
-        own_map.remove(&crate::value::group_key(&Value::Null));
-        assert_eq!(own_map, new.map, "{:?}", own.path);
+        assert_eq!(own.map, new.map, "{:?}", own.path);
     }
     let range = |s: &Store| {
         let map = s.ranges[0].map.iter();
@@ -231,7 +228,12 @@ fn a_graph_comes_back_from_its_blocks() {
             let mut step = 0;
             while !back.tidy(step) {
                 step += 1;
+                // Half of it must not be read. The second time around it was there already.
+                assert_eq!(back.csr_fresh, step >= CSR_STEPS);
             }
+            back.tidy(0);
+            assert!(!back.csr_fresh);
+            back.rebuild_csr();
             assert!(back.csr_fresh && back.edge_num_fresh);
             check(&back);
             assert_eq!(sorted(&back), want, "seed {seed}, tidied");
@@ -260,7 +262,8 @@ fn a_graph_comes_back_from_its_blocks() {
                 two.create_edge_type_index();
                 two.create_interval_index("k", "w");
             }
-            let _ = two.tidy(0) || two.tidy(1); // which has to be undone
+            two.rebuild_csr(); // which has to be undone
+            two.rebuild_edge_num();
             let mut places = Places::default();
             for b in half(true) {
                 two.add_blocks(&b, &mut places, &Without::default())

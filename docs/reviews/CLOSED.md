@@ -134162,6 +134162,28 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3765: BUILT — the first labels of a saved copy are there in 0.06 s instead of 0.11 at 300k nodes, and a start blocks for 37 ms at most instead of 63
+
+The same measurement as item 3764, in Chromium:
+
+|                                         | before | now    |
+| --------------------------------------- | ------ | ------ |
+| 300k nodes, with `first`: first labels  | 112 ms | 57 ms  |
+| 300k nodes, without `first`: everything | 445 ms | 395 ms |
+| its longest block                       | 62 ms  | 28 ms  |
+| 100k nodes, with `first`: first labels  | 58 ms  | 31 ms  |
+| 100k nodes, without `first`: everything | 148 ms | 134 ms |
+| longest block of a save of everything   | 90 ms  | 69 ms  |
+
+- **`load()` reads the header and the first part**, and the rest is read when the engine asks for it. If another worker replaced the file between those
+  two reads, the new one is loaded. If it did so before the rest was read, that does not open and the engine takes a full copy.
+- **A stacked graph always has an index on `id`** (`stack::enable`), and blocks went into it with one `apply_set_prop` per node. Now the column is
+  added whole and the index filled from it, with its space reserved. Labels are looked up once per block and not once per node. The nodes took 207 ms in V8
+  and take 143. **A profile found it; reading the code had not.** `node` with `node:inspector` names the wasm functions of a release build.
+- **The adjacency is built in four steps** (`rebuild_csr_step`). `add` and `put` make the tidying begin again, or half of it would be of an older graph.
+- **REJECTED: sharing a node's id with its `id` property.** 307 ms instead of 311 in the reader, which is noise. It would save about 17 MB of 300k nodes' memory.
+- **Still blocks** at 300k: cloning the store for a save of everything (60 ms), and the edge ids when a start has newer edges (60 ms).
+
 ## Item 3764: BUILT — the saved copy is the engine's own columns, encrypted and not compressed: a start takes 0.45 s instead of 1.2 s at 300k nodes, and nothing in it blocks for longer than 63 ms
 
 `data.lnkc` (format 3) holds blocks (`store/blocks.rs`): a few thousand elements at a time, each property a column. `load()` adds them to a base
@@ -134183,8 +134205,8 @@ Chromium, wasm, real disk, 300k nodes / 750k edges with random ids and titles of
   467 MB of memory in use instead of 207, and tied to one build of the engine.
 - **REJECTED: compressing the blocks.** gzip halves them, and adds 237 ms to a start and 1.3 s to a save. Brotli 5 is 11% smaller than gzip, but Chromium's
   `CompressionStream` does not have it. For what a server sends, `Content-Encoding: br` is the place.
-- **What still blocks** at 300k: cloning the store for a save (60 ms), building the adjacency (62), and the edge ids when there are newer edges (60).
-- **Not built:** reading only the first part of the file. All 87 MB are read before the first labels are there.
+- **What still blocks** at 300k: cloning the store for a save (60 ms), ~~building the adjacency (62)~~ (item 3765), and the edge ids when there are newer edges (60).
+- ~~**Not built:** reading only the first part of the file. All 87 MB are read before the first labels are there.~~ Built, item 3765.
 
 ## Item 3763: FIXED — `graph.vertexCount` and `graph.edgeCount` no longer count deleted elements
 

@@ -716,10 +716,16 @@ fn a_base_can_be_added_to_out_of_sight() {
     next_add(&mut st, known).unwrap();
     next_add(&mut st, &[]).unwrap();
     next_add(&mut st, &[&node[..], edge].concat()).unwrap();
-    next_add(&mut st, last).unwrap();
-    // Nothing is swept, but it is made quick to read.
-    let steps = std::iter::repeat_with(|| next_sweep(&mut st, 1).unwrap());
-    assert_eq!(steps.take_while(|done| !done).count(), 3); // `k` and `s` are the last two of four
+    assert!(!next_sweep(&mut st, 1).unwrap());
+    next_add(&mut st, last).unwrap(); // which makes it begin again
+                                      // Nothing is swept, but it is made quick to read.
+    let mut sweep = || {
+        let steps = std::iter::repeat_with(|| next_sweep(&mut st, 1).unwrap());
+        steps.take_while(|done| !done).count()
+    };
+    assert_eq!(sweep(), 6); // four for the adjacency, one for the edges, and then `k` and `s`
+    next_put(&mut st, &[], false).unwrap();
+    assert!(!next_sweep(&mut st, 1).unwrap());
     assert_eq!(lines(&st), before);
     next_end(&mut st, &[]).unwrap();
     assert_eq!(base_lines(&st), lines(&whole));
