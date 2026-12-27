@@ -43,6 +43,25 @@ const suite = (name: string, make: () => Promise<Backend> | Backend) => {
       be.graphFree(g);
     });
 
+    test('the counts leave out what was deleted', async () => {
+      const be = await make();
+      const g = be.graphFromNdjson(NDJSON);
+      const counts = () => [be.vertexCount(g), be.edgeCount(g)];
+
+      be.queryRows(g, 'MATCH ()-[e:KNOWS]->() DELETE e');
+      expect(counts()).toEqual([2, 0]);
+      be.queryRows(g, "MATCH (a:P {name: 'alice'}), (b:P {name: 'bob'}) INSERT (a)-[:LIKES]->(b)");
+      expect(counts()).toEqual([2, 1]);
+      be.beginTransaction(g);
+      be.queryRows(g, "MATCH (n:P {name: 'alice'}) DETACH DELETE n");
+      expect(counts()).toEqual([1, 0]);
+      be.rollbackTransaction(g);
+      expect(counts()).toEqual([2, 1]);
+      be.queryRows(g, "MATCH (n:P {name: 'alice'}) DETACH DELETE n");
+      expect(counts()).toEqual([1, 0]);
+      be.graphFree(g);
+    });
+
     test('params + gremlin', async () => {
       const be = await make();
       const g = be.graphFromNdjson(NDJSON);

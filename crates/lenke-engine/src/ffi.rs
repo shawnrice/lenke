@@ -574,7 +574,7 @@ pub unsafe extern "C" fn lnk_config(s: *mut Store, id: u32, value: u64) -> u32 {
     1
 }
 
-/// Read a scalar statistic. `which`: 0 = vertex count, 1 = edge count,
+/// Read a scalar statistic. `which`: 0 = vertex count, 1 = edge count (both without deleted elements),
 /// 2 = version (mutation counter; a rollback restores it, and no number is reused). 0 for a null handle / unknown
 /// selector. (Per-token epoch is NOT here — it takes a name, so it rides
 /// `lnk_command` "epoch", not a bare selector.)
@@ -588,8 +588,8 @@ pub unsafe extern "C" fn lnk_stat(s: *const Store, which: u32) -> u64 {
         return 0;
     };
     match which {
-        0 => store.node_count() as u64,
-        1 => store.edge_count() as u64,
+        0 => store.live_node_count() as u64,
+        1 => store.live_edge_count() as u64,
         2 => store.version(),
         _ => 0,
     }

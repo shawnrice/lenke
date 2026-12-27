@@ -134162,6 +134162,11 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3763: FIXED — `graph.vertexCount` and `graph.edgeCount` no longer count deleted elements
+
+`lnk_stat` gave the number of slots, and a deleted element keeps its slot until an insert reuses it, which for an edge is never. It now gives
+the live counts, which the store already kept, so it is as cheap as before (a sum over the edge types). Tested on both builds, also over a rollback.
+
 ## Item 3762: BUILT — a save writes only what changed: 2 ms instead of 1.1 s at 300k nodes; and an edge id used again is found without a scan
 
 `createSavedCopy` now has two files. The engine tells each save which elements changed (`applyChanges` returns their ids), and the save writes
@@ -134184,7 +134189,7 @@ Chromium, wasm, 300k nodes / 750k edges; "blocked" is the longest wait of a post
 - **`Store::edge_by_ext` was O(E) for an id whose first edge is dead**, 2.4 ms each at 250k edges. The feed deletes and adds an edge that moves or
   changes type, so each later write to it scanned: 3,300 such edges made a start take 11 s. Item 615 had kept that scan to stay right when two edges
   share an id. Now the map follows the live edge, and only a graph in which two live edges have shared an id scans.
-- **Found, not changed:** `graph.edgeCount` and `vertexCount` count deleted elements whose slot was not reused.
+- ~~**Found, not changed:** `graph.edgeCount` and `vertexCount` count deleted elements whose slot was not reused.~~ Fixed, item 3763.
 
 ## Item 3761: BUILT — a start can load the most important labels first: 0.07 s instead of 0.71 s to the first answer at 300k nodes
 

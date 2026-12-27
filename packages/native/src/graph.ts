@@ -661,7 +661,9 @@ export const decodeArrow = <R extends Row = Row>(blob: Uint8Array): R[] => {
  *     exit), so it is a leak-net, not a substitute for `using`/`free()`.
  */
 export type RustGraph = {
+  /** How many vertices there are now. Cheap. */
   readonly vertexCount: number;
+  /** How many edges there are now. Cheap. */
   readonly edgeCount: number;
   /** Monotonic mutation counter — O(1) "did anything change?" for snapshots. */
   readonly version: number;
