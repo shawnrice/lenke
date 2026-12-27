@@ -124,7 +124,12 @@ const server = Bun.serve({
         return new Response(Bun.file(WASM), { headers: { 'content-type': 'application/wasm' } });
       case '/copy': {
         mine.copies += 1;
-        const elements = [...mine.titles.keys()].map((id) => mine.element(id));
+        const labels = ['Note'];
+        const elements = [
+          ...[...mine.titles.keys()].map((id) => mine.element(id)),
+          { type: 'node', id: 'n1', labels, properties: { id: 'n1', text: 'hello' } },
+          { type: 'edge', id: 'e1', from: 't1', to: 'n1', labels: ['HAS'], properties: {} },
+        ];
 
         return new Response(
           `${JSON.stringify({ elements })}\n${JSON.stringify({ position: mine.position })}\n`,
@@ -175,6 +180,9 @@ const seen = (page: Page): Promise<Seen> =>
 
 const rename = (page: Page, id: string, title: string) =>
   page.evaluate(([i, t]) => (globalThis as unknown as { tab: Tab }).tab.rename(i, t), [id, title]);
+
+const notes = (page: Page) =>
+  page.evaluate(() => (globalThis as unknown as { tab: Tab }).tab.notes());
 
 /** Wait until `get` gives what is expected. */
 const until = async <T>(what: string, get: () => T | Promise<T>, expected: T): Promise<void> => {
@@ -257,6 +265,7 @@ const scenarios: [string, () => Promise<void>][] = [
       await launch();
       const page = await open('ann');
       await until('from disk', () => seen(page), offline('x', 'task 2', 'task 3'));
+      assert.deepEqual(await notes(page), [{ task: 't1', text: 'hello' }]);
       const refused = await rename(page, 't1', 'y');
       assert.equal(refused.ok ? '' : refused.error.code, 'E_OFFLINE');
       await nextSave(page, async () => {

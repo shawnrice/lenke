@@ -41,6 +41,8 @@ const fakeStore = () => {
     commitTransaction: () => {},
     rollbackTransaction: () => {},
     stack: () => new Uint8Array(),
+    nextNdjson: () => {},
+    readsOnly: () => false,
     vertexIndexes: () => [],
     edgeIndexes: () => [],
     dumpSchema: () => [],

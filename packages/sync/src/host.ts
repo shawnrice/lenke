@@ -82,12 +82,10 @@ export type SyncHostOptions = {
    * `g.query(text, params)` for GQL, `g.gremlin(text)` for `lang: 'gremlin'`.
    */
   applyMutation?: (text: string, params: QueryParams | undefined, lang?: 'gql' | 'gremlin') => void;
-  /**
-   * Is all the data that a query with these dependency tokens reads loaded?
-   * `null` means the query may read anything. Defaults to `true` (a bare host
-   * is a complete local store).
-   */
-  isComplete?: (deps: readonly string[] | null) => boolean;
+  /** Is all the data that this query reads loaded? Defaults to `true` (a bare host is a complete local store). */
+  isComplete?: (query: string, lang: 'gql' | 'gremlin') => boolean;
+  /** A one-shot query has no `complete` flag, so it is answered after this promise, if there is one. */
+  ready?: (query: string, lang: 'gql' | 'gremlin') => Promise<void> | undefined;
   /** Calls without an outcome, for the status message. Defaults to 0. */
   pendingWrites?: () => number;
   /** Make a registered call. A host without this answers that it knows none. */
@@ -229,7 +227,7 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
 
   type Subscription = {
     live: LiveQuery<unknown>;
-    deps: readonly string[] | null;
+    query: string;
     /** Row-identity column → this subscription sends keyed diffs, not full rows. */
     key?: string;
     /** A Gremlin standing query → pushes carry `values`, not `rows`/diffs. */
@@ -273,7 +271,7 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
       return;
     }
 
-    const complete = isComplete(s.deps);
+    const complete = isComplete(s.query, s.lang ?? 'gql');
 
     if (rows === s.last && complete === s.lastComplete) {
       return;
@@ -384,7 +382,7 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
         : undefined;
     const s: Subscription = {
       live,
-      deps,
+      query: msg.query,
       key: gremlin ? undefined : msg.key,
       lang: gremlin ? 'gremlin' : undefined,
       window,
@@ -409,7 +407,13 @@ export const createSyncHost = (store: Store, options: SyncHostOptions): SyncHost
   // `lang: 'gremlin'` runs the text through the Gremlin engine and answers with
   // `values`; GQL (the default) answers with `rows`. Gremlin has no param
   // binding — the text is executed as-is (`params` are a GQL-only safety path).
-  const query = (msg: QueryMessage): void => {
+  const query = async (msg: QueryMessage): Promise<void> => {
+    const ready = options.ready?.(msg.query, msg.lang ?? 'gql');
+
+    if (ready) {
+      await ready;
+    }
+
     try {
       if (msg.lang === 'gremlin') {
         send({

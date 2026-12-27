@@ -157,11 +157,12 @@ Calls: one that succeeds returns a position that includes its effect, and one th
 
 ```ts
 const key = await importSnapshotKey(rawKey); // the user's own, delivered at sign-in
-const saved = createSavedCopy({ userId, key, version: '1' });
-const { graph, position, error } = await saved.load(backend);
+const saved = createSavedCopy({ userId, key, version: '1', first: ['Project', 'Task'] });
+const { graph, position, rest, error } = await saved.load(backend);
 const engine = createSyncEngine({
   store: createStore(graph),
   position,
+  rest,
   saved,
   feed,
   fullCopy,
@@ -170,6 +171,10 @@ const engine = createSyncEngine({
 ```
 
 - **It is a cache.** If the file is missing, damaged, or from another version, user or key, the graph is empty and the engine takes a full copy. `error` says why, for your logs. It never holds a guess.
+- **`first`** is optional: the labels to load before anything else, such as those of the first page. `load` returns once their nodes and the edges among them are there, and the engine adds the rest a few milliseconds at a time. Until it is all in:
+  - A live query that reads only those labels is `complete`. Every node in its pattern needs one of them: `(t:Task)-[:IN]->(p:Project)` is complete, while `(t:Task)-[:IN]->(p)` and a path of several hops are not. `graph.readsOnly(query, labels)` tells.
+  - A one-shot query that reads more is answered when the rest is in, because its answer has no `complete` to say otherwise.
+  - The engine is not connected yet, so calls are refused.
 - **When it saves:** right after a full copy, then at most once per `saveInterval` (a minute), and only if data changed. Closing the last tab does not save, because the browser ends the worker first. That costs a little catching up at the next start. A save that fails goes to `onError` and is tried again.
 - **`version`** is yours. Change it when a new build cannot use what an old one saved, for example because the server now sends another field on every element.
 - **Indexes are not saved.** Create them after `load`: `graph.base((base) => base.createIndex({ on: 'vertex', kind: 'hash', keys: ['id'] }))`.
@@ -180,7 +185,16 @@ Browsers may delete stored files when space runs out, and Safari does after seve
 
 ### Cost
 
-Starting from the saved copy with 100,000 nodes and 250,000 edges took 0.32 s in Chromium on a Linux desktop, from opening the page to the first complete result. A full copy from a server on the same machine took 1.2 s.
+Starting from the saved copy, in a worker in Chromium on a Linux desktop. The first labels are a tenth of the nodes here:
+
+|                                            | 100,000 nodes, 250,000 edges | 300,000 nodes, 750,000 edges |
+| ------------------------------------------ | ---------------------------- | ---------------------------- |
+| without `first`: everything is there after | 0.24 s                       | 0.71 s                       |
+| with `first`: the first labels after       | 0.04 s                       | 0.07 s                       |
+| with `first`: everything after             | 0.30 s                       | 0.90 s                       |
+
+A page that has to start the worker as well adds about 0.1 s. A full copy of the smaller graph from a server on the same machine took 1.2 s.
+
 Long work is done a few milliseconds at a time, so that tabs are answered in between. A full copy is written out of sight and shown at once when it is whole. What a tab can still notice are the few steps that copy or free the whole graph. The longest wait measured in Chromium:
 
 |                                                         | 100,000 nodes, 250,000 edges | 300,000 nodes, 750,000 edges |
@@ -188,6 +202,8 @@ Long work is done a few milliseconds at a time, so that tabs are answered in bet
 | a save, 0.35 s and 1.1 s in all                         | 38 ms                        | 122 ms                       |
 | a full copy, 0.8 s and 1.8 s in all without the network | 23 ms                        | 62 ms                        |
 | 50,000 missed changes, 0.1 s in all                     | 14 ms                        | 7 ms                         |
+| a start with `first`                                    | 30 ms                        | 56 ms                        |
+| a start without it                                      | 194 ms                       | 577 ms                       |
 
 A full copy needs memory for a second graph while it is written, and a save while it runs.
 

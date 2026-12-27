@@ -145,7 +145,8 @@ graph.base((g) => g.merge({ type: 'node', id: 't1', properties: { status: 'done'
   data. `put` elements into it a few at a time, call `sweep(n)` until it returns true to remove what was not put, then
   `swap({ settles })` shows it in one step and reruns the open transactions. Until then nothing of it shows, and
   transactions begin and end as usual. An error drops it, and so does a write to the base. It starts as a copy of the
-  base, so an element that did not change is not written and reruns no live query.
+  base, so an element that did not change is not written and reruns no live query. With `nextBase({ keep: true })`
+  the base is only added to: `add(ndjson)` takes lines of elements it does not have yet, and there is no sweep.
 
 A callback that returns a promise is undone and throws, because the transaction would close before the promise resolved.
 

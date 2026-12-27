@@ -1,6 +1,7 @@
 // Runs the feed engine against a simulated server under random calls, failures, timeouts, other people's edits, lost
 // connections, trimmed logs and restarts. After every step the base must be exactly what the server showed this user at
-// the engine's position, and no edit may flash away between its call succeeding and the feed bringing it.
+// the engine's position, and no edit may flash away between its call succeeding and the feed bringing it. Half of the
+// starts are with only the T nodes, and what is complete then must be what the whole saved copy says.
 // Run: bun test packages/sync/src/test/feed/random.test.ts
 // LENKE_FEED_SEEDS is how many to run and LENKE_FEED_FROM the first, so FROM=7 SEEDS=1 replays seed 7.
 import { describe, expect, test } from 'bun:test';
@@ -83,7 +84,9 @@ class Simulation {
   requests: Request[] = [];
   made: Made[] = [];
   /** What is on disk. */
-  saved: { ndjson: Uint8Array; position: number } | undefined;
+  saved: { ndjson: Uint8Array; halves: Uint8Array[] | undefined; position: number } | undefined;
+  /** What the engine started with, when that was not all. */
+  begun: string | undefined;
   /** A save that has read the data and is not on disk yet. */
   writing: { finish: () => void; fail: () => void } | undefined;
   /** What was found wrong where throwing would only have failed a call. */
@@ -116,10 +119,23 @@ class Simulation {
   }
 
   start(): void {
-    this.store = newStore(this.saved?.ndjson);
+    const { saved } = this;
+    this.store = newStore(saved?.halves?.[0] ?? saved?.ndjson);
+    this.begun = saved?.halves && shownGraph(this.store.graph);
+
+    if (saved?.halves) {
+      using whole = newStore(saved.ndjson);
+      expect(this.store.graph.query(LIVE)).toEqual(whole.graph.query(LIVE));
+    }
+
     this.engine = createSyncEngine({
       store: this.store,
-      position: this.saved?.position,
+      position: saved?.halves ? undefined : saved?.position,
+      rest: saved?.halves && {
+        labels: ['T'],
+        position: saved.position,
+        read: () => this.readRest(saved.halves?.[1] as Uint8Array),
+      },
       feed: (after) => this.server.feed(after),
       fullCopy: () => {
         this.count('full copy');
@@ -145,6 +161,23 @@ class Simulation {
     this.live = this.client.liveQuery(LIVE, { deps: ['T', 'id', 'n', 's'], key: 'id' });
     this.live.subscribe(() => {});
     this.made = [];
+  }
+
+  async *readRest(rest: Uint8Array): AsyncGenerator<Uint8Array> {
+    const lines = new TextDecoder().decode(rest).split(/(?<=\n)/);
+    const bad = this.below(5) < 2 ? this.below(lines.length + 1) : -1;
+
+    for (let i = 0; i <= lines.length; i += 1) {
+      if (i === bad) {
+        this.count('a damaged rest');
+
+        throw new Error('damaged');
+      }
+
+      yield new TextEncoder().encode(lines[i] ?? '');
+    }
+
+    this.count('a rest added');
   }
 
   /** A request leaves the browser. The server may get it later, in any order, so the order they leave in is checked. */
@@ -378,6 +411,11 @@ class Simulation {
 
   restart(): void {
     this.count('restart');
+
+    if (this.begun !== undefined && this.engine.position === undefined) {
+      this.count('restart with only a part');
+    }
+
     this.engine.close();
     this.store.free();
 
@@ -398,6 +436,13 @@ class Simulation {
   write(store: StackedStore, position: number): Promise<void> {
     using base = store.graph.copyBase();
     const ndjson = base.toNdjson();
+    const labels = ['T'];
+    const halves =
+      this.below(2) === 0
+        ? [false, true].map((rest) =>
+            Uint8Array.from(Buffer.concat([...base.ndjsonParts(100, { labels, rest })])),
+          )
+        : undefined;
     this.count(this.made.some((m) => !m.outcome) ? 'saved with guesses open' : 'saved');
 
     if (this.writing) {
@@ -415,7 +460,7 @@ class Simulation {
       };
       this.writing = {
         finish: over(() => {
-          this.saved = { ndjson, position };
+          this.saved = { ndjson, halves, position };
           resolve();
         }),
         fail: over(() => {
@@ -449,7 +494,9 @@ class Simulation {
       [1, 'save', () => void this.engine.save().catch(() => {})],
     ];
 
-    if (this.below(12) === 0) {
+    const partial = this.begun !== undefined && this.engine.position === undefined;
+
+    if (this.below(partial ? 2 : 12) === 0) {
       actions.push([4, 'trim', () => this.server.trim()], [6, 'restart', () => this.restart()]);
     }
 
@@ -467,7 +514,7 @@ class Simulation {
     const { graph } = this.store;
     using base = graph.copyBase();
     const inBase = shownGraph(base);
-    const server = position === undefined ? '' : this.server.history.get(position);
+    const server = position === undefined ? (this.begun ?? '') : this.server.history.get(position);
     expect([at, stopped, this.wrong]).toEqual([at, undefined, []]);
     expect(`${at}\n${inBase}`).toBe(`${at}\n${server}`);
 
@@ -493,7 +540,7 @@ class Simulation {
 
     const snapshot = this.live.getSnapshot();
     expect([at, snapshot.rows]).toEqual([at, graph.query(LIVE)]);
-    expect([at, snapshot.complete]).toEqual([at, complete]);
+    expect([at, snapshot.complete]).toEqual([at, complete || this.begun !== undefined]);
     expect([at, this.client.getStatus()?.connected]).toEqual([at, connected]);
   }
 
@@ -577,6 +624,9 @@ class Simulation {
         'saved with guesses open',
         'save failed',
         'restart during a save',
+        'a rest added',
+        'a damaged rest',
+        'restart with only a part',
         'access lost',
         'access gained',
       ]) {

@@ -34,6 +34,12 @@ export type IndexTarget = 'vertex' | 'edge';
 export type IndexKind = 'hash' | 'range' | 'interval' | 'type';
 
 /**
+ * Half of a graph: the nodes that have one of `labels` and the edges among those nodes, or with `rest` everything else.
+ * The first half stands alone. The second needs the first, because its edges can end there.
+ */
+export type NdjsonHalf = { labels: readonly string[]; rest?: boolean };
+
+/**
  * What a {@link Backend.mergeNdjson} applied vs. skipped — so a caller sees
  * anything that didn't land cleanly. Empty `*Skipped`/`phantomVertices` arrays
  * mean a fully clean merge.
@@ -192,6 +198,15 @@ export type Backend = {
    * {@link createStackedGraph} is the surface over it.
    */
   stack: (handle: GraphHandle, op: string) => Uint8Array;
+  /** Add NDJSON lines to the base that `stack`'s `nextBegin` with `keep` began. */
+  nextNdjson: (handle: GraphHandle, bytes: Uint8Array) => void;
+  /** Whether a query reads only nodes that have one of `labels`. */
+  readsOnly: (
+    handle: GraphHandle,
+    lang: 'gql' | 'gremlin',
+    text: string,
+    labels: readonly string[],
+  ) => boolean;
   /** The currently-indexed vertex / edge property keys (sorted). */
   vertexIndexes: (handle: GraphHandle) => string[];
   edgeIndexes: (handle: GraphHandle) => string[];
@@ -258,6 +273,7 @@ export type Backend = {
     handle: GraphHandle,
     at: number,
     max: number,
+    only?: NdjsonHalf,
   ) => { bytes: Uint8Array; next: number | undefined };
 
   /** Serialize the graph in a named format (`pg-json | pg-text | graphson | csv | ndjson`). */

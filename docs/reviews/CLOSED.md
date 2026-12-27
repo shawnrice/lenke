@@ -134162,6 +134162,23 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3761: BUILT — a start can load the most important labels first: 0.07 s instead of 0.71 s to the first answer at 300k nodes
+
+`createSavedCopy({ first: ['Task'] })` writes a file with two parts, `load()` returns with the first, and the engine adds the rest to `nextBase({ keep: true })`
+and swaps it in. In a worker in Chromium on wasm, 2.5 edges per node, a tenth of the nodes first, three runs each within 3%:
+
+| nodes | one part: all in | two parts: first / all in | longest wait of a message, one part / two |
+| ----- | ---------------- | ------------------------- | ----------------------------------------- |
+| 100k  | 242 ms           | 37 / 300 ms               | 194 / 30 ms                               |
+| 300k  | 710 ms           | 67 / 895 ms               | 577 / 56 ms                               |
+
+- **Whether a query needs the rest is decided from its plan** (`reads.rs`, `graph.readsOnly`), not from its deps: `MATCH (t:Task) RETURN t.id` and
+  `MATCH (t:Task), (n) RETURN n.id` have the same ones. Each node slot must be tested for a first label before rows are counted, sorted or cut, and an
+  operator that is not listed counts as reading more. Checked against the answers of 6,000 random queries on part of a graph and on all of it.
+- **Not recognized, so incomplete until the rest is in:** paths of several hops, `CALL`, and Gremlin `union`, `repeat` and edge steps. Safe, only later.
+- **The first part is still one block** (56 ms for 30,000 nodes). Keep `first` small.
+- **Not built:** the same for a first visit. The server would have to send those labels first and say when they are whole.
+
 ## Item 3760: DONE — the older sync engine is gone, and `createFeedEngine` is `createSyncEngine`
 
 The write queue, its journal, the per-collection loaders, the LNKS snapshots and the write stream between clients (with schema

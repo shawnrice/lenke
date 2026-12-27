@@ -88,9 +88,18 @@ import { createSavedCopy, importSnapshotKey } from '@lenke/sync';
 
 const key = await importSnapshotKey(rawKey); // delivered at sign-in, never stored
 const saved = createSavedCopy({ userId, key, version: '1' });
-const { graph, position } = await saved.load(backend);
-const engine = createSyncEngine({ store: createStore(graph), position, saved, feed, fullCopy });
+const { graph, position, rest } = await saved.load(backend);
+const engine = createSyncEngine({
+  store: createStore(graph),
+  position,
+  rest,
+  saved,
+  feed,
+  fullCopy,
+});
 ```
+
+With many nodes, name the labels that the first page needs: `createSavedCopy({ …, first: ['Project', 'Task'] })`. They are there first, and the rest is added in the background.
 
 There is no unencrypted mode. The file is a cache: if it cannot be used, the engine takes a full copy. The [README](../../packages/sync/README.md#keeping-the-data-in-the-browser) has the details, including several users on one computer.
 

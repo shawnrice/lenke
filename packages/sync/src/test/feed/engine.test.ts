@@ -21,10 +21,12 @@ const node = (id: string, properties: Record<string, unknown> = {}): ElementData
 const COPY: FullCopyMessage[] = [{ elements: [node('a', { n: 1 }), node('b')] }, { position: 10 }];
 
 /** An engine over scripted copies and hand-fed feeds. Unless told otherwise it is connected, at position 10. */
-const start = async (opts: Partial<SyncEngineOptions> & { copies?: FullCopyMessage[][] } = {}) => {
-  const { copies = [COPY], ...rest } = opts;
+const start = async (
+  opts: Partial<SyncEngineOptions> & { copies?: FullCopyMessage[][]; ndjson?: string } = {},
+) => {
+  const { copies = [COPY], ndjson, ...rest } = opts;
   const clock = new Clock();
-  const store = newStore();
+  const store = newStore(ndjson);
   const feeds: { after: number; signal: AbortSignal; channel: Channel<FeedMessage> }[] = [];
   const errors: string[] = [];
   let taken = 0;
@@ -645,6 +647,131 @@ const setN = (
     t.engine.close();
     await drain();
     expect(t.clock.size).toBe(0);
+  });
+
+  /** An engine that has the T nodes, and gets the rest from the test. */
+  const startWithRest = async (opts: Parameters<typeof start>[0] = {}) => {
+    const reads: Channel<Uint8Array>[] = [];
+    const t = await start({
+      ndjson: JSON.stringify(node('a', { id: 'a', n: 7 })),
+      rest: {
+        labels: ['T'],
+        position: 10,
+        read: () => {
+          reads.push(new Channel());
+
+          return reads.at(-1) as Channel<Uint8Array>;
+        },
+      },
+      ...opts,
+    });
+    const add = async (...elements: object[]): Promise<void> => {
+      for (const element of elements) {
+        reads.at(-1)?.push(new TextEncoder().encode(`${JSON.stringify(element)}\n`));
+      }
+
+      await t.clock.advance(1);
+    };
+    const host = t.engine.createHost({ send: (m) => client.receive(structuredClone(m)) });
+    const client = createSyncClient({ send: (m) => host.receive(structuredClone(m)) });
+
+    return { ...t, reads, add, client, [Symbol.dispose]: () => t[Symbol.dispose]() };
+  };
+  const LOG = { type: 'node', id: 'l', labels: ['Log'], properties: { id: 'l' } };
+
+  test('the rest of a saved copy: what is complete before it is in, and that nothing starts until then', async () => {
+    const disk = manualDisk();
+    using t = await startWithRest({ saved: disk });
+    const live = (text: string) => {
+      // The same names in both, so they say nothing about what is read.
+      const query = t.client.liveQuery(text, { deps: ['T', 'id'] });
+      query.subscribe(() => {});
+
+      return () => [query.getSnapshot().complete, query.getSnapshot().rows.map((r) => r.id)];
+    };
+    const mine = live('MATCH (t:T) RETURN t.id AS id');
+    const any = live('MATCH (n) WHERE NOT n:T RETURN n.id AS id');
+    await drain();
+    expect([mine(), any()]).toEqual([
+      [true, ['a']],
+      [false, []],
+    ]);
+    const asked: unknown[] = [];
+    const ask = (text: string) => void t.client.query(text).then((rows) => asked.push(rows));
+    ask('MATCH (n) RETURN count(*) AS all');
+    ask('MATCH (t:T) RETURN count(*) AS mine');
+    await t.add(LOG);
+    expect(asked).toEqual([[{ mine: 1 }]]);
+    expect([t.engine.position, t.engine.status().complete, t.feeds.length, any()[0]]).toEqual([
+      undefined,
+      false,
+      0,
+      false,
+    ]);
+    await t.engine.save(); // there is no whole base to save
+    expect(disk.saves.length).toBe(0);
+    expect((await t.engine.run('go', 1, { id: '1' })).ok).toBe(false);
+
+    t.reads[0].end();
+    await t.clock.advance(1);
+    expect(asked).toEqual([[{ mine: 1 }], [{ all: 2 }]]);
+    expect([mine(), any()]).toEqual([
+      [true, ['a']],
+      [true, ['l']],
+    ]);
+    expect([t.engine.position, t.feeds[0].after, t.copies(), t.errors]).toEqual([10, 10, 0, []]);
+    expect(t.engine.status().complete).toBe(true);
+  });
+
+  test('a saved copy with nothing but the first labels: no row changes, but now that is the truth', async () => {
+    using t = await startWithRest();
+    const any = t.client.liveQuery('MATCH (n) WHERE NOT n:T RETURN n.id AS id', { deps: null });
+    any.subscribe(() => {});
+    await drain();
+    expect(any.getSnapshot().complete).toBe(false);
+    t.reads[0].end();
+    await t.clock.advance(1);
+    expect([any.getSnapshot().complete, any.getSnapshot().rows]).toEqual([true, []]);
+  });
+
+  test('the rest of a saved copy that turns out unusable is replaced by a full copy', async () => {
+    using t = await startWithRest();
+    const asked = t.client.query('MATCH (n) RETURN count(*) AS all');
+    await t.add(LOG);
+    t.reads[0].fail(new Error('damaged'));
+    await t.clock.advance(1);
+    await asked; // not left waiting
+    expect([t.errors, t.copies(), t.engine.position]).toEqual([['damaged'], 1, 10]);
+    expect(t.rows('MATCH (n) RETURN n.id AS id, n.n AS n ORDER BY id')).toEqual([
+      { id: 'a', n: 1 },
+      { id: 'b', n: null },
+    ]);
+  });
+
+  test('an index created while the rest is read makes it start again, and closing ends it', async () => {
+    using t = await startWithRest();
+    await t.add(LOG);
+    t.store.base((base) => base.createIndex({ on: 'vertex', kind: 'hash', keys: ['id'] }));
+    await t.add(LOG);
+    await t.clock.advance(100);
+    expect([t.reads.length, t.copies(), t.engine.position]).toEqual([2, 0, undefined]);
+    await t.add(LOG);
+    t.reads[1].end();
+    await t.clock.advance(1);
+    expect([t.engine.position, t.copies()]).toEqual([10, 0]);
+
+    using closed = await startWithRest();
+    await closed.add(LOG);
+    closed.engine.close();
+    await closed.add(LOG);
+    await closed.clock.advance(1000);
+    expect([closed.reads.length, closed.feeds.length, closed.copies(), closed.errors]).toEqual([
+      1,
+      0,
+      0,
+      [],
+    ]);
+    expect(closed.clock.size).toBe(0);
   });
 
   test('tabs: calls by name, `after` across tabs, and what each tab is told', async () => {

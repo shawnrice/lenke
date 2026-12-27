@@ -65,6 +65,89 @@ const setup = async () => {
     expect(nodes(graph)).toBe(2);
   });
 
+  test('two parts: the first labels, then the rest', async () => {
+    const { file, options } = await setup();
+    const saved = createSavedCopy({ ...options, first: ['U', 'none'] });
+    // One line longer than what the decompressor gives at a time, and many short ones.
+    const text = Array.from({ length: 60_000 }, (_, i) => (i * 7919).toString(36)).join(' ');
+    const more = Array.from({ length: 3000 }, (_, i) =>
+      JSON.stringify({ type: 'node', id: `m${i}`, labels: ['T'], properties: { n: i, text: 'é' } }),
+    );
+    const long = JSON.stringify({ type: 'node', id: 'l', labels: ['T'], properties: { text } });
+    using store = newStore([DATA, long, ...more].join('\n'));
+    using whole = store.graph.copyBase();
+    await saved.save(store, 41);
+    const older = (await file.read()) as Uint8Array;
+    const load = () => createSavedCopy(options).load(newBackend()); // the file says what is first
+    const { graph, position, rest, error } = await load();
+    using _ = graph;
+    expect([position, error, rest?.position, rest?.labels]).toEqual([
+      undefined,
+      undefined,
+      41,
+      ['U', 'none'],
+    ]);
+    expect(graph.query('MATCH (n) RETURN n.title AS t')).toEqual([{ t: 'Déjà vu 🙂' }]);
+    expect(graph.edgeCount).toBe(0);
+
+    // Twice, because the first time may be cut off.
+    for (const _again of [1, 2]) {
+      const next = graph.nextBase({ keep: true });
+      let pieces = 0;
+
+      for await (const lines of rest?.read() ?? []) {
+        next.add(lines);
+        pieces += 1;
+      }
+
+      expect(pieces).toBeGreaterThan(3);
+
+      if (_again === 2) {
+        next.swap();
+      }
+    }
+
+    expect(shownGraph(graph)).toBe(shownGraph(whole));
+
+    // The two parts belong together, and each is checked.
+    await saved.save(store, 41);
+    const newer = (await file.read()) as Uint8Array;
+    const at = 21 + new DataView(older.buffer).getUint32(17, true);
+    expect(new DataView(newer.buffer).getUint32(17, true)).toBe(at - 21);
+
+    // Two parts sealed with one IV would open in each other's place, and would give away what they have in common.
+    const swapped = Uint8Array.from([
+      ...older.slice(0, 21),
+      ...older.slice(at),
+      ...older.slice(21, at),
+    ]);
+    new DataView(swapped.buffer).setUint32(17, older.length - at, true);
+    await file.write(swapped);
+    const other = await load();
+    using _other = other.graph;
+    expect([nodes(other.graph), other.error]).toMatchObject([0, { code: 'E_INVALID_SHAPE' }]);
+
+    for (const [what, bytes] of [
+      ['mixed', [...older.slice(0, at), ...newer.slice(at)]],
+      ['changed', older.map((byte, i) => (i === older.length - 1 ? byte ^ 1 : byte))],
+      ['cut off', older.slice(0, at)],
+    ] as const) {
+      await file.write(Uint8Array.from(bytes));
+      const damaged = await load();
+      using _damaged = damaged.graph;
+      expect([what, nodes(damaged.graph), damaged.error]).toEqual([what, 1, undefined]);
+      const read = async (): Promise<void> => {
+        for await (const _lines of damaged.rest?.read() ?? []) {
+          // reading is all that is asked
+        }
+      };
+      expect([what, await read().catch((e: { code: string }) => e.code)]).toEqual([
+        what,
+        'E_INVALID_SHAPE',
+      ]);
+    }
+  });
+
   test('a save that fails halfway says why, writes nothing and frees its copy', async () => {
     const { file, saved } = await setup();
     using store = newStore(DATA);

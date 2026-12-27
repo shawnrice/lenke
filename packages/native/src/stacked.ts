@@ -97,6 +97,11 @@ export type BaseGraph = RustGraph & {
 export type NextBase = {
   /** Put some of the elements it is to hold. An edge comes after its nodes. */
   put: (elements: readonly ElementData[]) => void;
+  /**
+   * Add NDJSON lines, for a base begun with `keep`. It is faster than `put`, and an element that is there already is an
+   * error.
+   */
+  add: (ndjson: Uint8Array) => void;
   /** After the last `put`: remove what was not put, looking at up to `slots` elements. True once there is no more. */
   sweep: (slots: number) => boolean;
   /**
@@ -135,8 +140,11 @@ export type StackedGraph = RustGraph & {
   ) => T;
   /** An independent, ordinary graph holding only the base: what a snapshot saves. */
   copyBase: () => RustGraph;
-  /** Prepare another base. There is one at a time: beginning one drops the one before. */
-  nextBase: () => NextBase;
+  /**
+   * Prepare another base. There is one at a time: beginning one drops the one before. With `keep` it is this base plus what
+   * is added, and there is nothing to sweep.
+   */
+  nextBase: (opts?: { keep?: boolean }) => NextBase;
 };
 
 type Touched = { created: ElementIds; changed: ElementIds; attached: readonly string[] };
@@ -327,9 +335,9 @@ export const createStackedGraph = (
 
   let preparing: NextBase | undefined;
 
-  const nextBase = (): NextBase => {
+  const nextBase = ({ keep = false }: { keep?: boolean } = {}): NextBase => {
     expectIdle('nextBase()');
-    send({ op: 'nextBegin' });
+    send({ op: 'nextBegin', keep });
     const mine = (what: string): void => {
       if (preparing !== next) {
         fail(`lenke: ${what} is not possible: this base was freed, or another was begun since`);
@@ -339,6 +347,10 @@ export const createStackedGraph = (
       put: (elements) => {
         mine('put()');
         writeElements('nextPut', 'put', elements);
+      },
+      add: (ndjson) => {
+        mine('add()');
+        backend.nextNdjson(liveHandle(graph), ndjson);
       },
       sweep: (slots) => {
         mine('sweep()');

@@ -37,7 +37,7 @@ export { ABI_VERSION } from './abi.js';
 // `createEdgeTypeConstraint` (and build replicable schema ops) without reaching
 // past this facade into `@lenke/core`.
 export type { ScalarTypeName } from '@lenke/core';
-export type { Backend, GraphHandle, MergeReport } from './backend.js';
+export type { Backend, GraphHandle, MergeReport, NdjsonHalf } from './backend.js';
 export {
   applySchemaOp,
   attachGraph,

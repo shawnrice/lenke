@@ -57,6 +57,7 @@ pub mod opt;
 mod parallel;
 pub mod parse_cache;
 pub mod prepared;
+pub mod reads;
 pub mod schema_op;
 pub mod stack;
 pub mod store;

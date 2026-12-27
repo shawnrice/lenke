@@ -45,8 +45,8 @@ async function* lines<T>(path: string, signal: AbortSignal): AsyncGenerator<T> {
 
 const boot = async () => {
   const key = await importSnapshotKey(new Uint8Array(32).fill(keyByte));
-  const saved = createSavedCopy({ userId, key, version: '1' });
-  const { graph, position, error } = await saved.load(
+  const saved = createSavedCopy({ userId, key, version: '1', first: ['Task'] });
+  const { graph, position, rest, error } = await saved.load(
     await createWasmEngineBackend(fetch('/wasm')),
   );
 
@@ -57,6 +57,7 @@ const boot = async () => {
   return createSyncEngine({
     store: createStore(graph),
     position,
+    rest,
     saved,
     saveInterval: 300,
     feed: (after, { signal }) => lines<FeedMessage>(`/feed?after=${after}`, signal),

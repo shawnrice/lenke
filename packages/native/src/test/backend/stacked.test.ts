@@ -367,6 +367,51 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     expect(text(empty.ndjsonParts())).toBe('');
   });
 
+  test('half of a graph first, and the rest added to it out of sight', async () => {
+    using whole = await make();
+    whole.base((base) => {
+      base.put([node('t3', 1), { type: 'node', id: 'x', labels: ['Log'], properties: {} }]);
+      const edge = { type: 'edge' as const, labels: ['R'], properties: {} };
+      base.put([
+        { ...edge, id: 'in', from: 't1', to: 't3' },
+        { ...edge, id: 'out', from: 't1', to: 'x' },
+      ]);
+    });
+    using copy = whole.copyBase();
+    const labels = ['Task'];
+    using g = createStackedGraph(
+      await load(),
+      Uint8Array.from(Buffer.concat([...copy.ndjsonParts(undefined, { labels })])),
+    );
+    const all = 'MATCH (n) RETURN n.id AS id ORDER BY id';
+    expect(g.query(all)).toEqual(whole.query('MATCH (n:Task) RETURN n.id AS id ORDER BY id'));
+    expect(g.edgeCount).toBe(1);
+    const next = g.nextBase({ keep: true });
+
+    for (const part of copy.ndjsonParts(20, { labels, rest: true })) {
+      next.add(part);
+    }
+
+    expect(g.edgeCount).toBe(1);
+    next.swap();
+    next.free();
+    expect([g.query(all), g.edgeCount]).toEqual([whole.query(all), 2]);
+    expect(code(() => next.add(new Uint8Array()))).toBe('E_INVALID_GRAPH_OP');
+    const again = g.nextBase({ keep: true });
+    expect(code(() => again.add(copy.toNdjson()))).toBe('E_INVALID_VALUE');
+  });
+
+  test('readsOnly()', async () => {
+    using g = await make();
+    expect([
+      g.readsOnly('MATCH (t:Task {id: $id}) RETURN t', ['Task']),
+      g.readsOnly('MATCH (t:Task), (n) RETURN n.id', ['Task']),
+      g.readsOnly('MATCH (t:Task', ['Task']),
+      g.readsOnly("g.V().hasLabel('Task').count()", ['Task'], 'gremlin'),
+      g.readsOnly("g.V().hasLabel('Task').out().count()", ['Task'], 'gremlin'),
+    ]).toEqual([true, false, false, true, false]);
+  });
+
   test('writes by id refuse what they cannot store', async () => {
     using g = await make();
     const put = (properties: Record<string, unknown>) => () =>

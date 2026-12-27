@@ -22,7 +22,7 @@ import {
   isFullCopyMessage,
   unknownMessage,
 } from './messages.js';
-import type { SavedCopy } from './saved.js';
+import type { SavedCopy, SavedRest } from './saved.js';
 import { type Messages, readStream, realTimers, type Timers } from './stream.js';
 
 export type SyncEngineOptions = {
@@ -39,6 +39,11 @@ export type SyncEngineOptions = {
   calls?: CallDefinitions;
   /** The feed position of the data already in `store`. Leave it out when there is none, to start with a full copy. */
   position?: number | undefined;
+  /**
+   * The `rest` that a saved copy's `load()` returned. It is added a little at a time, and connecting comes after it. Until
+   * then a query that reads only the first labels is complete, and others are not.
+   */
+  rest?: SavedRest | undefined;
   /**
    * Where to keep the confirmed data for the next start, from `createSavedCopy`. Pass the `position` that its `load()`
    * returned too. Without this nothing is saved.
@@ -62,7 +67,7 @@ export type SyncEngineOptions = {
 };
 
 export type SyncStatus = ConnectionStatus & {
-  /** Whether the server's data has loaded at all. Until then an empty result means "not loaded yet". */
+  /** Whether all of the server's data has loaded. Until then an empty result can mean "not loaded yet". */
   complete: boolean;
   /** Calls without an outcome. */
   pendingCalls: number;
@@ -70,7 +75,7 @@ export type SyncStatus = ConnectionStatus & {
 
 export type SyncEngine = {
   readonly store: StackedStore;
-  /** The feed position the base is at. Undefined until the first full copy. Save it with `copyBase()`, in one step. */
+  /** The feed position the base is at. Undefined until all of the data is in it. Save it with `copyBase()`, in one step. */
   readonly position: number | undefined;
   status: () => SyncStatus;
   /** Told when {@link status} changes; returns an unsubscribe function. */
@@ -109,6 +114,10 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
 
   let { position } = options;
   let needsCopy = position === undefined;
+  /** What is still to be added to the first part of the saved copy. */
+  let { rest } = options;
+  const first = rest?.labels;
+  const restOver = Promise.withResolvers<void>();
   /** A full copy was taken because of unusable data, and nothing has been applied since. */
   let repairing = false;
   let connected = false;
@@ -405,6 +414,60 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
     return mine;
   };
 
+  /** The data has just become whole. Rows need not have changed, but what an empty result means has. */
+  const nowComplete = (): void => {
+    for (const host of hosts) {
+      host.refresh();
+    }
+
+    statusChanged();
+  };
+
+  /** Freeing the base that was replaced takes a moment as well, so it is not done in the same step. */
+  const freeOld = async (): Promise<void> => {
+    await pause(0);
+    next?.free();
+    next = undefined;
+  };
+
+  /** Add the rest of the saved copy, shown in one step at the end. If it cannot be used, a full copy is next. */
+  const addRest = async (from: SavedRest): Promise<void> => {
+    try {
+      const mine = store.graph.nextBase({ keep: true });
+      next = mine;
+
+      for await (const lines of from.read()) {
+        mine.add(lines);
+        await timers.breathe();
+      }
+
+      mine.swap({
+        beforeNotify: () => {
+          ({ position } = from);
+          needsCopy = false;
+        },
+      });
+    } catch (error) {
+      next?.free();
+      next = undefined;
+
+      // As in `takeFullCopy`: closed, or the app wrote to the base, and then it is read again.
+      if (isLenkeError(error) && error.code === ErrorCode.InvalidGraphOp) {
+        throw error;
+      }
+
+      onError(error);
+    }
+
+    rest = undefined;
+    restOver.resolve();
+
+    if (!needsCopy) {
+      nowComplete();
+      await freeOld();
+    }
+  };
+
   const takeFullCopy = async (): Promise<void> => {
     const nodes: ElementData[] = [];
     const edges: ElementData[] = [];
@@ -440,10 +503,10 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
       });
     }
 
-    const first = position === undefined;
+    const isFirst = position === undefined;
 
     // The server went back, for example to a backup. Calls it has forgotten will never come through the feed.
-    const wentBack = !first && at < (position as number);
+    const wentBack = !isFirst && at < (position as number);
 
     const to = at;
 
@@ -476,19 +539,11 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
     saveTimer = undefined;
     saveLater(0); // it was the slowest thing to get
 
-    if (first) {
-      // An empty copy changes no rows, but it does change what an empty result means.
-      for (const host of hosts) {
-        host.refresh();
-      }
-
-      statusChanged();
+    if (isFirst) {
+      nowComplete();
     }
 
-    // Freeing the old base takes a moment as well.
-    await pause(0);
-    next?.free();
-    next = undefined;
+    await freeOld();
   };
 
   // --------------------------------------------------------------- the connection ---
@@ -498,6 +553,10 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
 
     while (!closing.signal.aborted) {
       try {
+        if (rest) {
+          await addRest(rest);
+        }
+
         if (needsCopy) {
           await takeFullCopy();
         }
@@ -536,6 +595,9 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
 
   void connect();
 
+  const isComplete = (query: string, lang: 'gql' | 'gremlin'): boolean =>
+    position !== undefined || (first !== undefined && store.graph.readsOnly(query, first, lang));
+
   const status = (): SyncStatus => ({
     connected,
     complete: position !== undefined,
@@ -559,7 +621,8 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
     createHost: ({ send }) => {
       const host = createSyncHost(store, {
         send,
-        isComplete: () => position !== undefined,
+        isComplete,
+        ready: (query, lang) => (rest && !isComplete(query, lang) ? restOver.promise : undefined),
         pendingWrites: calls.pending,
         connection: () => {
           const now = status();

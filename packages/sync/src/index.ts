@@ -34,6 +34,7 @@ export {
   createSavedCopy,
   type SavedCopy,
   type SavedCopyOptions,
+  type SavedRest,
   userDirectory,
 } from './feed/saved.js';
 export { importSnapshotKey, memorySnapshotStorage, type SnapshotStorage } from './feed/storage.js';

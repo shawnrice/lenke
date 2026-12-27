@@ -28,6 +28,8 @@ const tab = {
       connected: client.getStatus()?.connected,
     };
   },
+  /** What the saved copy has besides the first labels. */
+  notes: () => client.query('MATCH (t:Task)-[:HAS]->(n:Note) RETURN t.id AS task, n.text AS text'),
   rename: (id: string, title: string): Promise<CallOutcome> =>
     client.run('rename', { id, title }).outcome,
 };

@@ -1275,25 +1275,83 @@ pub unsafe extern "C" fn lnk_command(
                 }
             }
         }
+        // NDJSON lines in: add them to the base that `stack`'s `nextBegin` with `keep` began.
+        "next_ndjson" => {
+            let Some(text) = input else {
+                crate::ffi_error::set("E_FFI", "next_ndjson requires an NDJSON payload");
+                return std::ptr::null_mut();
+            };
+            match guarded(|| crate::stack::next_add(store, text)) {
+                // SAFETY: out_len is writable per this fn's contract.
+                Ok(()) => unsafe { out_string("{}".to_string(), out_len) },
+                Err(e) => {
+                    set_exec_error(&e);
+                    std::ptr::null_mut()
+                }
+            }
+        }
+        // `{lang, text, labels}` in; out, `{"only": …}`: whether the query reads only nodes with those labels.
+        "reads_only" => {
+            let parsed = input.map(crate::ndjson::parse_json);
+            let Some(Ok(crate::ndjson::Json::Obj(f))) = parsed else {
+                crate::ffi_error::set(
+                    "E_FFI",
+                    "reads_only requires a {lang, text, labels} payload",
+                );
+                return std::ptr::null_mut();
+            };
+            let text = |k: &str| {
+                crate::ndjson::field(&f, k).and_then(|j| crate::ndjson::json_string(j).ok())
+            };
+            let labels = crate::ndjson::field(&f, "labels")
+                .and_then(|j| crate::ndjson::json_str_array(j).ok())
+                .unwrap_or_default();
+            let query = text("text").unwrap_or_default();
+            // A query that does not parse has no answer that could be whole.
+            let plan = guarded(|| match text("lang").as_deref() {
+                Some("gremlin") => crate::gremlin::parse(&query),
+                _ => crate::gql::parse_prepared_limited(
+                    &query,
+                    store.limits().operator_chain as usize,
+                ),
+            });
+            let only = plan.is_ok_and(|p| crate::reads::reads_only(&p, &labels));
+            // SAFETY: out_len is writable per this fn's contract.
+            unsafe { out_string(format!("{{\"only\":{only}}}"), out_len) }
+        }
         // A part of the graph's NDJSON: `{at, max}` in; out, where the next part starts (u32 LE, all ones after the
         // last) and then the text.
         "ndjson_part" => {
-            let number = |k: &str| {
-                let Ok(crate::ndjson::Json::Obj(f)) = crate::ndjson::parse_json(input?) else {
-                    return None;
-                };
-                match crate::ndjson::field(&f, k) {
-                    Some(crate::ndjson::Json::Num(n)) if *n >= 0.0 && *n < 4_294_967_295.0 => {
-                        Some(*n as u32)
-                    }
-                    _ => None,
+            let fields = match input.map(crate::ndjson::parse_json) {
+                Some(Ok(crate::ndjson::Json::Obj(f))) => f,
+                _ => Vec::new(),
+            };
+            let number = |k: &str| match crate::ndjson::field(&fields, k) {
+                Some(crate::ndjson::Json::Num(n)) if *n >= 0.0 && *n < 4_294_967_295.0 => {
+                    Some(*n as u32)
                 }
+                _ => None,
             };
             let (Some(at), Some(max)) = (number("at"), number("max")) else {
                 crate::ffi_error::set("E_FFI", "ndjson_part requires an {at, max} JSON payload");
                 return std::ptr::null_mut();
             };
-            let (text, next) = crate::ndjson::to_ndjson_part(store, at, max.max(1) as usize);
+            let labels = match crate::ndjson::field(&fields, "labels") {
+                Some(j) => match crate::ndjson::json_str_array(j) {
+                    Ok(labels) => Some(labels),
+                    Err(e) => {
+                        crate::ffi_error::set("E_FFI", &e);
+                        return std::ptr::null_mut();
+                    }
+                },
+                None => None,
+            };
+            let rest = matches!(
+                crate::ndjson::field(&fields, "rest"),
+                Some(crate::ndjson::Json::Bool(true))
+            );
+            let only = labels.as_deref().map(|l| (l, rest));
+            let (text, next) = crate::ndjson::to_ndjson_part(store, at, max.max(1) as usize, only);
             let mut bytes = Vec::with_capacity(text.len() + 4);
             bytes.extend_from_slice(&next.unwrap_or(u32::MAX).to_le_bytes());
             bytes.extend_from_slice(text.as_bytes());

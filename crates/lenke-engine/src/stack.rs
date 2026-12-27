@@ -53,6 +53,8 @@ struct NextBase {
     seen: (Vec<bool>, Vec<bool>),
     /// How far the sweep is: edge slots first, then node slots.
     swept: (u32, u32),
+    /// It keeps all that the base had, so there is nothing to sweep.
+    keep: bool,
 }
 
 /// What belongs to one store and not to its clones.
@@ -408,8 +410,9 @@ pub fn flatten(copy: &mut Store, base_only: bool) -> Result<(), String> {
 const NO_NEXT: &str =
     "E_INVALID_GRAPH_OP: no new base is being prepared, or the base was written since it was begun";
 
-/// Start preparing a new base. It begins as the base is now, so that what does not differ is not written.
-pub fn next_begin(store: &mut Store) -> Result<(), String> {
+/// Start preparing a new base. It begins as the base is now, so that what does not differ is not written. With `keep` the
+/// base is only added to.
+pub fn next_begin(store: &mut Store, keep: bool) -> Result<(), String> {
     let st = stack(store)?;
     st.expect(Phase::Idle, "replacing the base")?;
     st.own = Own::default();
@@ -422,6 +425,7 @@ pub fn next_begin(store: &mut Store) -> Result<(), String> {
         since,
         seen: (Vec::new(), Vec::new()),
         swept: (0, 0),
+        keep,
     }));
     Ok(())
 }
@@ -452,10 +456,26 @@ pub fn next_put(store: &mut Store, items: &[Json]) -> Result<(), String> {
     Ok(())
 }
 
+/// Add NDJSON lines to a new base that keeps what was there. It must have none of these elements yet.
+pub fn next_add(store: &mut Store, text: &str) -> Result<(), String> {
+    let own = &mut stack(store)?.own;
+    let mut next = own.next.take().ok_or(NO_NEXT)?;
+    if !next.keep {
+        return Err("E_INVALID_GRAPH_OP: the new base was not begun to add to the old one".into());
+    }
+    crate::ndjson::add_ndjson(&mut next.store, text).map_err(bad)?;
+    stack(store)?.own.next = Some(next);
+    Ok(())
+}
+
 /// Delete elements that were not put, looking at no more than `slots` of them. Whether that was the last.
 pub fn next_sweep(store: &mut Store, slots: u32) -> Result<bool, String> {
     let own = &mut stack(store)?.own;
     let mut next = own.next.take().ok_or(NO_NEXT)?;
+    if next.keep {
+        own.next = Some(next);
+        return Ok(true);
+    }
     let unseen = |seen: &[bool], slot: u32| !seen.get(slot as usize).is_some_and(|s| *s);
     let st = &mut next.store;
     let (edges, nodes) = (st.edge_slots(), st.node_count() as u32);
@@ -496,7 +516,7 @@ pub fn next_end(store: &mut Store, settles: &[u64]) -> Result<(), String> {
     let st = stack(store)?;
     st.expect(Phase::Idle, "replacing the base")?;
     let next = st.own.next.take().ok_or(NO_NEXT)?;
-    if next.swept != (next.store.edge_slots(), next.store.node_count() as u32) {
+    if !next.keep && next.swept != (next.store.edge_slots(), next.store.node_count() as u32) {
         return Err("E_INVALID_GRAPH_OP: the new base has not been swept to its end".into());
     }
     base_begin(store)?;
@@ -802,7 +822,7 @@ pub fn command(store: &mut Store, input: &str) -> Result<String, RunError> {
         }
         .map(|()| none())
         .map_err(ex),
-        "nextBegin" => next_begin(store).map(|()| none()).map_err(ex),
+        "nextBegin" => next_begin(store, flag("keep")).map(|()| none()).map_err(ex),
         "nextSweep" => {
             let slots = match field(f, "slots") {
                 Some(Json::Num(n)) if *n >= 1.0 => *n as u32,

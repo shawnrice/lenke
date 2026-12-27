@@ -544,7 +544,7 @@ fn a_new_base_is_swapped_in_whole_and_moves_only_what_differs() {
 
     // The same data: nothing moves but what the guess writes again.
     let before = (epochs(&st), lines(&st));
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     next_put(&mut st, &all(&[A, B, E])).unwrap();
     sweep(&mut st, 1).unwrap();
     next_end(&mut st, &[]).unwrap();
@@ -553,7 +553,7 @@ fn a_new_base_is_swapped_in_whole_and_moves_only_what_differs() {
 
     // One label's data differs, and another's does not.
     let before = epochs(&st);
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     next_put(&mut st, &all(&[&A.replace(":1}", ":2}"), B, E])).unwrap();
     sweep(&mut st, 100).unwrap();
     assert_eq!(epochs(&st), before, "nothing shows yet");
@@ -568,7 +568,7 @@ fn a_new_base_is_swapped_in_whole_and_moves_only_what_differs() {
 
     // What was not put is gone, with its epochs moved.
     let before = epochs(&st);
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     next_put(&mut st, &all(&[A])).unwrap();
     sweep(&mut st, 1).unwrap();
     next_end(&mut st, &[]).unwrap();
@@ -594,7 +594,7 @@ fn a_new_base_and_the_transactions_around_it() {
 
     // The server now says what a guess said, and the guess goes.
     let g = guess(&mut st, &["MATCH (a {id:'a'}) SET a.k = 2"]).unwrap();
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     next_put(&mut st, &put(2)).unwrap();
     sweep(&mut st, 9).unwrap();
     next_end(&mut st, &[g]).unwrap();
@@ -604,7 +604,7 @@ fn a_new_base_and_the_transactions_around_it() {
     );
 
     // More happens on the shown base than on the new one, with a property only guesses have.
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     for _ in 0..50 {
         let g = guess(&mut st, &["MATCH (a {id:'a'}) SET a.late = 1"]).unwrap();
         rollback(&mut st, g).unwrap();
@@ -631,7 +631,7 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     gone(&mut st);
 
     // An edge without its node.
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     assert!(next_put(&mut st, &edge)
         .unwrap_err()
         .starts_with("E_MISSING_VERTEX"));
@@ -644,7 +644,7 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
         &[],
     )
     .unwrap();
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     next_put(&mut st, &node).unwrap();
     next_put(&mut st, &edge).unwrap();
     let e = sweep(&mut st, 1).unwrap_err();
@@ -655,15 +655,15 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     gone(&mut st);
 
     // Not swept to its end, or put to after that began.
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     assert!(next_end(&mut st, &[]).is_err());
     gone(&mut st);
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     next_put(&mut st, &node).unwrap();
     next_sweep(&mut st, 1).unwrap();
     assert!(next_put(&mut st, &node).is_err());
     gone(&mut st);
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     assert!(next_put(
         &mut st,
         &json(r#"[{"op":"delete","type":"node","id":"b"}]"#)
@@ -672,10 +672,10 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     gone(&mut st);
 
     // The base was written, or its schema changed, since it was begun.
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     base(&mut st, r#"[{"op":"delete","type":"node","id":"b"}]"#, &[]).unwrap();
     gone(&mut st);
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     base_begin(&mut st).unwrap();
     let index = r#"{"op":"createIndex","on":"vertex","kind":"range","keys":["k"]}"#;
     assert!(crate::exec::apply_schema_op(&mut st, index).is_ok());
@@ -683,10 +683,73 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     gone(&mut st);
 
     // A clone does not carry it along.
-    next_begin(&mut st).unwrap();
+    next_begin(&mut st, false).unwrap();
     gone(&mut st.clone());
     begin(&mut st).unwrap();
-    assert!(next_begin(&mut st).is_err() && next_end(&mut st, &[]).is_err());
+    assert!(next_begin(&mut st, false).is_err() && next_end(&mut st, &[]).is_err());
+}
+
+/// The rest of a graph that was begun with the nodes of some labels.
+#[test]
+fn a_base_can_be_added_to_out_of_sight() {
+    const A: &str = r#"{"type":"node","id":"a","labels":["T"],"properties":{"k":1}}"#;
+    const B: &str = r#"{"type":"node","id":"b","labels":["V","W"],"properties":{"s":"x"}}"#;
+    const E: &str =
+        r#"{"type":"edge","id":"e","from":"a","to":"b","labels":["R","Q"],"properties":{"w":2}}"#;
+    let mut st = crate::ndjson::from_ndjson(A).unwrap();
+    enable(&mut st).unwrap();
+    let g = guess(&mut st, &["MATCH (t:T) SET t.k = 5"]).unwrap();
+    let before = lines(&st);
+    let epochs = |st: &Store| ["T", "k", "V", "s", "R"].map(|t| st.epoch(t));
+    let was = epochs(&st);
+
+    next_begin(&mut st, true).unwrap();
+    next_add(&mut st, B).unwrap();
+    next_add(&mut st, "").unwrap();
+    next_add(&mut st, E).unwrap();
+    assert!(next_sweep(&mut st, 1).unwrap()); // nothing to sweep
+    assert_eq!(lines(&st), before);
+    next_end(&mut st, &[]).unwrap();
+    let whole = [A, B, E].join("\n");
+    assert_eq!(
+        base_lines(&st),
+        lines(&crate::ndjson::from_ndjson(&whole).unwrap())
+    );
+    assert_eq!(lines(&st).len(), 3);
+    let now = epochs(&st);
+    let moved: Vec<bool> = was.iter().zip(&now).skip(2).map(|(a, b)| a != b).collect();
+    assert_eq!(moved, [true, true, true]);
+    rollback(&mut st, g).unwrap();
+    assert_eq!(lines(&st), base_lines(&st));
+    // With nothing open, a query of the first labels only is not run again.
+    let mut quiet = crate::ndjson::from_ndjson(A).unwrap();
+    enable(&mut quiet).unwrap();
+    let was = epochs(&quiet);
+    next_begin(&mut quiet, true).unwrap();
+    next_add(&mut quiet, &[B, E].join("\n")).unwrap();
+    next_end(&mut quiet, &[]).unwrap();
+    assert_eq!(epochs(&quiet)[..2], was[..2]);
+
+    // Each of these drops it, and the base is as it was.
+    let before = lines(&st);
+    for (text, why) in [
+        (B, "there twice"),
+        (E, "there twice"),
+        (
+            &E.replace("\"e\"", "\"f\"").replace("\"b\"", "\"zz\""),
+            "'zz' does not exist",
+        ),
+        (&E.replace("\"id\":\"e\",", ""), "needs an `id`"),
+        ("{", "line 1"),
+    ] {
+        next_begin(&mut st, true).unwrap();
+        let error = next_add(&mut st, text).unwrap_err();
+        assert!(error.starts_with("E_") && error.contains(why), "{error}");
+        assert!(next_end(&mut st, &[]).is_err());
+        assert_eq!(lines(&st), before);
+    }
+    next_begin(&mut st, false).unwrap();
+    assert!(next_add(&mut st, "").is_err()); // it would be swept away
 }
 
 fn statement(r: &mut Rng) -> Written {
@@ -917,7 +980,7 @@ fn random_stacks_match_a_graph_built_from_scratch() {
                 8 => {
                     let list = full_copy(r);
                     let half = list.len() / 2;
-                    next_begin(&mut st).unwrap();
+                    next_begin(&mut st, false).unwrap();
                     next_put(&mut st, &elements(&list[..half])).unwrap();
                     // Meanwhile calls end, and nothing of the copy shows.
                     if !model.open.is_empty() && r.below(2) == 0 {
