@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { ErrorCode, hasErrorCode, isLenkeError } from '@lenke/errors';
-import { createStore, graphFromNdjson } from '@lenke/native';
+import { ABI_VERSION, createStackedGraph, createStore, graphFromNdjson } from '@lenke/native';
 
 import { createNodeBackend } from './backend.js';
 import { Graph, abiVersion } from './index.js';
@@ -51,8 +51,17 @@ const LANG_GQL = 0;
 const LANG_GREMLIN = 1;
 const openNdjson = () => Graph.open(NDJSON, FMT_NDJSON);
 
-test('abiVersion matches the C ABI (19)', () => {
-  assert.equal(abiVersion(), 19);
+test('abiVersion is the one @lenke/native expects', () => {
+  assert.equal(abiVersion(), ABI_VERSION);
+});
+
+test('a light copy of the base has the data and no indexes', () => {
+  const g = createStackedGraph(createNodeBackend(), NDJSON);
+  const whole = g.copyBase();
+  const light = g.copyBase({ light: true });
+  assert.deepEqual(light.toNdjson(), whole.toNdjson());
+  assert.deepEqual([whole.vertexIndexes(), light.vertexIndexes()], [['id'], []]);
+  [g, whole, light].forEach((graph) => graph.free());
 });
 
 test('open decodes counts (stat: 0 = vertices, 1 = edges)', () => {
@@ -177,7 +186,7 @@ test('createNodeBackend errors are coded LenkeErrors (parity with ffi/wasm)', ()
 
 test('createNodeBackend powers the @lenke/native facade + liveQuery', () => {
   const backend = createNodeBackend();
-  assert.equal(backend.abiVersion, 19);
+  assert.equal(backend.abiVersion, ABI_VERSION);
 
   const g = graphFromNdjson(backend, NDJSON);
   const store = createStore(g);

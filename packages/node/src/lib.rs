@@ -142,11 +142,11 @@ impl Graph {
         })
     }
 
-    /// Deep-copy this graph into a fresh, independent handle (`lnk_clone`).
+    /// Deep-copy this graph into a fresh, independent handle (`lnk_clone`). A `light` one has no indexes.
     #[napi]
-    pub fn clone_graph(&self) -> Result<Graph> {
+    pub fn clone_graph(&self, light: bool) -> Result<Graph> {
         // SAFETY: `store` is a live handle from `open`/`clone`.
-        let c = unsafe { ffi::lnk_clone(self.store.0) };
+        let c = unsafe { ffi::lnk_clone(self.store.0, u32::from(light)) };
         if c.is_null() {
             return Err(unsafe { last_error("clone") });
         }

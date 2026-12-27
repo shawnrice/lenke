@@ -69,7 +69,7 @@ export function createNodeBackend() {
     close: (handle) => {
       registry.delete(handle);
     },
-    clone: (handle) => coded(() => put(get(handle).cloneGraph())),
+    clone: (handle, light) => coded(() => put(get(handle).cloneGraph(light))),
     config: (handle, id, value) => get(handle).config(id, value),
     stat: (handle, which) => get(handle).stat(which),
     query: (handle, lang, query, params, format) =>
