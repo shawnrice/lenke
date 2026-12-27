@@ -134162,6 +134162,15 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3767: BUILT — from 100,000 edges on, the adjacency overlay is rebuilt over four queries instead of in one
+
+After an edge change the 4th query rebuilt all of it: 38-44 ms at 300k nodes and 750k edges, wasm in node. `rearm_if_warranted` now does one of the four
+`rebuild_csr_step`s a query, from the 4th to the 7th: 4, 7, 9 and 18 ms. A write in between starts again from the first step, as it did the count. The total is the
+same. A workload that writes after every 4th to 6th query now does some steps for nothing, where it did the whole rebuild for nothing before.
+
+- **Below 100,000 edges** it stays one step.
+- **Not done:** splitting the last step (18 ms) further.
+
 ## Item 3766: BUILT — the first change to an edge no longer blocks for 50 ms at 750k edges, and copying the base for a save takes 27 ms instead of 60
 
 - **Edges by id.** The table was built whole by the first lookup, which is the first edge that the feed changes in any session. A base that begins empty now
@@ -134173,7 +134182,7 @@ core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 - A saved copy with one edge id twice is now always refused as damaged. A base that the feed writes cannot have one.
 - **NOT BUILT: saving the indexes.** The hash tables would have to be filled again in any case. The adjacency is four arrays, about 36 MB more in a file of 87, to save 56 ms that no
   longer block. Estimated, not measured.
-- **Open:** the 4th query after an edge change rebuilds the whole adjacency overlay (`rearm_if_warranted`), 41 ms in one step at 750k edges.
+- ~~**Open:** the 4th query after an edge change rebuilds the whole adjacency overlay (`rearm_if_warranted`), 41 ms in one step at 750k edges.~~ 18 ms at most, item 3767.
 
 ## Item 3765: BUILT — the first labels of a saved copy are there in 0.06 s instead of 0.11 at 300k nodes, and a start blocks for 37 ms at most instead of 63
 

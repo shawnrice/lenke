@@ -237,6 +237,62 @@ fn the_maintained_etype_counts_match_a_recount_after_every_mutation_kind() {
     }
 }
 
+/// With many edges the rebuild is spread over the reads, and a write starts it again from its first step.
+#[test]
+fn a_large_overlay_is_rebuilt_one_step_a_read() {
+    let mut b = Builder::default();
+    for _ in 0..100 {
+        b.node(&["N"], &[]);
+    }
+    for i in 0..100_000u32 {
+        b.edge(i % 100, (i / 100) % 100, if i % 3 == 0 { "R" } else { "S" });
+    }
+    let mut st = b.build();
+    let reads_until_fresh = |st: &mut Store| {
+        let mut reads = 0;
+        while !st.csr_fresh {
+            st.rearm_if_warranted();
+            reads += 1;
+            assert!(reads < 20, "the overlay never became fresh");
+        }
+        reads
+    };
+    st.add_edge(0, 1, "R");
+    assert_eq!(reads_until_fresh(&mut st), 3 + CSR_STEPS);
+
+    // Written to after each number of steps: what was built before the write must not be used.
+    for steps in 1..CSR_STEPS {
+        st.add_edge(0, 1, "R");
+        for _ in 0..3 + steps {
+            st.rearm_if_warranted();
+        }
+        st.add_edge(2, 3, "T");
+        // A light copy has none of the steps, and must not go on from them.
+        let mut light = st.clone_as(true);
+        assert_eq!(reads_until_fresh(&mut st), 3 + CSR_STEPS);
+        assert_eq!(reads_until_fresh(&mut light), 3 + CSR_STEPS);
+    }
+    st.add_edge(5, 6, "R");
+    for _ in 0..5 {
+        st.rearm_if_warranted();
+    }
+    let mut light = st.clone_as(true);
+    reads_until_fresh(&mut light);
+    reads_until_fresh(&mut st);
+    let eids = |all: &[Adj]| all.iter().map(|a| a.eid).collect::<Vec<_>>();
+    for store in [&st, &light] {
+        for n in 0..100u32 {
+            let i = n as usize;
+            assert_eq!(eids(store.out(n)), eids(&store.out_adj[i]));
+            assert_eq!(eids(store.inc(n)), eids(&store.in_adj[i]));
+        }
+        let want = store.recomputed_etype_counts();
+        for (t, &count) in want.iter().enumerate() {
+            assert_eq!(store.out_typed_flat(t as u32).map(<[_]>::len), Some(count));
+        }
+    }
+}
+
 /// `rearm_if_warranted` rebuilds the overlay only after enough reads on a stale one, and a WRITE
 /// restarts the count (item 1122).
 ///

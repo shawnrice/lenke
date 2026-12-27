@@ -110,7 +110,7 @@ because a write invalidates the read-side snapshot.
 **Item 680 measured a write demoting reads PERMANENTLY; that half is FIXED.** Items
 1121/1122 added `rearm_if_warranted`: at the QUERY BOUNDARY (`lnk_query`, and the
 `prepared_run` arm of `lnk_command`) the store counts reads served on a stale CSR and
-rebuilds after 4, so a write now costs only the next few reads. Re-measured at item
+rebuilds after 4 (from 100,000 edges on, over the 4 reads from there: item 3767), so a write now costs only the next few reads. Re-measured at item
 2862 (50k nodes, 1 edge in 50 of the queried type): fresh 1.72-1.75 ms; after one
 write 1.86, 1.87, 1.90, then **18.12 (the rebuild)**, then 0.34-0.38. The algorithm
 commands deliberately do not re-arm. What 680 found that still holds: the stale

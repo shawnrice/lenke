@@ -1813,7 +1813,8 @@ impl Store {
             ),
             etype_ids: self.etype_ids.clone(),
             etype_counts: self.etype_counts.clone(),
-            stale_reads: self.stale_reads,
+            // Without the overlay, the steps that were done are not.
+            stale_reads: if light { 0 } else { self.stale_reads },
             // A CLONE DROPS THE CACHE rather than copying it (item 1155). Copying would be
             // correct, since a clone's adjacency is identical, but `None` is correct too and
             // cannot be wrong if the clone diverges — and this is the explicit-field `Clone`
@@ -2512,6 +2513,8 @@ impl Store {
         /// Reads on a stale overlay before a rebuild pays for itself (item 1121: break-even
         /// 1.97-2.23).
         const REARM_AFTER: usize = 4;
+        /// With this many edges a rebuild takes 5 ms or more in wasm, which a host's other work would wait for.
+        const STEPWISE_FROM: usize = 100_000;
 
         if self.csr_fresh || self.csr_disabled {
             return;
@@ -2519,7 +2522,10 @@ impl Store {
 
         self.stale_reads += 1;
 
-        if self.stale_reads >= REARM_AFTER {
+        if self.stale_reads >= REARM_AFTER && self.edge_ext.len() >= STEPWISE_FROM {
+            // One step a read. A write in between starts the count again, and so the steps.
+            self.rebuild_csr_step(self.stale_reads - REARM_AFTER);
+        } else if self.stale_reads >= REARM_AFTER {
             self.rebuild_csr();
             // NO reset here, and its absence is deliberate: a mutant that ADDED one survived, which
             // is the measurement saying the line cannot matter. `rebuild_csr` sets `csr_fresh`, so
