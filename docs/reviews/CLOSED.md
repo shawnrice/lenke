@@ -134162,6 +134162,30 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3764: BUILT — the saved copy is the engine's own columns, encrypted and not compressed: a start takes 0.45 s instead of 1.2 s at 300k nodes, and nothing in it blocks for longer than 63 ms
+
+`data.lnkc` (format 3) holds blocks (`store/blocks.rs`): a few thousand elements at a time, each property a column. `load()` adds them to a base
+out of sight, a few milliseconds at a time, also without `first`. `graph.blocks()` and `nextBase().add()` replace `ndjsonParts()` and its NDJSON.
+Chromium, wasm, real disk, 300k nodes / 750k edges with random ids and titles of six words:
+
+|                                | gzipped NDJSON                                                 | blocks         |
+| ------------------------------ | -------------------------------------------------------------- | -------------- |
+| file                           | 61 MB                                                          | 87 MB          |
+| a start, everything in         | 410 ms to unpack + 820 to build, without reading or decrypting | 445 ms         |
+| its longest block              | 820 ms                                                         | 63 ms          |
+| a save of everything / blocked | not measured on this data                                      | 360 ms / 94 ms |
+
+- **Space is reserved for the whole graph at the first block.** Without it, the table of node ids was copied as it grew: 50 ms in one step, and 560 ms
+  instead of 305 to add the second part.
+- **What is newer goes in while the base is out of sight**, before its adjacency is built. A write afterwards made the first query build it again (41 ms).
+- **A file from before this is not read.** It is a cache, so the engine takes a full copy once.
+- **REJECTED: the wasm memory as it is.** 408 MB instead of 40 at 300k nodes, a start of 390-500 ms instead of 98 with the prototype's shorter strings,
+  467 MB of memory in use instead of 207, and tied to one build of the engine.
+- **REJECTED: compressing the blocks.** gzip halves them, and adds 237 ms to a start and 1.3 s to a save. Brotli 5 is 11% smaller than gzip, but Chromium's
+  `CompressionStream` does not have it. For what a server sends, `Content-Encoding: br` is the place.
+- **What still blocks** at 300k: cloning the store for a save (60 ms), building the adjacency (62), and the edge ids when there are newer edges (60).
+- **Not built:** reading only the first part of the file. All 87 MB are read before the first labels are there.
+
 ## Item 3763: FIXED — `graph.vertexCount` and `graph.edgeCount` no longer count deleted elements
 
 `lnk_stat` gave the number of slots, and a deleted element keeps its slot until an insert reuses it, which for an edge is never. It now gives
@@ -134191,7 +134215,7 @@ Chromium, wasm, 300k nodes / 750k edges; "blocked" is the longest wait of a post
   share an id. Now the map follows the live edge, and only a graph in which two live edges have shared an id scans.
 - ~~**Found, not changed:** `graph.edgeCount` and `vertexCount` count deleted elements whose slot was not reused.~~ Fixed, item 3763.
 
-## Item 3761: BUILT — a start can load the most important labels first: 0.07 s instead of 0.71 s to the first answer at 300k nodes
+## Item 3761: BUILT — a start can load the most important labels first: 0.07 s instead of 0.71 s to the first answer at 300k nodes (0.11 instead of 0.45 since item 3764, with larger data)
 
 `createSavedCopy({ first: ['Task'] })` writes a file with two parts, `load()` returns with the first, and the engine adds the rest to `nextBase({ keep: true })`
 and swaps it in. In a worker in Chromium on wasm, 2.5 edges per node, a tenth of the nodes first, three runs each within 3%:
@@ -134205,7 +134229,7 @@ and swaps it in. In a worker in Chromium on wasm, 2.5 edges per node, a tenth of
   `MATCH (t:Task), (n) RETURN n.id` have the same ones. Each node slot must be tested for a first label before rows are counted, sorted or cut, and an
   operator that is not listed counts as reading more. Checked against the answers of 6,000 random queries on part of a graph and on all of it.
 - **Not recognized, so incomplete until the rest is in:** paths of several hops, `CALL`, and Gremlin `union`, `repeat` and edge steps. Safe, only later.
-- **The first part is still one block** (56 ms for 30,000 nodes). Keep `first` small.
+- ~~**The first part is still one block** (56 ms for 30,000 nodes).~~ Not since item 3764. Keep `first` small.
 - **Not built:** the same for a first visit. The server would have to send those labels first and say when they are whole.
 
 ## Item 3760: DONE — the older sync engine is gone, and `createFeedEngine` is `createSyncEngine`
@@ -134226,7 +134250,7 @@ The longest wait of a posted message, in Chromium on wasm, 100k nodes / 250k edg
 
 - **Full copy:** `nextBase()` writes it to a clone of the base in parts, with no undo log, and swaps the stores. Epochs move only for what differs. It
   replaces a `base()` that held everything (`replaceAll`).
-- **Save:** `ndjsonParts()`, and gzip one part at a time. **Chromium compresses on the calling thread**, so `CompressionStream` over a whole Blob was one
+- **Save:** ~~`ndjsonParts()`, and gzip one part at a time~~ (blocks and no gzip, item 3764). **Chromium compresses on the calling thread**, so `CompressionStream` over a whole Blob was one
   block of 670 ms. Bun does it elsewhere and shows nothing, so measure this in a browser.
 - **What is left is cloning the store (up to 95-122 ms at 300k) and freeing it (about 45).** Not built: a clone without what NDJSON never reads
   (`in_adj`, id maps, indexes, CSR). It would work only with no guess open, because undoing one needs them. Unmeasured.

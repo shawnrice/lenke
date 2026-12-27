@@ -352,8 +352,8 @@ export const buildEngineBackend = (abi: EngineAbi): Backend => {
     commitTransaction: (handle) => abi.tx(handle, TX_COMMIT),
     rollbackTransaction: (handle) => abi.tx(handle, TX_ROLLBACK),
     stack: (handle, op) => abi.command(handle, 'stack', op),
-    nextNdjson: (handle, bytes) => {
-      abi.command(handle, 'next_ndjson', bytes);
+    nextBlocks: (handle, blocks) => {
+      abi.command(handle, 'next_blocks', blocks);
     },
     readsOnly: (handle, lang, text, labels) =>
       parseJson<{ only: boolean }>(
@@ -407,8 +407,8 @@ export const buildEngineBackend = (abi: EngineAbi): Backend => {
       ),
 
     encodeNdjson: (handle) => abi.encode(handle, FMT_NDJSON),
-    encodeNdjsonPart: (handle, at, max, only) => {
-      const reply = abi.command(handle, 'ndjson_part', JSON.stringify({ at, max, ...only }));
+    encodeBlock: (handle, at, max, only) => {
+      const reply = abi.command(handle, 'block', JSON.stringify({ at, max, ...only }));
       const next = new DataView(reply.buffer, reply.byteOffset).getUint32(0, true);
 
       return { bytes: reply.subarray(4), next: next === 0xffff_ffff ? undefined : next };

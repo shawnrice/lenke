@@ -26,7 +26,7 @@ import {
 } from '@lenke/core';
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
-import type { Backend, GraphHandle, MergeReport, NdjsonHalf, PreparedHandle } from './backend.js';
+import type { Backend, GraphHandle, MergeReport, GraphHalf, PreparedHandle } from './backend.js';
 import { ensureDisposeSymbol } from './dispose.js';
 
 /**
@@ -950,11 +950,12 @@ export type RustGraph = {
   /** Serialize the graph back to NDJSON bytes. */
   toNdjson: () => Uint8Array;
   /**
-   * {@link toNdjson} in parts of about `maxBytes`, each made when it is asked for, so that other work can run in between.
-   * Together they are exactly the whole, or the half that `only` asks for. The graph must not be written until the last
-   * one: take them from a copy.
+   * The graph, or the half that `only` asks for, as binary blocks of about `maxBytes`. Each is made when it is asked for, so
+   * that other work can run in between. {@link NextBase.add} takes them, in this order, far faster than NDJSON can be
+   * read. They are for a graph of this version of the engine, and not to exchange. The graph must not be written until
+   * the last one: take them from a copy.
    */
-  ndjsonParts: (maxBytes?: number, only?: NdjsonHalf) => Generator<Uint8Array, void>;
+  blocks: (maxBytes?: number, only?: GraphHalf) => Generator<Uint8Array, void>;
   /**
    * Whether a query reads only nodes that have one of `labels`, and edges between two of them. Then it answers the same
    * on a graph that holds nothing else. False when that is not certain: for a node without a label in its pattern, for a
@@ -1432,9 +1433,9 @@ export const attachGraph = (backend: Backend, handle: GraphHandle): RustGraph =>
     copy: () => attachGraph(backend, backend.graphClone(live())),
     toNdjson: () => backend.encodeNdjson(live()),
     readsOnly: (query, labels, lang = 'gql') => backend.readsOnly(live(), lang, query, labels),
-    *ndjsonParts(maxBytes = 1 << 18, only) {
+    *blocks(maxBytes = 1 << 19, only) {
       for (let at: number | undefined = 0; at !== undefined;) {
-        const { bytes, next } = backend.encodeNdjsonPart(live(), at, maxBytes, only);
+        const { bytes, next } = backend.encodeBlock(live(), at, maxBytes, only);
         at = next;
 
         yield bytes;

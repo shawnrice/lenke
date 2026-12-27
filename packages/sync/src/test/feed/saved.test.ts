@@ -72,8 +72,8 @@ const setup = async () => {
   test('two parts: the first labels, then the rest', async () => {
     const { file, options } = await setup();
     const saved = createSavedCopy({ ...options, first: ['U', 'none'] });
-    // One line longer than what the decompressor gives at a time, and many short ones.
-    const text = Array.from({ length: 60_000 }, (_, i) => (i * 7919).toString(36)).join(' ');
+    // One element is larger than a block, and there are many small ones.
+    const text = Array.from({ length: 200_000 }, (_, i) => (i * 7919).toString(36)).join(' ');
     const more = Array.from({ length: 3000 }, (_, i) =>
       JSON.stringify({ type: 'node', id: `m${i}`, labels: ['T'], properties: { n: i, text: 'é' } }),
     );
@@ -99,12 +99,12 @@ const setup = async () => {
       const next = graph.nextBase({ keep: true });
       let pieces = 0;
 
-      for await (const lines of rest?.read() ?? []) {
-        next.add(lines);
+      for await (const block of rest?.read() ?? []) {
+        next.add(block);
         pieces += 1;
       }
 
-      expect(pieces).toBeGreaterThan(3);
+      expect(pieces).toBeGreaterThan(2);
 
       if (_again === 2) {
         next.swap();
@@ -141,7 +141,7 @@ const setup = async () => {
       using _damaged = damaged.graph;
       expect([what, nodes(damaged.graph), damaged.error]).toEqual([what, 1, undefined]);
       const read = async (): Promise<void> => {
-        for await (const _lines of damaged.rest?.read() ?? []) {
+        for await (const _block of damaged.rest?.read() ?? []) {
           // reading is all that is asked
         }
       };
@@ -162,8 +162,8 @@ const setup = async () => {
         const copy = copyBase();
 
         return Object.assign(Object.create(copy), {
-          *ndjsonParts() {
-            yield copy.toNdjson();
+          *blocks() {
+            yield* copy.blocks();
 
             throw new Error('halfway');
           },

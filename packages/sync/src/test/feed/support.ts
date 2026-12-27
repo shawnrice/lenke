@@ -31,6 +31,21 @@ export const newBackend = (): Backend => createFfiEngineBackend(LIB);
 export const newStore = (ndjson: string | Uint8Array = ''): StackedStore =>
   createStore(createStackedGraph(newBackend(), ndjson));
 
+/** A store that holds these blocks. */
+export const storeOf = (blocks: Iterable<Uint8Array>): StackedStore => {
+  const store = newStore();
+  const next = store.graph.nextBase({ keep: true });
+
+  for (const block of blocks) {
+    next.add(block);
+  }
+
+  next.swap();
+  next.free();
+
+  return store;
+};
+
 /** Let everything that is already due run: promises, however long the chain. */
 export const drain = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 

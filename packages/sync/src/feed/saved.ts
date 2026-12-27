@@ -13,16 +13,18 @@
  * ```
  * main:    "LNKC" | format u8 | IV (12 bytes) | length of the first part u32 LE | first part | rest
  * changes: "LNKC" | format u8 | IV (12 bytes) | IV of its main file (12 bytes) | part
- * a part = AES-GCM( gzip( lines ) )
+ * a part = AES-GCM( ... )
  * ```
  *
- * The first line of the first part is `{"position", "first"?}`, and every other line is an element. `first` is the labels
- * that the first part holds, and without it there is no rest. The rest is sealed with the same IV but for the last bit,
- * so it opens only together with the first part it was written with.
+ * The first part begins with a line `{"position", "first"?}`, and after it come the engine's own blocks of elements, which
+ * are all that the rest is. `first` is the labels that the first part holds, and without it there is no rest. The rest is
+ * sealed with the same IV but for the last bit, so it opens only together with the first part it was written with.
  *
- * The first line of the changes is `{"position", "nodes", "edges", "gone"}`, the ids of what changed as in `Changed`, and
- * every other line is one of those elements that exists. Changes to another main file are ignored, so it does not matter
- * if the browser ends between the two writes.
+ * Nothing is compressed: that would make a file half as large, and a start take about half as long again.
+ *
+ * The first line of the changes is `{"position", "nodes", "edges", "gone", "nodeBytes"}`, the ids of what changed as in
+ * `Changed`. Every other line is one of those elements that exists, as NDJSON: `nodeBytes` of nodes, and then the edges.
+ * Changes to another main file are ignored, so it does not matter if the browser ends between the two writes.
  *
  * The app's version and the user's id are authenticated with the data but not stored, so a file from another version or
  * user does not decrypt, and the file names nobody.
@@ -41,15 +43,13 @@ import type { SnapshotStorage } from './storage.js';
 import { realTimers } from './stream.js';
 
 const MAGIC = [0x4c, 0x4e, 0x4b, 0x43]; // "LNKC"
-const FORMAT = 2;
+const FORMAT = 3;
 const IV_AT = MAGIC.length + 1;
 const LENGTH_AT = IV_AT + 12;
 const DATA_AT = LENGTH_AT + 4;
-/** Compressed bytes given to the decompressor at a time, for a millisecond or two of work. */
-const INFLATE = 1 << 13;
 /** Where the changes begin in their file, after two IVs. */
 const CHANGES_AT = LENGTH_AT + 12;
-/** Bytes of NDJSON compressed at a time, or put, about a millisecond each. */
+/** Bytes of NDJSON put at a time, about a millisecond each. */
 const PIECE = 1 << 15;
 /**
  * With more changed elements than this, the main file is written again. Each start applies them before it can show
@@ -82,10 +82,10 @@ export type SavedRest = {
   labels: readonly string[];
   /** The feed position of the data, once all of it is in. */
   position: number;
-  /** NDJSON, some whole lines at a time. Throws if the file is damaged. */
+  /** Blocks of elements, for `nextBase().add()`. Throws if the file is damaged. */
   read: () => AsyncIterable<Uint8Array>;
-  /** Elements that are newer than what `read` gives, as NDJSON, and what must not come back from it. */
-  newer?: { without: Without; elements: () => Iterable<Uint8Array> };
+  /** Edges that are newer than what `read` gives, as NDJSON, and what must not come back from it. */
+  newer?: { without: Without; edges: () => Iterable<Uint8Array> };
 };
 
 export type SavedCopy = {
@@ -197,32 +197,10 @@ const userFile = (userId: string, name: string): SnapshotStorage => {
   };
 };
 
-/** Decompress a little at a time, so that whoever takes the pieces can let other work run in between. */
-const inflate = (data: ArrayBuffer): ReadableStream<Uint8Array<ArrayBuffer>> => {
-  let at = 0;
-  const pieces = new ReadableStream<Uint8Array<ArrayBuffer>>(
-    {
-      pull: (controller) => {
-        if (at >= data.byteLength) {
-          controller.close();
-
-          return;
-        }
-
-        controller.enqueue(new Uint8Array(data, at, Math.min(INFLATE, data.byteLength - at)));
-        at += INFLATE;
-      },
-    },
-    { highWaterMark: 0 },
-  );
-
-  return pieces.pipeThrough(new DecompressionStream('gzip'));
-};
-
 const NEWLINE = 10;
 
 /** What the file of changes holds. */
-type SavedChanges = Without & { position: number; elements: Uint8Array };
+type SavedChanges = Without & { position: number; nodeLines: Uint8Array; edgeLines: Uint8Array };
 
 const joined = (parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> => {
   const all = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
@@ -236,70 +214,27 @@ const joined = (parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> => {
   return all;
 };
 
-/** Cut a stream of text after newlines instead of anywhere. */
+/** The engine's blocks, one at a time. Each begins with the length of the rest of it. */
 // oxlint-disable-next-line func-style -- a generator cannot be an arrow function
-async function* wholeLines(
-  stream: ReadableStream<Uint8Array<ArrayBuffer>>,
-): AsyncGenerator<Uint8Array> {
-  const reader = stream.getReader();
-  let begun: Uint8Array[] = [];
+function* eachBlock(blocks: Uint8Array): Generator<Uint8Array> {
+  const view = new DataView(blocks.buffer, blocks.byteOffset, blocks.byteLength);
 
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
+  for (let at = 0; at < blocks.length;) {
+    const end = at + 4 + view.getUint32(at, true);
 
-      if (done) {
-        break; // the last line ends with a newline too
-      }
-
-      const end = value.lastIndexOf(NEWLINE) + 1;
-
-      if (end > 0) {
-        yield joined([...begun, value.subarray(0, end)]);
-        begun = [];
-      }
-
-      begun.push(value.subarray(end));
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
+    yield blocks.subarray(at, end);
+    at = end;
   }
 }
 
-/**
- * Compress parts that are made one at a time, letting other work run in between. Browsers compress on the thread that
- * asks, so giving it everything at once would hold the worker for as long as it all takes.
- */
-const gzip = async (parts: Iterable<Uint8Array<ArrayBuffer>>): Promise<ArrayBuffer> => {
-  const { readable, writable } = new CompressionStream('gzip');
-  const writer = writable.getWriter();
-  const result = new Response(readable).arrayBuffer();
-  result.catch(() => {}); // an error below reaches the caller, and this would be a second one
-
-  try {
-    for (const part of parts) {
-      await writer.write(part);
-      await realTimers.breathe();
-    }
-
-    await writer.close();
-  } catch (error) {
-    await writer.abort(error).catch(() => {});
-
-    throw error;
-  }
-
-  return result;
-};
-
 /** Whole lines, some at a time. */
 // oxlint-disable-next-line func-style -- a generator cannot be an arrow function
-function* inPieces(lines: Uint8Array): Generator<Uint8Array<ArrayBuffer>> {
+function* inPieces(lines: Uint8Array): Generator<Uint8Array> {
   for (let at = 0; at < lines.length;) {
     const newline = lines.indexOf(NEWLINE, at + PIECE);
     const end = newline < 0 ? lines.length : newline + 1;
 
-    yield lines.subarray(at, end) as Uint8Array<ArrayBuffer>;
+    yield lines.subarray(at, end);
     at = end;
   }
 }
@@ -364,24 +299,25 @@ export const createSavedCopy = ({
 
   const decode = async (
     bytes: Uint8Array,
-  ): Promise<{ position: number; first?: string[]; ndjson: Uint8Array }> => {
+  ): Promise<{ position: number; first?: string[]; blocks: Uint8Array }> => {
     if (!isKnown(bytes)) {
       throw new LenkeError('lenke: the saved copy is in another format', {
         code: ErrorCode.InvalidShape,
       });
     }
 
-    const data = await open(bytes, false).catch((cause: unknown) => {
-      throw unreadable(cause);
-    });
-    const plain = new Uint8Array(await new Response(inflate(data)).arrayBuffer());
+    const plain = new Uint8Array(
+      await open(bytes, false).catch((cause: unknown) => {
+        throw unreadable(cause);
+      }),
+    );
     const end = plain.indexOf(NEWLINE) + 1;
     const about = JSON.parse(new TextDecoder().decode(plain.subarray(0, end))) as {
       position: number;
       first?: string[];
     };
 
-    return { ...about, ndjson: plain.subarray(end) };
+    return { ...about, blocks: plain.subarray(end) };
   };
 
   /** The changes on disk, if they are changes to this main file. */
@@ -401,14 +337,17 @@ export const createSavedCopy = ({
       .catch((cause: unknown) => {
         throw unreadable(cause);
       });
-    const plain = new Uint8Array(await new Response(inflate(data)).arrayBuffer());
+    const plain = new Uint8Array(data);
     const end = plain.indexOf(NEWLINE) + 1;
 
+    const { nodeBytes, ...about } = JSON.parse(
+      new TextDecoder().decode(plain.subarray(0, end)),
+    ) as Without & { position: number; nodeBytes: number };
+
     return {
-      ...(JSON.parse(new TextDecoder().decode(plain.subarray(0, end))) as Without & {
-        position: number;
-      }),
-      elements: plain.subarray(end),
+      ...about,
+      nodeLines: plain.subarray(end, end + nodeBytes),
+      edgeLines: plain.subarray(end + nodeBytes),
     };
   };
 
@@ -420,31 +359,68 @@ export const createSavedCopy = ({
   ): Promise<void> => {
     const nodes = [...since.changed.nodes];
     const edges = [...since.changed.edges];
-    const about = { position, nodes, edges, gone: [...since.changed.gone] };
     // No `await` before this. It leaves out the guesses.
-    const elements = store.graph.base((base) => base.read({ nodes, edges }));
-    const lines = joined([new TextEncoder().encode(`${JSON.stringify(about)}\n`), elements]);
+    const elements = store.graph.base((base) => [
+      base.read({ nodes, edges: [] }),
+      base.read({ nodes: [], edges }),
+    ]);
+    const gone = [...since.changed.gone];
+    const about = { position, nodes, edges, gone, nodeBytes: elements[0].length };
+    const lines = joined([new TextEncoder().encode(`${JSON.stringify(about)}\n`), ...elements]);
     const iv = crypto.getRandomValues(new Uint8Array(LENGTH_AT - IV_AT));
-    const data = await crypto.subtle.encrypt(
-      sealedFor(since.iv, iv),
-      key,
-      await gzip(inPieces(lines)),
-    );
+    const data = await crypto.subtle.encrypt(sealedFor(since.iv, iv), key, lines);
     await files.changes.write(
       joined([new Uint8Array([...MAGIC, FORMAT]), iv, since.iv, new Uint8Array(data)]),
     );
   };
 
+  /**
+   * Fill an empty graph, letting other work run in between. What is newer goes in before the graph is made quick to
+   * read, which a write would undo.
+   */
+  const fill = async (
+    graph: StackedGraph,
+    blocks: Uint8Array,
+    newer?: SavedChanges,
+  ): Promise<void> => {
+    const next = graph.nextBase({ keep: true, without: newer });
+
+    // The nodes first, because the blocks have edges to them.
+    for (const lines of inPieces(newer?.nodeLines ?? new Uint8Array())) {
+      next.put(lines);
+      await realTimers.breathe();
+    }
+
+    for (const block of eachBlock(blocks)) {
+      next.add(block);
+      await realTimers.breathe();
+    }
+
+    for (const lines of inPieces(newer?.edgeLines ?? new Uint8Array())) {
+      // Before the rest is there, some edges have nowhere to go.
+      next.put(lines, { skipDangling: true });
+      await realTimers.breathe();
+    }
+
+    while (!next.sweep(1)) {
+      await realTimers.breathe();
+    }
+
+    next.swap();
+    next.free();
+  };
+
   return {
     load: async (backend, opts) => {
       let error: unknown;
+      const graph = createStackedGraph(backend, '', opts); // empty until all is in
       main = undefined;
 
       try {
         const bytes = await files.main.read();
 
         if (bytes) {
-          const { position, first: labels, ndjson } = await decode(bytes);
+          const { position, first: labels, blocks } = await decode(bytes);
           const iv = bytes.slice(IV_AT, LENGTH_AT);
           // The main file alone is older and just as right, so whatever is wrong here only means more to catch up on.
           const newer = await readChanges(iv).catch((thrown: unknown) => {
@@ -452,17 +428,7 @@ export const createSavedCopy = ({
 
             return undefined;
           });
-          const graph = createStackedGraph(backend, ndjson, opts);
-
-          if (newer) {
-            graph.base((base) => {
-              base.delete(newer.edges.map((id) => ({ type: 'edge', id })));
-              base.delete(newer.gone.map((id) => ({ type: 'node', id })));
-              // Before the rest is there, some edges have nowhere to go.
-              base.put(newer.elements, { skipDangling: labels !== undefined });
-            });
-          }
-
+          await fill(graph, blocks, newer);
           main = {
             iv,
             changed: {
@@ -484,7 +450,7 @@ export const createSavedCopy = ({
               throw unreadable(cause);
             });
 
-            yield* wholeLines(inflate(data));
+            yield* eachBlock(new Uint8Array(data));
           };
 
           const rest: SavedRest = {
@@ -494,7 +460,7 @@ export const createSavedCopy = ({
             ...(newer && {
               newer: {
                 without: { nodes: newer.nodes, edges: newer.edges, gone: newer.gone },
-                elements: () => inPieces(newer.elements),
+                edges: () => inPieces(newer.edgeLines),
               },
             }),
           };
@@ -504,8 +470,6 @@ export const createSavedCopy = ({
       } catch (thrown) {
         error = thrown;
       }
-
-      const graph = createStackedGraph(backend, '', opts);
 
       return { graph, position: undefined, ...(error === undefined ? {} : { error }) };
     },
@@ -530,21 +494,18 @@ export const createSavedCopy = ({
       // No `await` before it is copied. Copying the graph is quick. Writing it out is not, so that is done in parts.
       const base = store.graph.copyBase();
       const labels = first?.length ? first : undefined;
-      // oxlint-disable-next-line func-style -- a generator cannot be an arrow function
-      const parts = function* (isRest: boolean): Generator<Uint8Array<ArrayBuffer>> {
-        if (!isRest) {
-          yield new TextEncoder().encode(`${JSON.stringify({ position, first: labels })}\n`);
+      const iv = crypto.getRandomValues(new Uint8Array(LENGTH_AT - IV_AT));
+      const seal = async (isRest: boolean): Promise<Uint8Array> => {
+        const about = `${JSON.stringify({ position, first: labels })}\n`;
+        const parts = isRest ? [] : [new TextEncoder().encode(about)];
+
+        for (const block of base.blocks(undefined, labels && { labels, rest: isRest })) {
+          parts.push(block as Uint8Array<ArrayBuffer>);
+          await realTimers.breathe();
         }
 
-        yield* base.ndjsonParts(undefined, labels && { labels, rest: isRest }) as Generator<
-          Uint8Array<ArrayBuffer>
-        >;
+        return new Uint8Array(await crypto.subtle.encrypt(sealed(iv, isRest), key, joined(parts)));
       };
-      const iv = crypto.getRandomValues(new Uint8Array(LENGTH_AT - IV_AT));
-      const seal = async (isRest: boolean): Promise<Uint8Array> =>
-        new Uint8Array(
-          await crypto.subtle.encrypt(sealed(iv, isRest), key, await gzip(parts(isRest))),
-        );
       let firstPart: Uint8Array;
       let rest: Uint8Array;
 

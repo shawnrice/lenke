@@ -40,21 +40,13 @@ pub fn to_ndjson(store: &Store) -> String {
     to_ndjson_threads(store, store.effective_parallelism())
 }
 
-/// Writes a store's lines: what [`to_ndjson_threads`] and [`to_ndjson_part`] share. It reads only immutable state, so
+/// Writes a store's lines: what [`to_ndjson_threads`] and [`elements`] share. It reads only immutable state, so
 /// disjoint id ranges can be written into private buffers and concatenated in id order.
 struct Lines<'a> {
     store: &'a Store,
     /// Each node property column resolved ONCE, in key order, so the node loop reads cells with no hashmap lookup.
     node_cols: Vec<(&'a str, &'a crate::store::Column)>,
     edge_keys: Vec<String>,
-    only: Option<Only>,
-}
-
-/// Half of a graph: the nodes that have one of some labels and the edges among them, or everything else.
-struct Only {
-    /// By label id, whether it is one of them.
-    labels: Vec<bool>,
-    rest: bool,
 }
 
 impl<'a> Lines<'a> {
@@ -66,27 +58,14 @@ impl<'a> Lines<'a> {
                 .filter_map(|k| store.column(k).map(|c| (k.as_str(), c)))
                 .collect(),
             edge_keys: store.edge_prop_keys(),
-            only: None,
         }
-    }
-
-    /// Whether these nodes, of an edge or one alone, belong to what is written.
-    #[inline]
-    fn wanted(&self, nodes: &[u32]) -> bool {
-        self.only.as_ref().is_none_or(|only| {
-            let first = nodes.iter().all(|n| {
-                let ids = self.store.label_ids_of(*n);
-                ids.iter().any(|l| only.labels[*l as usize])
-            });
-            first != only.rest
-        })
     }
 
     /// One node's line.
     #[inline]
     fn node(&self, out: &mut String, id: u32) {
         let store = self.store;
-        if !store.is_alive(id) || !self.wanted(&[id]) {
+        if !store.is_alive(id) {
             return;
         }
         // The SHIPPED shape (@lenke/serialization): a `type` discriminator,
@@ -109,9 +88,7 @@ impl<'a> Lines<'a> {
             return;
         }
         for a in store.out(from) {
-            if self.wanted(&[from, a.nbr]) {
-                self.edge(out, a.eid, from, a.nbr);
-            }
+            self.edge(out, a.eid, from, a.nbr);
         }
     }
 
@@ -152,50 +129,6 @@ pub fn elements(store: &Store, nodes: &[String], edges: &[String]) -> String {
         }
     }
     out
-}
-
-/// A part of [`to_ndjson`] of about `max` bytes, starting at `at`, and where the next part starts (`None` after the
-/// last). The parts in order, from 0, are exactly the whole. The store must not be written in between.
-///
-/// With `only` as `(labels, false)`, the whole is the nodes that have one of the labels and the edges among them, and with
-/// `(labels, true)` it is everything else.
-///
-/// A place is a node slot, twice: `0..n` for the nodes, then `n..2n` for their outgoing edges.
-#[must_use]
-pub fn to_ndjson_part(
-    store: &Store,
-    at: u32,
-    max: usize,
-    only: Option<(&[String], bool)>,
-) -> (String, Option<u32>) {
-    let node_keys = store.prop_keys();
-    let mut lines = Lines::new(store, &node_keys);
-    lines.only = only.map(|(labels, rest)| Only {
-        labels: store
-            .label_names_table()
-            .iter()
-            .map(|l| labels.contains(l))
-            .collect(),
-        rest,
-    });
-    let n = u32::try_from(store.node_count()).unwrap_or(u32::MAX);
-    let end = n.saturating_mul(2);
-    // Passing over nodes that are not wanted takes time as well.
-    let stop = match only {
-        Some(_) => end.min(at.saturating_add(1 << 14)),
-        None => end,
-    };
-    let mut out = String::with_capacity(max + max / 8);
-    let mut at = at;
-    while at < stop && out.len() < max {
-        if at < n {
-            lines.node(&mut out, at);
-        } else {
-            lines.out_edges(&mut out, at - n);
-        }
-        at += 1;
-    }
-    (out, (at < end).then_some(at))
 }
 
 /// The store as NDJSON, rendered with up to `threads` workers. `threads <= 1` (or a
@@ -831,74 +764,13 @@ pub fn merge_ndjson(store: &mut Store, text: &str) -> Result<MergeReport, String
     Ok(report)
 }
 
-/// Elements of an older document that [`add_ndjson`] passes over, because newer versions of them are already known.
+/// Elements of an older copy that [`Store::add_blocks`] passes over, because newer versions of them are already known.
 #[derive(Default)]
 pub(crate) struct Without {
     pub nodes: HashSet<String>,
     pub edges: HashSet<String>,
     /// Nodes that were deleted since, whether or not they exist again. Their edges went with them.
     pub gone: HashSet<String>,
-}
-
-/// Add an NDJSON document's elements but those in `without`. `store` must not have any of them yet. An edge's nodes come
-/// before it, here or earlier. After an error some of them have been added.
-pub(crate) fn add_ndjson(store: &mut Store, text: &str, without: &Without) -> Result<(), String> {
-    let staged = stage_ndjson(text)?;
-    let twice = |id: &str| format!("E_INVALID_VALUE: element '{id}' is there twice");
-    let check = |labels: &[Cow<'_, str>], props: &[(Cow<'_, str>, Value)]| {
-        labels
-            .iter()
-            .try_for_each(|l| crate::store::validate_label(l))?;
-        props
-            .iter()
-            .try_for_each(|(k, _)| crate::store::validate_prop_key(k))
-    };
-    let mut lrefs: Vec<&str> = Vec::new();
-    let mut prefs: Vec<(&str, Value)> = Vec::new();
-    for (id, lsp, psp) in &staged.nodes {
-        if without.nodes.contains(&**id) {
-            continue;
-        }
-        let (labels, props) = (span_of(&staged.labels, *lsp), span_of(&staged.props, *psp));
-        if store.node_by_ext(id).is_some() {
-            return Err(twice(id));
-        }
-        check(labels, props)?;
-        lrefs.clear();
-        lrefs.extend(labels.iter().map(|s| &**s));
-        prefs.clear();
-        prefs.extend(props.iter().map(|(k, v)| (&**k, v.clone())));
-        store.add_node_with_id(id, &lrefs, &prefs);
-    }
-    for (from, to, id, lsp, psp) in &staged.edges {
-        let (labels, props) = (span_of(&staged.labels, *lsp), span_of(&staged.props, *psp));
-        let id = id
-            .as_ref()
-            .ok_or("E_INVALID_VALUE: an edge needs an `id`")?;
-        let gone = |node: &str| without.gone.contains(node);
-        if without.edges.contains(&**id) || gone(from) || gone(to) {
-            continue;
-        }
-        if store.edge_by_ext(id).is_some() {
-            return Err(twice(id));
-        }
-        check(labels, props)?;
-        let node = |ext: &str| {
-            store.node_by_ext(ext).ok_or_else(|| {
-                format!("E_MISSING_VERTEX: edge '{id}': its node '{ext}' does not exist")
-            })
-        };
-        let (f, t) = (node(from)?, node(to)?);
-        let e = store.add_edge_with_id(id, f, t, &labels[0]);
-        if labels.len() > 1 {
-            let extra: Vec<&str> = labels[1..].iter().map(|s| &**s).collect();
-            store.set_edge_extra_labels(e, &extra);
-        }
-        for (k, v) in props {
-            store.set_edge_prop(e, k, v.clone());
-        }
-    }
-    Ok(())
 }
 
 /// An endpoint id → its node, creating a bare vertex (and recording a phantom) for
@@ -2066,36 +1938,6 @@ mod tests {
             "]".repeat(50)
         );
         assert!(from_ndjson(&ok).is_ok(), "depth 50 should decode fine");
-    }
-
-    #[test]
-    fn the_parts_in_order_are_the_whole() {
-        let text = (0..40)
-            .map(|i| format!("{{\"type\":\"node\",\"id\":\"n{i}\",\"labels\":[\"T\"],\"properties\":{{\"k\":{i}}}}}\n"))
-            .chain((0..90).map(|i| {
-                let (a, b) = (i % 7, i % 40);
-                format!("{{\"type\":\"edge\",\"id\":\"e{i}\",\"from\":\"n{a}\",\"to\":\"n{b}\",\"labels\":[\"R\"],\"properties\":{{}}}}\n")
-            }))
-            .collect::<String>();
-        let mut store = from_ndjson(&text).unwrap();
-        store.delete_nodes(&[3, 39]);
-        for (store, least) in [(&store, 5), (&from_ndjson("").unwrap(), 0)] {
-            for max in [1, 100, 1000, 1 << 30] {
-                let (mut all, mut at, mut parts) = (String::new(), 0, 0);
-                loop {
-                    let (part, next) = super::to_ndjson_part(store, at, max, None);
-                    assert!(part.len() <= max + 2000, "{}", part.len());
-                    all.push_str(&part);
-                    parts += 1;
-                    match next {
-                        Some(n) => at = n,
-                        None => break,
-                    }
-                }
-                assert_eq!(all, to_ndjson(store));
-                assert!(max > 1000 || parts > least);
-            }
-        }
     }
 
     #[test]

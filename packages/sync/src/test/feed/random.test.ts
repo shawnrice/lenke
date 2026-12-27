@@ -12,7 +12,7 @@ import { createSyncClient, type SyncClient } from '../../client.js';
 import { createSyncEngine, type SyncEngine } from '../../feed/engine.js';
 import { addChanged, type Changed, noChanges } from '../../feed/messages.js';
 import type { CallOutcome } from '../../protocol.js';
-import { Clock, drain, hasLib, newStore, Server, shown, shownGraph } from './support.js';
+import { Clock, drain, hasLib, newStore, Server, shown, shownGraph, storeOf } from './support.js';
 
 type Args = {
   kind: string;
@@ -85,7 +85,7 @@ class Simulation {
   requests: Request[] = [];
   made: Made[] = [];
   /** What is on disk. */
-  saved: { ndjson: Uint8Array; halves: Uint8Array[] | undefined; position: number } | undefined;
+  saved: { ndjson: Uint8Array; halves: Uint8Array[][] | undefined; position: number } | undefined;
   /** What the engine said has changed since what is on disk. Undefined if it could be anything. */
   changed: ReturnType<typeof noChanges> | undefined;
   /** What the engine started with, when that was not all. */
@@ -124,7 +124,7 @@ class Simulation {
   start(): void {
     const { saved } = this;
     this.changed = saved && noChanges();
-    this.store = newStore(saved?.halves?.[0] ?? saved?.ndjson);
+    this.store = saved?.halves ? storeOf(saved.halves[0]) : newStore(saved?.ndjson);
     this.begun = saved?.halves && shownGraph(this.store.graph);
 
     if (saved?.halves) {
@@ -138,7 +138,7 @@ class Simulation {
       rest: saved?.halves && {
         labels: ['T'],
         position: saved.position,
-        read: () => this.readRest(saved.halves?.[1] as Uint8Array),
+        read: () => this.readRest(saved.halves?.[1] ?? []),
       },
       feed: (after) => this.server.feed(after),
       fullCopy: () => {
@@ -167,18 +167,17 @@ class Simulation {
     this.made = [];
   }
 
-  async *readRest(rest: Uint8Array): AsyncGenerator<Uint8Array> {
-    const lines = new TextDecoder().decode(rest).split(/(?<=\n)/);
-    const bad = this.below(5) < 2 ? this.below(lines.length + 1) : -1;
+  async *readRest(blocks: Uint8Array[]): AsyncGenerator<Uint8Array> {
+    const bad = this.below(5) < 2 ? this.below(blocks.length + 1) : -1;
 
-    for (let i = 0; i <= lines.length; i += 1) {
+    for (let i = 0; i <= blocks.length; i += 1) {
       if (i === bad) {
         this.count('a damaged rest');
 
         throw new Error('damaged');
       }
 
-      yield new TextEncoder().encode(lines[i] ?? '');
+      yield blocks[i] ?? new Uint8Array();
     }
 
     this.count('a rest added');
@@ -443,9 +442,7 @@ class Simulation {
     const labels = ['T'];
     const halves =
       this.below(2) === 0
-        ? [false, true].map((rest) =>
-            Uint8Array.from(Buffer.concat([...base.ndjsonParts(100, { labels, rest })])),
-          )
+        ? [false, true].map((rest) => [...base.blocks(40, { labels, rest })])
         : undefined;
     this.count(this.made.some((m) => !m.outcome) ? 'saved with guesses open' : 'saved');
 

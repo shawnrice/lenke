@@ -112,14 +112,20 @@ export type Without = ElementIds & {
  * drops it, and so does a write to the base.
  */
 export type NextBase = {
-  /** Put some of the elements it is to hold. An edge comes after its nodes. */
-  put: (elements: readonly ElementData[] | Uint8Array) => void;
+  /** Put some of the elements it is to hold, as {@link BaseGraph.put} does. An edge comes after its nodes. */
+  put: (
+    elements: readonly ElementData[] | Uint8Array,
+    opts?: { skipDangling?: boolean | undefined },
+  ) => void;
   /**
-   * Add NDJSON lines, for a base begun with `keep`. It is faster than `put`, and an element that is there already is an
-   * error.
+   * Add one or more whole blocks from {@link RustGraph.blocks}, for a base begun with `keep`. It must not have any of these
+   * elements yet.
    */
-  add: (ndjson: Uint8Array) => void;
-  /** After the last `put`: remove what was not put, looking at up to `slots` elements. True once there is no more. */
+  add: (blocks: Uint8Array) => void;
+  /**
+   * After the last `put`: remove what was not put, looking at up to `slots` elements. True once there is no more. With `keep`
+   * there is nothing to remove. It is optional then, and makes the base as quick to read as one that was loaded at once.
+   */
   sweep: (slots: number) => boolean;
   /**
    * Show it in place of the base, in one step. `settles` is as in {@link StackedGraph.base}. `beforeNotify` runs before anyone is
@@ -159,7 +165,7 @@ export type StackedGraph = RustGraph & {
   copyBase: () => RustGraph;
   /**
    * Prepare another base. There is one at a time: beginning one drops the one before. With `keep` it is this base plus what
-   * is added, and there is nothing to sweep. `add` then passes over the elements in `without`, and over the edges of its
+   * is added. `add` then passes over the elements in `without`, and over the edges of its
    * `gone` nodes, for adding data that is older than changes already made.
    */
   nextBase: (opts?: { keep?: boolean; without?: Without | undefined }) => NextBase;
@@ -359,20 +365,25 @@ export const createStackedGraph = (
 
   const nextBase: StackedGraph['nextBase'] = ({ keep = false, without } = {}) => {
     expectIdle('nextBase()');
-    send({ op: 'nextBegin', keep, without });
+    send({
+      op: 'nextBegin',
+      keep,
+      // Nothing else that the object may have, which could be large.
+      without: without && { nodes: without.nodes, edges: without.edges, gone: without.gone },
+    });
     const mine = (what: string): void => {
       if (preparing !== next) {
         fail(`lenke: ${what} is not possible: this base was freed, or another was begun since`);
       }
     };
     const next: NextBase = {
-      put: (elements) => {
+      put: (elements, { skipDangling } = {}) => {
         mine('put()');
-        writeElements('nextPut', 'put', elements);
+        writeElements('nextPut', 'put', elements, skipDangling);
       },
-      add: (ndjson) => {
+      add: (blocks) => {
         mine('add()');
-        backend.nextNdjson(liveHandle(graph), ndjson);
+        backend.nextBlocks(liveHandle(graph), blocks);
       },
       sweep: (slots) => {
         mine('sweep()');

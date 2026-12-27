@@ -2,6 +2,7 @@
 //! transaction once. It never undoes anything, so it cannot share a mistake with the code under test.
 
 use super::*;
+use crate::store::blocks::tests::{blocks, read as read_blocks};
 use crate::store::Builder;
 use std::collections::BTreeMap;
 
@@ -545,7 +546,7 @@ fn a_new_base_is_swapped_in_whole_and_moves_only_what_differs() {
     // The same data: nothing moves but what the guess writes again.
     let before = (epochs(&st), lines(&st));
     next_begin(&mut st, None).unwrap();
-    next_put(&mut st, &all(&[A, B, E])).unwrap();
+    next_put(&mut st, &all(&[A, B, E]), false).unwrap();
     sweep(&mut st, 1).unwrap();
     next_end(&mut st, &[]).unwrap();
     assert_eq!(lines(&st), before.1);
@@ -554,7 +555,7 @@ fn a_new_base_is_swapped_in_whole_and_moves_only_what_differs() {
     // One label's data differs, and another's does not.
     let before = epochs(&st);
     next_begin(&mut st, None).unwrap();
-    next_put(&mut st, &all(&[&A.replace(":1}", ":2}"), B, E])).unwrap();
+    next_put(&mut st, &all(&[&A.replace(":1}", ":2}"), B, E]), false).unwrap();
     sweep(&mut st, 100).unwrap();
     assert_eq!(epochs(&st), before, "nothing shows yet");
     next_end(&mut st, &[g]).unwrap();
@@ -569,7 +570,7 @@ fn a_new_base_is_swapped_in_whole_and_moves_only_what_differs() {
     // What was not put is gone, with its epochs moved.
     let before = epochs(&st);
     next_begin(&mut st, None).unwrap();
-    next_put(&mut st, &all(&[A])).unwrap();
+    next_put(&mut st, &all(&[A]), false).unwrap();
     sweep(&mut st, 1).unwrap();
     next_end(&mut st, &[]).unwrap();
     assert_eq!(st.live_node_count(), 1);
@@ -595,7 +596,7 @@ fn a_new_base_and_the_transactions_around_it() {
     // The server now says what a guess said, and the guess goes.
     let g = guess(&mut st, &["MATCH (a {id:'a'}) SET a.k = 2"]).unwrap();
     next_begin(&mut st, None).unwrap();
-    next_put(&mut st, &put(2)).unwrap();
+    next_put(&mut st, &put(2), false).unwrap();
     sweep(&mut st, 9).unwrap();
     next_end(&mut st, &[g]).unwrap();
     assert_eq!(
@@ -610,7 +611,7 @@ fn a_new_base_and_the_transactions_around_it() {
         rollback(&mut st, g).unwrap();
     }
     let (version, late) = (st.version(), st.epoch("late"));
-    next_put(&mut st, &put(3)).unwrap();
+    next_put(&mut st, &put(3), false).unwrap();
     sweep(&mut st, 9).unwrap();
     next_end(&mut st, &[]).unwrap();
     assert!(st.version() > version);
@@ -623,7 +624,9 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     let edge = json(r#"[{"op":"put","type":"edge","id":"e","from":"a","to":"b","labels":["R"]}]"#);
     let mut st = stacked();
     let gone = |st: &mut Store| {
-        assert!(next_put(st, &[]).unwrap_err().contains("no new base"));
+        assert!(next_put(st, &[], false)
+            .unwrap_err()
+            .contains("no new base"));
         assert!(next_sweep(st, 1).unwrap_err().contains("no new base"));
         assert!(next_end(st, &[]).unwrap_err().contains("no new base"));
         assert!(!st.in_transaction());
@@ -632,7 +635,7 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
 
     // An edge without its node.
     next_begin(&mut st, None).unwrap();
-    assert!(next_put(&mut st, &edge)
+    assert!(next_put(&mut st, &edge, false)
         .unwrap_err()
         .starts_with("E_MISSING_VERTEX"));
     gone(&mut st);
@@ -645,8 +648,8 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     )
     .unwrap();
     next_begin(&mut st, None).unwrap();
-    next_put(&mut st, &node).unwrap();
-    next_put(&mut st, &edge).unwrap();
+    next_put(&mut st, &node, false).unwrap();
+    next_put(&mut st, &edge, false).unwrap();
     let e = sweep(&mut st, 1).unwrap_err();
     assert!(
         e.starts_with("E_MISSING_VERTEX: edge 'e': its node 'b'"),
@@ -659,14 +662,15 @@ fn a_new_base_that_cannot_be_used_is_dropped() {
     assert!(next_end(&mut st, &[]).is_err());
     gone(&mut st);
     next_begin(&mut st, None).unwrap();
-    next_put(&mut st, &node).unwrap();
+    next_put(&mut st, &node, false).unwrap();
     next_sweep(&mut st, 1).unwrap();
-    assert!(next_put(&mut st, &node).is_err());
+    assert!(next_put(&mut st, &node, false).is_err());
     gone(&mut st);
     next_begin(&mut st, None).unwrap();
     assert!(next_put(
         &mut st,
-        &json(r#"[{"op":"delete","type":"node","id":"b"}]"#)
+        &json(r#"[{"op":"delete","type":"node","id":"b"}]"#),
+        false
     )
     .is_err());
     gone(&mut st);
@@ -703,18 +707,22 @@ fn a_base_can_be_added_to_out_of_sight() {
     let epochs = |st: &Store| ["T", "k", "V", "s", "R"].map(|t| st.epoch(t));
     let was = epochs(&st);
 
+    let whole = crate::ndjson::from_ndjson(&[A, B, E].join("\n")).unwrap();
+    let rest = blocks(&whole, 1, Some((&["T".to_string()], true)));
+    let [known, node, edge, last] = &rest[..] else {
+        panic!("{}", rest.len())
+    };
     next_begin(&mut st, Some(Without::default())).unwrap();
-    next_add(&mut st, B).unwrap();
-    next_add(&mut st, "").unwrap();
-    next_add(&mut st, E).unwrap();
-    assert!(next_sweep(&mut st, 1).unwrap()); // nothing to sweep
+    next_add(&mut st, known).unwrap();
+    next_add(&mut st, &[]).unwrap();
+    next_add(&mut st, &[&node[..], edge].concat()).unwrap();
+    next_add(&mut st, last).unwrap();
+    // Nothing is swept, but it is made quick to read.
+    let steps = std::iter::repeat_with(|| next_sweep(&mut st, 1).unwrap());
+    assert_eq!(steps.take_while(|done| !done).count(), 3); // `k` and `s` are the last two of four
     assert_eq!(lines(&st), before);
     next_end(&mut st, &[]).unwrap();
-    let whole = [A, B, E].join("\n");
-    assert_eq!(
-        base_lines(&st),
-        lines(&crate::ndjson::from_ndjson(&whole).unwrap())
-    );
+    assert_eq!(base_lines(&st), lines(&whole));
     assert_eq!(lines(&st).len(), 3);
     let now = epochs(&st);
     let moved: Vec<bool> = was.iter().zip(&now).skip(2).map(|(a, b)| a != b).collect();
@@ -726,30 +734,26 @@ fn a_base_can_be_added_to_out_of_sight() {
     enable(&mut quiet).unwrap();
     let was = epochs(&quiet);
     next_begin(&mut quiet, Some(Without::default())).unwrap();
-    next_add(&mut quiet, &[B, E].join("\n")).unwrap();
+    next_add(&mut quiet, &rest.concat()).unwrap();
     next_end(&mut quiet, &[]).unwrap();
     assert_eq!(epochs(&quiet)[..2], was[..2]);
 
     // Each of these drops it, and the base is as it was.
     let before = lines(&st);
-    for (text, why) in [
-        (B, "there twice"),
-        (E, "there twice"),
-        (
-            &E.replace("\"e\"", "\"f\"").replace("\"b\"", "\"zz\""),
-            "'zz' does not exist",
-        ),
-        (&E.replace("\"id\":\"e\",", ""), "needs an `id`"),
-        ("{", "line 1"),
+    for (bytes, why) in [
+        (rest.concat(), "there twice"),
+        ([&known[..], edge].concat(), "does not exist"),
+        (vec![1, 0, 0, 0, 9], "damaged"),
+        (vec![1], "binary"),
     ] {
         next_begin(&mut st, Some(Without::default())).unwrap();
-        let error = next_add(&mut st, text).unwrap_err();
+        let error = next_add(&mut st, &bytes).unwrap_err();
         assert!(error.starts_with("E_") && error.contains(why), "{error}");
         assert!(next_end(&mut st, &[]).is_err());
         assert_eq!(lines(&st), before);
     }
     next_begin(&mut st, None).unwrap();
-    assert!(next_add(&mut st, "").is_err()); // it would be swept away
+    assert!(next_add(&mut st, &[]).is_err()); // it would be swept away
 }
 
 /// An edge is found by its id at once, however often that id was deleted, moved and brought back by an undo. Compared with
@@ -876,9 +880,10 @@ fn changes_are_read_and_put_back_over_an_older_document() {
     // The first half with the changes over it, then the other half around them.
     let half = |rest: bool| {
         let old = load(OLD);
-        crate::ndjson::to_ndjson_part(&old, 0, 1 << 16, Some((&ids(&["T"]), rest))).0
+        blocks(&old, 1 << 16, Some((&ids(&["T"]), rest)))
     };
-    let mut st = load(&half(false));
+    let mut st = read_blocks(&half(false)).unwrap();
+    enable(&mut st).unwrap();
     let gone = format!(
         "[{}]",
         edges
@@ -912,15 +917,15 @@ fn changes_are_read_and_put_back_over_an_older_document() {
         (&nodes, &edges, &["none"], ""),
     ] {
         next_begin(&mut st, without(n, e, g)).unwrap();
-        match next_add(&mut st, &half(true)) {
+        match next_add(&mut st, &half(true).concat()) {
             Ok(()) => assert!(why.is_empty()),
             Err(error) => assert!(!why.is_empty() && error.contains(why), "{error}"),
         }
     }
     assert_eq!(lines(&st), before);
     next_begin(&mut st, without(&nodes, &edges, &["g"])).unwrap();
-    next_add(&mut st, &half(true)).unwrap();
-    next_put(&mut st, &json(&items)).unwrap();
+    next_add(&mut st, &half(true).concat()).unwrap();
+    next_put(&mut st, &json(&items), false).unwrap();
     next_end(&mut st, &[]).unwrap();
     assert_eq!(base_lines(&st), base_lines(&now));
 }
@@ -1154,7 +1159,7 @@ fn random_stacks_match_a_graph_built_from_scratch() {
                     let list = full_copy(r);
                     let half = list.len() / 2;
                     next_begin(&mut st, None).unwrap();
-                    next_put(&mut st, &elements(&list[..half])).unwrap();
+                    next_put(&mut st, &elements(&list[..half]), false).unwrap();
                     // Meanwhile calls end, and nothing of the copy shows.
                     if !model.open.is_empty() && r.below(2) == 0 {
                         let (token, _) = model.open.remove(0);
@@ -1169,7 +1174,7 @@ fn random_stacks_match_a_graph_built_from_scratch() {
                     let (visible, base, _) = model.build();
                     assert_eq!(lines(&st), visible, "seed {seed}: a copy shows early");
                     assert_eq!(base_lines(&st), base, "seed {seed}: a copy shows early");
-                    next_put(&mut st, &elements(&list[half..])).unwrap();
+                    next_put(&mut st, &elements(&list[half..]), false).unwrap();
                     sweep(&mut st, 1 + r.below(4) as u32).unwrap();
                     let settles: Vec<u64> = model
                         .open

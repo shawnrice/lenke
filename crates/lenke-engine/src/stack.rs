@@ -7,6 +7,7 @@
 use crate::exec::{Executed, Rows};
 use crate::ir::Plan;
 use crate::ndjson::{field, json_str_array, json_string, params_from_obj, req, Json, Without};
+use crate::store::blocks::Places;
 use crate::store::{validate_label, validate_prop_key, Savepoint, Store};
 use crate::value::Value;
 
@@ -55,6 +56,10 @@ struct NextBase {
     swept: (u32, u32),
     /// It keeps all that the base had, so there is nothing to sweep. Holds what [`next_add`] is to pass over.
     keep: Option<Without>,
+    /// Where the nodes in the blocks read so far are.
+    places: Places,
+    /// Steps of [`Store::tidy`] that are done.
+    tidied: usize,
 }
 
 /// What belongs to one store and not to its clones.
@@ -426,18 +431,23 @@ pub(crate) fn next_begin(store: &mut Store, keep: Option<Without>) -> Result<(),
         seen: (Vec::new(), Vec::new()),
         swept: (0, 0),
         keep,
+        places: Places::default(),
+        tidied: 0,
     }));
     Ok(())
 }
 
 /// Put elements in the new base.
-pub fn next_put(store: &mut Store, items: &[Json]) -> Result<(), String> {
+pub fn next_put(store: &mut Store, items: &[Json], skip_dangling: bool) -> Result<(), String> {
     let own = &mut stack(store)?.own;
     let mut next = own.next.take().ok_or(NO_NEXT)?;
     if next.swept != (0, 0) {
         return Err("E_INVALID_GRAPH_OP: the new base takes no more elements".into());
     }
     for item in items {
+        if skip_dangling && dangling(&next.store, item) {
+            continue;
+        }
         let Some((node, slot)) = write_element(&mut next.store, item, &mut Vec::new())? else {
             return Err(bad("a new base takes only `put`".into()));
         };
@@ -456,26 +466,31 @@ pub fn next_put(store: &mut Store, items: &[Json]) -> Result<(), String> {
     Ok(())
 }
 
-/// Add NDJSON lines to a new base that keeps what was there. It must have none of these elements yet, other than those it
+/// Add whole blocks to a new base that keeps what was there. It must have none of these elements yet, other than those it
 /// was begun `without`, which are passed over.
-pub fn next_add(store: &mut Store, text: &str) -> Result<(), String> {
+pub fn next_add(store: &mut Store, blocks: &[u8]) -> Result<(), String> {
     let own = &mut stack(store)?.own;
     let mut next = own.next.take().ok_or(NO_NEXT)?;
     let Some(without) = &next.keep else {
         return Err("E_INVALID_GRAPH_OP: the new base was not begun to add to the old one".into());
     };
-    crate::ndjson::add_ndjson(&mut next.store, text, without).map_err(bad)?;
+    next.store
+        .add_blocks(blocks, &mut next.places, without)
+        .map_err(bad)?;
     stack(store)?.own.next = Some(next);
     Ok(())
 }
 
-/// Delete elements that were not put, looking at no more than `slots` of them. Whether that was the last.
+/// Delete elements that were not put, looking at no more than `slots` of them. Whether that was the last. A base that keeps
+/// what was there is instead made quick to read, one step at a time.
 pub fn next_sweep(store: &mut Store, slots: u32) -> Result<bool, String> {
     let own = &mut stack(store)?.own;
     let mut next = own.next.take().ok_or(NO_NEXT)?;
     if next.keep.is_some() {
+        let done = next.store.tidy(next.tidied);
+        next.tidied += 1;
         own.next = Some(next);
-        return Ok(true);
+        return Ok(done);
     }
     let unseen = |seen: &[bool], slot: u32| !seen.get(slot as usize).is_some_and(|s| *s);
     let st = &mut next.store;
@@ -878,7 +893,7 @@ pub fn command(store: &mut Store, input: &str) -> Result<String, RunError> {
                     out
                 })
             }
-            Some(Json::Arr(items)) => next_put(store, items).map(|()| none()),
+            Some(Json::Arr(items)) => next_put(store, items, flag("skipDangling")).map(|()| none()),
             _ => Err(bad("`elements` must be an array".into())),
         }
         .map_err(ex),

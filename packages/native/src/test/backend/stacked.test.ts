@@ -343,7 +343,7 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     expect(g.query(T1)).toEqual([{ status: 'x', n: 2 }]);
   });
 
-  test('ndjsonParts() gives toNdjson() in parts', async () => {
+  test('blocks() gives the whole graph, a little at a time', async () => {
     using g = await make();
     g.base((base) => {
       base.put(Array.from({ length: 200 }, (_, i) => node(`p${i}`, i)));
@@ -359,12 +359,30 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
       );
     });
     using copy = g.copyBase();
-    const text = (parts: Iterable<Uint8Array>) => Buffer.concat([...parts]).toString();
-    expect([...copy.ndjsonParts(1000)].length).toBeGreaterThan(10);
-    expect(text(copy.ndjsonParts(1000))).toBe(text([copy.toNdjson()]));
-    expect(text(copy.ndjsonParts())).toBe(text([copy.toNdjson()]));
-    using empty = createStackedGraph(await load(), '');
-    expect(text(empty.ndjsonParts())).toBe('');
+    const lines = (graph: RustGraph) =>
+      new TextDecoder().decode(graph.toNdjson()).split('\n').sort();
+
+    for (const [max, least] of [
+      [1000, 10],
+      [undefined, 2],
+    ]) {
+      const blocks = [...copy.blocks(max)];
+      expect(blocks.length).toBeGreaterThanOrEqual(least as number);
+      using back = createStackedGraph(await load());
+      const next = back.nextBase({ keep: true });
+      next.add(Uint8Array.from(Buffer.concat(blocks))); // several at once are fine too
+
+      while (!next.sweep(1)) {
+        // nothing else has to run here
+      }
+
+      next.swap();
+      next.free();
+      expect(lines(back)).toEqual(lines(copy));
+    }
+
+    using empty = createStackedGraph(await load());
+    expect([...empty.blocks()].length).toBe(1);
   });
 
   test('half of a graph first, and the rest added to it out of sight', async () => {
@@ -379,17 +397,18 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     });
     using copy = whole.copyBase();
     const labels = ['Task'];
-    using g = createStackedGraph(
-      await load(),
-      Uint8Array.from(Buffer.concat([...copy.ndjsonParts(undefined, { labels })])),
-    );
+    using g = createStackedGraph(await load());
+    const part = g.nextBase({ keep: true });
+    [...copy.blocks(undefined, { labels })].forEach(part.add);
+    part.swap();
+    part.free();
     const all = 'MATCH (n) RETURN n.id AS id ORDER BY id';
     expect(g.query(all)).toEqual(whole.query('MATCH (n:Task) RETURN n.id AS id ORDER BY id'));
     expect(g.edgeCount).toBe(1);
     const next = g.nextBase({ keep: true });
 
-    for (const part of copy.ndjsonParts(20, { labels, rest: true })) {
-      next.add(part);
+    for (const block of copy.blocks(20, { labels, rest: true })) {
+      next.add(block);
     }
 
     expect(g.edgeCount).toBe(1);
@@ -397,8 +416,12 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     next.free();
     expect([g.query(all), g.edgeCount]).toEqual([whole.query(all), 2]);
     expect(code(() => next.add(new Uint8Array()))).toBe('E_INVALID_GRAPH_OP');
-    const again = g.nextBase({ keep: true });
-    expect(code(() => again.add(copy.toNdjson()))).toBe('E_INVALID_VALUE');
+    // What it has already, and what is no block at all. Each drops what was prepared.
+    const twice = g.nextBase({ keep: true });
+    expect(code(() => [...copy.blocks()].forEach(twice.add))).toBe('E_INVALID_VALUE');
+    const none = g.nextBase({ keep: true });
+    expect(code(() => none.add(copy.toNdjson()))).toBe('E_INVALID_VALUE');
+    expect(code(() => none.add(new Uint8Array()))).toBe('E_INVALID_GRAPH_OP');
   });
 
   test('elements are read by id, and put over older data as they were read', async () => {
@@ -447,7 +470,7 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     expect(all(part)).toEqual(all(now));
 
     const next = part.nextBase({ keep: true, without: { ...ids, gone: [] } });
-    next.add(old.toNdjson());
+    [...old.blocks()].forEach(next.add);
     next.put(lines);
     next.swap();
     expect(all(part)).toEqual(all(now));

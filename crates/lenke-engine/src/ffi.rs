@@ -1275,13 +1275,14 @@ pub unsafe extern "C" fn lnk_command(
                 }
             }
         }
-        // NDJSON lines in: add them to the base that `stack`'s `nextBegin` with `keep` began.
-        "next_ndjson" => {
-            let Some(text) = input else {
-                crate::ffi_error::set("E_FFI", "next_ndjson requires an NDJSON payload");
+        // Whole blocks in: add them to the base that `stack`'s `nextBegin` with `keep` began.
+        "next_blocks" => {
+            // SAFETY: forwards this fn's contract to the byte-slice shim.
+            let Some(blocks) = (unsafe { in_bytes(in_ptr, in_len) }) else {
+                crate::ffi_error::set("E_FFI", "next_blocks requires blocks as its payload");
                 return std::ptr::null_mut();
             };
-            match guarded(|| crate::stack::next_add(store, text)) {
+            match guarded(|| crate::stack::next_add(store, blocks)) {
                 // SAFETY: out_len is writable per this fn's contract.
                 Ok(()) => unsafe { out_string("{}".to_string(), out_len) },
                 Err(e) => {
@@ -1319,9 +1320,9 @@ pub unsafe extern "C" fn lnk_command(
             // SAFETY: out_len is writable per this fn's contract.
             unsafe { out_string(format!("{{\"only\":{only}}}"), out_len) }
         }
-        // A part of the graph's NDJSON: `{at, max}` in; out, where the next part starts (u32 LE, all ones after the
-        // last) and then the text.
-        "ndjson_part" => {
+        // One block of the graph: `{at, max}` in; out, where the next one starts (u32 LE, all ones after the last) and then
+        // the block.
+        "block" => {
             let fields = match input.map(crate::ndjson::parse_json) {
                 Some(Ok(crate::ndjson::Json::Obj(f))) => f,
                 _ => Vec::new(),
@@ -1333,7 +1334,7 @@ pub unsafe extern "C" fn lnk_command(
                 _ => None,
             };
             let (Some(at), Some(max)) = (number("at"), number("max")) else {
-                crate::ffi_error::set("E_FFI", "ndjson_part requires an {at, max} JSON payload");
+                crate::ffi_error::set("E_FFI", "block requires an {at, max} JSON payload");
                 return std::ptr::null_mut();
             };
             let labels = match crate::ndjson::field(&fields, "labels") {
@@ -1351,10 +1352,10 @@ pub unsafe extern "C" fn lnk_command(
                 Some(crate::ndjson::Json::Bool(true))
             );
             let only = labels.as_deref().map(|l| (l, rest));
-            let (text, next) = crate::ndjson::to_ndjson_part(store, at, max.max(1) as usize, only);
-            let mut bytes = Vec::with_capacity(text.len() + 4);
+            let (block, next) = crate::store::blocks::block(store, at, max.max(1) as usize, only);
+            let mut bytes = Vec::with_capacity(block.len() + 4);
             bytes.extend_from_slice(&next.unwrap_or(u32::MAX).to_le_bytes());
-            bytes.extend_from_slice(text.as_bytes());
+            bytes.extend_from_slice(&block);
             // SAFETY: out_len is writable per this fn's contract.
             unsafe { out_bytes(bytes, out_len) }
         }

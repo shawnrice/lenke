@@ -37,7 +37,7 @@ export type IndexKind = 'hash' | 'range' | 'interval' | 'type';
  * Half of a graph: the nodes that have one of `labels` and the edges among those nodes, or with `rest` everything else.
  * The first half stands alone. The second needs the first, because its edges can end there.
  */
-export type NdjsonHalf = { labels: readonly string[]; rest?: boolean };
+export type GraphHalf = { labels: readonly string[]; rest?: boolean };
 
 /**
  * What a {@link Backend.mergeNdjson} applied vs. skipped — so a caller sees
@@ -198,8 +198,8 @@ export type Backend = {
    * {@link createStackedGraph} is the surface over it.
    */
   stack: (handle: GraphHandle, op: string) => Uint8Array;
-  /** Add NDJSON lines to the base that `stack`'s `nextBegin` with `keep` began. */
-  nextNdjson: (handle: GraphHandle, bytes: Uint8Array) => void;
+  /** Add blocks to the base that `stack`'s `nextBegin` with `keep` began. */
+  nextBlocks: (handle: GraphHandle, blocks: Uint8Array) => void;
   /** Whether a query reads only nodes that have one of `labels`. */
   readsOnly: (
     handle: GraphHandle,
@@ -268,12 +268,12 @@ export type Backend = {
 
   /** Serialize the whole graph back to NDJSON bytes. */
   encodeNdjson: (handle: GraphHandle) => Uint8Array;
-  /** About `max` bytes of the NDJSON from place `at` on, and the place after them: undefined at the end. */
-  encodeNdjsonPart: (
+  /** The block of about `max` bytes that starts at place `at`, and the place after it: undefined at the end. */
+  encodeBlock: (
     handle: GraphHandle,
     at: number,
     max: number,
-    only?: NdjsonHalf,
+    only?: GraphHalf,
   ) => { bytes: Uint8Array; next: number | undefined };
 
   /** Serialize the graph in a named format (`pg-json | pg-text | graphson | csv | ndjson`). */

@@ -418,6 +418,10 @@ fn every_implemented_command_rejects_a_missing_payload_rather_than_reporting_uni
         "prepared_run",
         "prepared_free",
         "algo",
+        "block",
+        "next_blocks",
+        "stack",
+        "reads_only",
     ];
 
     for name in names {

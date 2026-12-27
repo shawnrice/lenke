@@ -149,7 +149,9 @@ graph.base((g) => g.merge({ type: 'node', id: 't1', properties: { status: 'done'
   `swap({ settles })` shows it in one step and reruns the open transactions. Until then nothing of it shows, and
   transactions begin and end as usual. An error drops it, and so does a write to the base. It starts as a copy of the
   base, so an element that did not change is not written and reruns no live query. With `nextBase({ keep: true })`
-  the base is only added to: `add(ndjson)` takes lines of elements it does not have yet, and there is no sweep. If those lines are older than changes already made, name what changed in `without`.
+  the base is only added to: `add(blocks)` takes elements it does not have yet, as `graph.blocks()` gives them,
+  faster than `put`. There is nothing to sweep, and `sweep` then only makes the base quick to read. If those blocks
+  are older than changes already made, name what changed in `without`.
 
 A callback that returns a promise is undone and throws, because the transaction would close before the promise resolved.
 

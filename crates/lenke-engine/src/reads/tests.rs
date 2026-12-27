@@ -2,7 +2,8 @@
 //! answer as on the whole graph.
 
 use super::*;
-use crate::ndjson::{from_ndjson, parse_json, to_ndjson_part, Json};
+use crate::ndjson::{from_ndjson, parse_json, Json};
+use crate::store::blocks::tests::{blocks, read};
 use crate::store::Store;
 use std::collections::BTreeMap;
 
@@ -109,16 +110,6 @@ fn graph(r: &mut Rng) -> Store {
         text += &format!("{{\"type\":\"edge\",\"id\":\"e{i}\",\"from\":\"n{a}\",\"to\":\"n{b}\",\"labels\":[\"{t}\"],\"properties\":{{\"w\":{i}}}}}\n");
     }
     from_ndjson(&text).unwrap()
-}
-
-fn half(store: &Store, rest: bool) -> String {
-    let (mut all, mut at) = (String::new(), Some(0));
-    while let Some(from) = at {
-        let (part, next) = to_ndjson_part(store, from, 200, Some((&first(), rest)));
-        all += &part;
-        at = next;
-    }
-    all
 }
 
 fn node(r: &mut Rng, name: &str) -> String {
@@ -244,7 +235,7 @@ fn an_accepted_query_answers_the_same_without_the_rest() {
     for seed in 0..6000 {
         let r = &mut Rng(seed * 7919 + 1);
         let whole = graph(r);
-        let part = from_ndjson(&half(&whole, false)).unwrap();
+        let part = read(&blocks(&whole, 200, Some((&first(), false)))).unwrap();
         let is_gremlin = seed % 3 == 0;
         let text = if is_gremlin { gremlin(r) } else { gql(r) };
         let Ok(full) = answer(&text, &whole) else {
@@ -263,30 +254,4 @@ fn an_accepted_query_answers_the_same_without_the_rest() {
         accepted[0] > 600 && accepted[1] > 100 && would_differ > 600,
         "{accepted:?} {would_differ}"
     );
-}
-
-#[test]
-fn the_two_halves_are_the_whole() {
-    for seed in 0..200 {
-        let store = graph(&mut Rng(seed));
-        let (one, rest) = (half(&store, false), half(&store, true));
-        // The first stands alone: an edge in it has both its nodes there.
-        let part = from_ndjson(&one).unwrap();
-        assert_eq!(
-            crate::ndjson::to_ndjson(&part).lines().count(),
-            one.lines().count()
-        );
-        for l in one.lines().filter(|l| l.contains("\"node\"")) {
-            assert!(l.contains("\"A\"") || l.contains("\"B\""), "{l}");
-        }
-        for l in rest.lines().filter(|l| l.contains("\"node\"")) {
-            assert!(!l.contains("\"A\"") && !l.contains("\"B\""), "{l}");
-        }
-        let mut both: Vec<&str> = one.lines().chain(rest.lines()).collect();
-        let text = crate::ndjson::to_ndjson(&store);
-        let mut all: Vec<&str> = text.lines().collect();
-        both.sort_unstable();
-        all.sort_unstable();
-        assert_eq!(both, all);
-    }
 }

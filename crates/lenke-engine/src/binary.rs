@@ -41,27 +41,40 @@ const VERSION: u16 = 2;
 
 // ------------------------------------------------------------------- writer ---
 
-struct Writer {
+pub(crate) struct Writer {
     buf: Vec<u8>,
 }
 
 impl Writer {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { buf: Vec::new() }
     }
-    fn u8(&mut self, v: u8) {
+    pub(crate) fn u8(&mut self, v: u8) {
         self.buf.push(v);
+    }
+    pub(crate) fn bytes(&mut self, v: &[u8]) {
+        self.buf.extend_from_slice(v);
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.buf.len()
+    }
+    /// Fill in a number that was not known when its place was written.
+    pub(crate) fn set_u32(&mut self, at: usize, v: usize) {
+        self.buf[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes());
+    }
+    pub(crate) fn finish(self) -> Vec<u8> {
+        self.buf
     }
     fn u16(&mut self, v: u16) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
-    fn u32(&mut self, v: usize) {
+    pub(crate) fn u32(&mut self, v: usize) {
         self.buf.extend_from_slice(&(v as u32).to_le_bytes());
     }
-    fn f64(&mut self, v: f64) {
+    pub(crate) fn f64(&mut self, v: f64) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
-    fn str(&mut self, s: &str) {
+    pub(crate) fn str(&mut self, s: &str) {
         self.u32(s.len());
         self.buf.extend_from_slice(s.as_bytes());
     }
@@ -74,7 +87,7 @@ impl Writer {
             None => self.buf.push(0),
         }
     }
-    fn value(&mut self, v: &Value) {
+    pub(crate) fn value(&mut self, v: &Value) {
         match v {
             Value::Null => self.buf.push(0),
             Value::Node(_) | Value::Edge(_) => {
@@ -126,16 +139,16 @@ impl Writer {
 
 // ------------------------------------------------------------------- reader ---
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(buf: &'a [u8]) -> Self {
+    pub(crate) fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
     }
-    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self.pos.checked_add(n).ok_or("binary: length overflow")?;
         if end > self.buf.len() {
             return Err("binary: unexpected end of input".into());
@@ -144,14 +157,22 @@ impl<'a> Reader<'a> {
         self.pos = end;
         Ok(s)
     }
-    fn u8(&mut self) -> Result<u8, String> {
+    pub(crate) fn u8(&mut self) -> Result<u8, String> {
         Ok(self.take(1)?[0])
+    }
+    pub(crate) fn at_end(&self) -> bool {
+        self.pos == self.buf.len()
     }
     fn u16(&mut self) -> Result<u16, String> {
         Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
     }
-    fn f64(&mut self) -> Result<f64, String> {
+    pub(crate) fn f64(&mut self) -> Result<f64, String> {
         Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    /// A number that is not the length of what follows.
+    pub(crate) fn u32(&mut self) -> Result<u32, String> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
     /// An element count read from the input, BOUNDED BY THE BYTES THAT REMAIN.
     ///
@@ -170,8 +191,8 @@ impl<'a> Reader<'a> {
     ///
     /// This deliberately does NOT cap the capacity and carry on: a count that cannot be satisfied
     /// means the bytes are corrupt, and a truncated-but-plausible read would invent a graph.
-    fn count(&mut self) -> Result<usize, String> {
-        let n = u32::from_le_bytes(self.take(4)?.try_into().unwrap()) as usize;
+    pub(crate) fn count(&mut self) -> Result<usize, String> {
+        let n = self.u32()? as usize;
         let remaining = self.buf.len().saturating_sub(self.pos);
 
         if n > remaining {
@@ -187,7 +208,7 @@ impl<'a> Reader<'a> {
     /// every string in a snapshot is a plain slice of the bytes handed in. This used to compute
     /// that slice and then call `str::to_string` on it, which is the same waste item 330 found
     /// on the JSON side (audit item 332).
-    fn str(&mut self) -> Result<&'a str, String> {
+    pub(crate) fn str(&mut self) -> Result<&'a str, String> {
         let n = self.count()?;
         let bytes = self.take(n)?;
         std::str::from_utf8(bytes).map_err(|_| "binary: invalid UTF-8 string".to_string())
@@ -230,7 +251,7 @@ impl<'a> Reader<'a> {
         }
         Ok((start, n as u32))
     }
-    fn value(&mut self) -> Result<Value, String> {
+    pub(crate) fn value(&mut self) -> Result<Value, String> {
         Ok(match self.u8()? {
             0 => Value::Null,
             1 => Value::Bool(self.u8()? != 0),

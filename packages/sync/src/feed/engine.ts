@@ -452,14 +452,18 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
       const mine = store.graph.nextBase({ keep: true, without: from.newer?.without });
       next = mine;
 
-      for await (const lines of from.read()) {
-        mine.add(lines);
+      for await (const block of from.read()) {
+        mine.add(block);
         await timers.breathe();
       }
 
-      // Most are there already, but not the edges to what has just been added.
-      for (const lines of from.newer?.elements() ?? []) {
+      // Most are there already, but not those to what has just been added.
+      for (const lines of from.newer?.edges() ?? []) {
         mine.put(lines);
+        await timers.breathe();
+      }
+
+      while (!mine.sweep(SWEEP)) {
         await timers.breathe();
       }
 

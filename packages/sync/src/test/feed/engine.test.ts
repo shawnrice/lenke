@@ -676,7 +676,9 @@ const setN = (
     });
     const add = async (...elements: object[]): Promise<void> => {
       for (const element of elements) {
-        reads.at(-1)?.push(new TextEncoder().encode(`${JSON.stringify(element)}\n`));
+        using part = newStore(JSON.stringify(element));
+        using base = part.graph.copyBase();
+        [...base.blocks()].forEach((block) => reads.at(-1)?.push(block));
       }
 
       await t.clock.advance(1);

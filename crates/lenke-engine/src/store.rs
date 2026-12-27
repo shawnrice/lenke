@@ -8323,6 +8323,7 @@ fn homogeneous_temporal_kind(pairs: &[(u32, Value)]) -> Option<crate::temporal::
     kind
 }
 
+pub mod blocks;
 #[cfg(test)]
 mod tests;
 
