@@ -9,17 +9,17 @@ Use this to run the columnar Rust engine in a browser with no native addon — o
 `createWasmEngineBackend` is async and accepts `.wasm` bytes, a `Response`, or a compiled `Module`:
 
 ```ts
+import wasmUrl from '@lenke/native/lenke_engine.wasm?url'; // Vite; other bundlers have their own way to get a file's URL
 import { createWasmEngineBackend } from '@lenke/native/wasm-engine';
 import { graphFromNdjson } from '@lenke/native';
 
 // Browser — stream-compile from a fetch:
-const backend = await createWasmEngineBackend(
-  fetch(new URL('./lenke_engine.wasm', import.meta.url)),
-);
+const backend = await createWasmEngineBackend(fetch(wasmUrl));
 
 // Node — from bytes:
 // import { readFile } from 'node:fs/promises';
-// const backend = await createWasmEngineBackend(await readFile('lenke_engine.wasm'));
+// const wasm = new URL(import.meta.resolve('@lenke/native/lenke_engine.wasm'));
+// const backend = await createWasmEngineBackend(await readFile(wasm));
 
 using g = graphFromNdjson(backend, ndjsonBytes);
 const rows = g.query`MATCH (p:Person) RETURN p.name AS name`;

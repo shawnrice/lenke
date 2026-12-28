@@ -18,13 +18,12 @@ The host and client are transport-agnostic: you hand each a `send` and feed it i
 
 ```ts
 import { createStackedGraph, createStore } from '@lenke/native';
+import wasmUrl from '@lenke/native/lenke_engine.wasm?url'; // Vite; other bundlers have their own way to get a file's URL
 import { createWasmEngineBackend } from '@lenke/native/wasm-engine';
 import { createSyncEngine, serveSharedWorker } from '@lenke/sync';
 
 const boot = async () => {
-  const backend = await createWasmEngineBackend(
-    fetch(new URL('./lenke_engine.wasm', import.meta.url)),
-  );
+  const backend = await createWasmEngineBackend(fetch(wasmUrl));
 
   return createSyncEngine({
     store: createStore(createStackedGraph(backend)),

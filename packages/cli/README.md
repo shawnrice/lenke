@@ -17,7 +17,7 @@ bun run build:wasm                # builds the wasm engine the CLI loads (separa
 ```
 
 The CLI needs the wasm engine (`lenke_engine.wasm`). It looks at the `--wasm <path>`
-flag, then `$LENKE_WASM`, then the workspace build output — so after
+flag, then `$LENKE_WASM`, then the file `@lenke/native` exports — so after
 `bun run build:wasm` it just works in-repo.
 
 ## The shell

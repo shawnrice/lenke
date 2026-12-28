@@ -69,6 +69,7 @@ The entry point (`@lenke/native`) is environment-neutral: it exports the `RustGr
 
 - `@lenke/native/ffi-engine` — `createFfiEngineBackend(libPath: string): Backend`. Requires **Bun** (uses `bun:ffi`). Pass the absolute path to the built `liblenke_engine.{dylib,so,dll}`.
 - `@lenke/native/wasm-engine` — `createWasmEngineBackend(source): Promise<Backend>`. `source` is a `WebAssembly.Module`, `ArrayBuffer`, `ArrayBufferView`, or a (promise of a) `fetch` `Response`.
+- `@lenke/native/lenke_engine.wasm` — the wasm file itself. With Vite: `import wasmUrl from '@lenke/native/lenke_engine.wasm?url'`, then `createWasmEngineBackend(fetch(wasmUrl))`. In Node or Bun, `import.meta.resolve('@lenke/native/lenke_engine.wasm')` gives its URL. In this repo it is a link to cargo's output, so run `bun run build:wasm` first.
 - **Node** — use the sibling `@lenke/node` package's `createNodeBackend()`, a prebuilt N-API addon. It's the intended production backend under plain Node (no Bun, no wasm overhead) and plugs into this same `Backend` contract.
 
 All assert that the loaded artifact's ABI version matches the exported `ABI_VERSION`, throwing on mismatch. `isBun` is exported as a convenience flag (`true` when running under Bun, where the FFI backend is available).

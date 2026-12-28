@@ -6,6 +6,7 @@ import { strict as assert } from 'node:assert';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { type BrowserContext, chromium, firefox, type Page, webkit } from '@playwright/test';
 
@@ -13,10 +14,7 @@ import type { FeedMessage } from '../../feed/messages.js';
 import { userDirectory } from '../../feed/saved.js';
 import type { Seen, Tab } from './tab.js';
 
-const WASM = new URL(
-  '../../../../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm',
-  import.meta.url,
-).pathname;
+const WASM = fileURLToPath(import.meta.resolve('@lenke/native/lenke_engine.wasm'));
 
 // ------------------------------------------------------------------- the server ---
 
