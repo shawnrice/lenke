@@ -43,10 +43,7 @@ const ENGINE_LIB = new URL(
   `../../../crates/lenke-engine/target/release/liblenke_engine.${LIB_EXTENSIONS[process.platform] ?? 'so'}`,
   import.meta.url,
 ).pathname;
-const WASM = new URL(
-  '../../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm',
-  import.meta.url,
-).pathname;
+const WASM = new URL('../lenke_engine.wasm', import.meta.url).pathname;
 
 /** Fixed op count — used only by the `grows` workloads now (see `rate`). */
 const OPS = Number(process.env.BENCH_OPS ?? 5_000);

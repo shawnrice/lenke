@@ -17,10 +17,7 @@ const LIB = new URL(
   `../../../../../crates/lenke-engine/target/release/liblenke_engine.${LIB_EXT}`,
   import.meta.url,
 ).pathname;
-const WASM = new URL(
-  '../../../../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm',
-  import.meta.url,
-).pathname;
+const WASM = new URL('../../../lenke_engine.wasm', import.meta.url).pathname;
 
 // Declare one of every schema kind. Cardinality/type carry their extra fields;
 // the edge-unique below also proves an index-backed constraint dumps its auto-index.

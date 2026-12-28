@@ -32,10 +32,7 @@ import {
 } from '../../backend-wasm-engine.js';
 import { graphFromNdjson } from '../../graph.js';
 
-const WASM = new URL(
-  '../../../../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm',
-  import.meta.url,
-).pathname;
+const WASM = new URL('../../../lenke_engine.wasm', import.meta.url).pathname;
 
 /** A stub export table: `boom` traps, `fine` returns, `coded` throws a normal error. */
 const stub = (boom: () => unknown) =>

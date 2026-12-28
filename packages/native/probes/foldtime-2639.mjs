@@ -16,9 +16,7 @@ import { readFileSync } from 'node:fs';
 import { createWasmEngineParts } from '../src/backend-wasm-engine.js';
 import { graphFromNdjson } from '../src/graph.js';
 
-const WASM =
-  process.env.WASM ??
-  '../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm';
+const WASM = process.env.WASM ?? 'lenke_engine.wasm';
 const NODES = Number(process.env.NODES ?? 20_000);
 const FANOUT = Number(process.env.FANOUT ?? 4);
 const LABELMIX = process.env.LABELMIX === '1';

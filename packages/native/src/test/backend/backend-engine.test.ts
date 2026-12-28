@@ -15,10 +15,7 @@ const SO = new URL(
   '../../../../../crates/lenke-engine/target/release/liblenke_engine.so',
   import.meta.url,
 ).pathname;
-const WASM = new URL(
-  '../../../../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm',
-  import.meta.url,
-).pathname;
+const WASM = new URL('../../../lenke_engine.wasm', import.meta.url).pathname;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();

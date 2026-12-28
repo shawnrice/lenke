@@ -7,8 +7,7 @@ export default defineConfig({
   oxc: { jsx: { runtime: 'automatic' } },
   server: {
     fs: {
-      // The wasm artifact is imported by URL from the crate's target dir,
-      // outside this app's root.
+      // The wasm file is served from packages/native, outside this app's root.
       allow: ['../..'],
     },
   },

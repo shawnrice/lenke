@@ -16,10 +16,7 @@ const LIB_EXTENSIONS: Partial<Record<NodeJS.Platform, string>> = { darwin: 'dyli
 const LIB_EXT = LIB_EXTENSIONS[process.platform] ?? 'so';
 const CRATE = '../../../../../crates/lenke-engine';
 const LIB = new URL(`${CRATE}/target/release/liblenke_engine.${LIB_EXT}`, import.meta.url).pathname;
-const WASM = new URL(
-  `${CRATE}/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm`,
-  import.meta.url,
-).pathname;
+const WASM = new URL('../../../lenke_engine.wasm', import.meta.url).pathname;
 
 const builds: [string, () => Backend | Promise<Backend>][] = [
   ...(existsSync(LIB)

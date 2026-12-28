@@ -216,3 +216,6 @@ fuzz-divergences.log
 
 # direnv's cache for the flake dev shell (.envrc).
 .direnv/
+
+# The wasm engine: `bun run build:wasm` puts it here, and @lenke/native exports it.
+/packages/native/lenke_engine.wasm

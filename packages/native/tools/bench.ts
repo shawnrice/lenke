@@ -51,10 +51,7 @@ const LIB = new URL(
   `../../../crates/lenke-engine/target/release/liblenke_engine.${LIB_EXTENSIONS[process.platform] ?? 'so'}`,
   import.meta.url,
 ).pathname;
-const WASM = new URL(
-  '../../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm',
-  import.meta.url,
-).pathname;
+const WASM = new URL('../lenke_engine.wasm', import.meta.url).pathname;
 
 const N = Number(process.env.BENCH_N ?? 200_000);
 const REPS = Number(process.env.BENCH_REPS ?? 5);

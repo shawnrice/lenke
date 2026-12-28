@@ -456,7 +456,7 @@ surprises you, check the timestamps:
 
 ```
 stat -c '%y %n' crates/lenke-engine/target/release/liblenke_engine.so \
-  crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm
+  packages/native/lenke_engine.wasm
 ```
 
 ### A plain `cargo build --release` clobbers the `.so` the fuzzers use

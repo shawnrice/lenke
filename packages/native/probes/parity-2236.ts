@@ -21,10 +21,7 @@ import { graphFromNdjson } from '../src/graph.js';
 
 const N = Number(process.env.N ?? 20000);
 
-const WASM = new URL(
-  '../../../crates/lenke-engine/target-wasm/wasm32-unknown-unknown/release/lenke_engine.wasm',
-  import.meta.url,
-).pathname;
+const WASM = new URL('../lenke_engine.wasm', import.meta.url).pathname;
 
 /* The bench's own `optionalDoc`: HALF the anchors have no out-edge, three edges each for the rest. */
 const optionalDoc = (() => {
