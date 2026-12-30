@@ -14,7 +14,8 @@
   "scripts": {
     "build": "bun build.ts",
     "test": "bun test",
-    "test:browser": "bun src/test/browser/run.ts"
+    "test:browser": "bun src/test/browser/run.ts",
+    "test:stress": "bun src/test/browser/stress.ts"
   },
   "dependencies": {
     "@lenke/errors": "workspace:*",

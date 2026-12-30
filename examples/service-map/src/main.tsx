@@ -21,15 +21,19 @@ const demo = {
   key: params.get('demoKey') ?? undefined,
   server: params.get('demoServer') ?? undefined,
 };
-const worker = new SharedWorker(new URL('../worker.ts', import.meta.url), {
-  type: 'module',
-  name: demo.key || demo.server ? `lenke-service-map#${JSON.stringify(demo)}` : 'lenke-service-map',
-});
+const startWorker = () =>
+  new SharedWorker(new URL('../worker.ts', import.meta.url), {
+    type: 'module',
+    name:
+      demo.key || demo.server ? `lenke-service-map#${JSON.stringify(demo)}` : 'lenke-service-map',
+  });
 
 // `connectSharedWorker` wires the port both ways AND installs the tab-side
 // lifecycle: a `bye` on pagehide (so the worker drops this tab's host instead of
 // re-running its standing queries forever) and a `replay()` on bfcache revival.
-const client: SyncClient = connectSharedWorker(worker);
+// It gets a function so that it can start the worker again: the browser runs the
+// worker in one of the tabs' processes, and a crash of that tab ends it for all.
+const client: SyncClient = connectSharedWorker(startWorker);
 
 // Epoch dependency tokens: the labels/props whose changes must re-run this
 // query. `cluster` is included because the query filters on it (`WHERE s.cluster

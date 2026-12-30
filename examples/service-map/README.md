@@ -105,7 +105,7 @@ One lenke store per origin, shared by every tab. It owns:
   drop, and makes the one call there is, `setStatus`: `apply` shows the change,
   `send` asks the server for it.
 - **One host per tab** — `serveSharedWorker` gives each tab its own, and closes it when
-  the tab goes away.
+  the tab goes away. If the worker itself dies, the tabs start it again.
 
 ### `server.ts` — the authoritative server
 

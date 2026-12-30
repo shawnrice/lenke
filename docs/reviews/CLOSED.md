@@ -134162,6 +134162,20 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3776: FIXED — a crashed tab could leave every other tab with old rows for good (`@lenke/sync`)
+
+`test:stress` (`src/test/browser/stress.ts`) is new: up to 30 tabs in a real browser on one SharedWorker, under a busy feed, that open, close, crash, reload and switch queries. It compares every row with the server's data.
+
+- **The worker dies with a tab.** Chromium runs it in the process of one of the tabs. After a crash of that one the others talked to nobody, showed their last rows and said nothing. Neither end gets a `close` event.
+  Each end now holds a Web Lock, which the browser releases when its owner dies. `connectSharedWorker(() => new SharedWorker(...))` makes a new worker, subscribes again, and ends open calls as `unconfirmed`.
+- **A tab that crashed was served forever.** The worker now sees its lock released.
+- **A tab that connects while the worker is dying** never learns its lock. It waits on the locks that workers hold at that moment, and otherwise tries again after 3, 6, 12 ... 30 s. Answered 15 ms after the death; with the timer alone 5 s.
+- **`connectionCount()` counted closed tabs.**
+
+Rejected: waiting on every held worker lock. Waiters hold it for a moment too, so 30 tabs sent each other around in circles, and the browser's main thread was too busy to open a file for 50 s. Only exclusive ones count.
+
+30 tabs with 5 queries each, 50 changes a second and a worker killed in each phase, Chromium. Wait of a small query, median / 95% / longest: 0.2 / 6 / 265 ms at 100,000 nodes, 0.6 / 34 / 610 ms at 300,000.
+
 ## Item 3775: BUILT — small reads after an edge change no longer rebuild the whole adjacency (Rust engine)
 
 The overlay was rebuilt over the 4th to 7th read after an edge change, whatever those reads were. With live queries skipped (item 3774) that rebuild was most of a round: 20 ms and more at 714,000 edges, for reads

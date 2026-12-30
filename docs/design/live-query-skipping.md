@@ -62,6 +62,8 @@ Every test here runs the skipped queries as well and compares.
 - **The store** (`live-random.test.ts`): writes of every kind, to plain and stacked graphs, with two stores over one graph and reads inside open transactions. 32,000 sessions, 1.9 million skips.
 - **The feed simulation** (`random.test.ts`): up to five tabs that open and close, with lost connections, restarts and failed calls. 24,000 sessions.
 
+- **A real browser** (`packages/sync/src/test/browser/stress.ts`): up to 30 tabs on one worker, in Chromium and Firefox.
+
 None was wrong, after the fixes above.
 
 ## Not done

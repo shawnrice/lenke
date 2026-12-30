@@ -11,7 +11,7 @@ const name = JSON.stringify({
   keyByte: Number(params.get('key') ?? 1),
 });
 const client: ReturnType<typeof createSyncClient> = connectSharedWorker(
-  new SharedWorker('/worker.js', { name, type: 'module' }),
+  () => new SharedWorker('/worker.js', { name, type: 'module' }),
 );
 const live = client.liveQuery('MATCH (t:Task) RETURN t.title AS title ORDER BY t.id LIMIT 5', {
   deps: ['Task', 'title', 'id'],

@@ -42,7 +42,7 @@ const boot = async () => {
   });
 };
 
-serveSharedWorker(boot()); // one host per tab, closed when the tab is
+serveSharedWorker(boot()); // one host per tab, closed when the tab is closed or crashes
 ```
 
 **UI side** — a client next to React:
@@ -50,8 +50,10 @@ serveSharedWorker(boot()); // one host per tab, closed when the tab is
 ```ts
 import { connectSharedWorker } from '@lenke/sync';
 
-const worker = new SharedWorker(new URL('./worker.ts', import.meta.url), { type: 'module' });
-const client = connectSharedWorker(worker);
+// A function, so that the tab can start the worker again if it dies.
+const client = connectSharedWorker(
+  () => new SharedWorker(new URL('./worker.ts', import.meta.url), { type: 'module' }),
+);
 
 // Standing query — pushed now and on every relevant change. `deps` must list
 // every label AND property key the query reads: `p.name` reads the `name` key,
@@ -64,7 +66,9 @@ const outcome = await client.run('rename', { id: '7', name: 'zoe' }).outcome;
 // { ok: true }, or { ok: false, reason, error } and the change is gone again
 ```
 
-That's the whole boundary. In React, use `useSyncExternalStore(live.subscribe, live.getSnapshot)`, or `useClientLiveQuery` from `@lenke/react`. The [`examples/service-map`](../../examples/service-map) app is all of it in a small working program, with its server.
+That's the whole boundary. The browser runs the worker in the process of one of the tabs, so when that tab crashes, the worker is gone for all of them. The others notice at once, start a new one from the saved copy and continue; a call without an outcome ends as `unconfirmed`.
+
+In React, use `useSyncExternalStore(live.subscribe, live.getSnapshot)`, or `useClientLiveQuery` from `@lenke/react`. The [`examples/service-map`](../../examples/service-map) app is all of it in a small working program, with its server.
 
 ## What the server must provide
 

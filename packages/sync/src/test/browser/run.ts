@@ -205,8 +205,8 @@ const until = async <T>(what: string, get: () => T | Promise<T>, expected: T): P
   assert.deepEqual(last, expected, what);
 };
 
-/** The files of all users, with their contents as text. */
-const files = (page: Page): Promise<Record<string, string>> =>
+/** Fails if the worker replaces a file at that moment. */
+const readFiles = (page: Page): Promise<Record<string, string>> =>
   page.evaluate(async () => {
     type Entries = { entries: () => AsyncIterable<[string, FileSystemHandle]> };
     const found: Record<string, string> = {};
@@ -224,6 +224,21 @@ const files = (page: Page): Promise<Record<string, string>> =>
 
     return found;
   });
+
+/** The files of all users, with their contents as text. */
+const files = async (page: Page): Promise<Record<string, string>> => {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await readFiles(page);
+    } catch (error) {
+      if (attempt === 10) {
+        throw error;
+      }
+
+      await Bun.sleep(20);
+    }
+  }
+};
 
 /** Wait for a save that began after now. */
 const nextSave = async (page: Page, act: () => unknown): Promise<void> => {
@@ -340,6 +355,30 @@ const scenarios: [string, () => Promise<void>][] = [
         async () => Object.keys(await files(ann).catch(() => ({}))).sort(),
         both.flatMap((dir) => [`lenke/${dir}/changes.lnkc`, `lenke/${dir}/data.lnkc`]).sort(),
       );
+    },
+  ],
+  [
+    'when the tab that runs the worker crashes, the others continue with a new worker',
+    async () => {
+      if (kind !== chromium) {
+        return; // the others have no page that crashes on request
+      }
+
+      await browser.close();
+      await launch();
+      const first = await open('ann');
+      await until('first', () => seen(first), online('unheard', 'while closed', 'guess'));
+      const second = await open('ann');
+      await until('second', () => seen(second), online('unheard', 'while closed', 'guess'));
+      await first.goto('chrome://crash').catch(() => {});
+      account('ann').rename('t3', 'after the crash');
+      await until(
+        'new worker',
+        () => seen(second),
+        online('unheard', 'while closed', 'after the crash'),
+      );
+      assert.deepEqual(await rename(second, 't3', 'guess'), { ok: true });
+      assert.equal(account('ann').copies, 1);
     },
   ],
   [
