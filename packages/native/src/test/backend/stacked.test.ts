@@ -577,6 +577,43 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     expect(() => store.begin(set('x'))).toThrow();
   });
 
+  test('base() with `notify: false` tells nobody until notify(), unless it fails', async () => {
+    for (const [, make] of builds) {
+      using store = createStore(createStackedGraph(await make()));
+      let told = 0;
+      const all = store.liveQuery('MATCH (n:T) RETURN n.id AS id ORDER BY n.id', { deps: null });
+      all.subscribe(() => {
+        told += 1;
+      });
+      const put = (id: string) =>
+        store.base((g) => g.put({ type: 'node', id, labels: ['T'], properties: {} }), {
+          notify: false,
+        });
+      put('a');
+      put('b');
+      expect([told, store.graph.vertexCount]).toEqual([0, 2]);
+      store.graph.notify();
+      expect([told, all.getSnapshot().length]).toEqual([1, 2]);
+
+      // A guess is told as ever, and brings what was not told before it.
+      put('c');
+      store.begin((tx) => tx.query("INSERT (:T {id: 'd'})"));
+      expect([told, all.getSnapshot().length]).toEqual([2, 4]);
+
+      // One that fails has rerun the guess all the same.
+      const before = store.version;
+      const bad = () =>
+        store.base(
+          () => {
+            throw new Error('no');
+          },
+          { notify: false },
+        );
+      expect(bad).toThrow('no');
+      expect([store.version === before, told]).toEqual([false, 3]);
+    }
+  });
+
   test('a subscriber that throws does not lose the transaction, or keep others from hearing', async () => {
     using store = createStore(await make());
     const reported: unknown[] = [];

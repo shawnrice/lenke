@@ -14,6 +14,7 @@ const rows = (cols: string[], data: unknown[][]): Uint8Array =>
 /** A fake graph whose `version`/`epoch` we drive, counting query + gremlin runs. */
 const fakeStore = () => {
   let version = 0;
+  let answer: string | undefined;
   const counts = { query: 0, gremlin: 0 };
   const backend: Backend = {
     abiVersion: 10,
@@ -63,7 +64,7 @@ const fakeStore = () => {
     queryJson: () => {
       counts.query += 1;
 
-      return JSON.stringify({ columns: ['n'], rows: [[counts.query]] });
+      return answer ?? JSON.stringify({ columns: ['n'], rows: [[counts.query]] });
     },
     queryRows: (h, q, p) => new TextEncoder().encode(backend.queryJson(h, q, p)),
     queryArrow: () => new Uint8Array(),
@@ -89,10 +90,53 @@ const fakeStore = () => {
     bump: () => {
       version += 1;
     },
+    /** What every query gives from now on. */
+    give: (columns: string[], data: unknown[][]) => {
+      version += 1;
+      answer = JSON.stringify({ columns, rows: data });
+    },
   };
 };
 
 describe('store live-query pool', () => {
+  test('a rerun keeps the array if the rows are the same, and only then', () => {
+    const { store, give, counts } = fakeStore();
+    const live = store.liveQuery('MATCH (a) RETURN a', { deps: null });
+    const row = [1, null, { id: 'x', tags: ['a', 'b'] }];
+    const abc = ['a', 'b', 'c'];
+    give(abc, [row, [2, 'z', {}]]);
+    let last = live.getSnapshot();
+    give(abc, [row, [2, 'z', {}]]);
+    expect(live.getSnapshot()).toBe(last);
+    expect(counts.query).toBe(2);
+
+    const others: [string[], unknown[][]][] = [
+      [abc, [row]],
+      [abc, [row, [2, 'z', {}], [3, 'z', {}]]],
+      [abc, [[2, 'z', {}], row]],
+      [abc, [row, [2, 'z', []]]],
+      [abc, [row, [2, 'z', null]]],
+      [abc, [row, ['2', 'z', null]]],
+      [abc, [[1, null, { id: 'x', tags: ['a', 'c'] }]]],
+      [abc, [[1, null, { id: 'x', tags: ['a'] }]]],
+      [abc, [[1, null, { id: 'x', tags: ['a'], more: null }]]],
+      [abc, [[1, null, { id: 'x', tags: ['a'], less: null }]]],
+      [['a', 'b', 'd'], [[1, null, { id: 'x', tags: ['a'], less: null }]]],
+      [['a', 'b', 'd'], [[1, null, { id: 'x', tags: ['a'] }]]],
+      [['a', 'b', 'd'], [[1, null, { tags: ['a'], id: 'x' }]]],
+      [abc, []],
+    ];
+
+    for (const [columns, data] of others) {
+      give(columns, data);
+      const now = live.getSnapshot();
+      expect(now).not.toBe(last);
+      const shown = data.map((cells) => cells.map((cell, i) => [columns[i], cell]));
+      expect(JSON.stringify(now.map((r) => Object.entries(r)))).toBe(JSON.stringify(shown));
+      last = now;
+    }
+  });
+
   test('identical live queries share one recompute and one cached array', () => {
     const { store, counts, bump } = fakeStore();
     const opts = { deps: ['Person'] };

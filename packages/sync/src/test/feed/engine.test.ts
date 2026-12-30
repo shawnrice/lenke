@@ -457,6 +457,89 @@ const setN = (
     expect([fired, t.engine.position]).toEqual([1, 60]);
   });
 
+  test('subscribers hear of the first change at once, then at most every 100 ms', async () => {
+    using t = await start({ position: 10 });
+    const told: number[] = [];
+    const n = t.store.liveQuery("MATCH (t:T {id: 'a'}) RETURN t.n AS n", { deps: null });
+    n.subscribe(() => told.push(Number(n.getSnapshot()[0].n)));
+    let position = 10;
+    const change = async (): Promise<void> => {
+      position += 1;
+      await t.send({
+        position,
+        changes: [{ op: 'put', ...node('a', { n: position }) }],
+      });
+    };
+    await change();
+    expect(told).toEqual([11]);
+
+    for (let i = 0; i < 9; i += 1) {
+      await change();
+    }
+
+    expect([told, t.rows()]).toEqual([[11], [{ id: 'a', n: 20 }]]); // the data is there already
+    await t.clock.advance(100);
+    expect(told).toEqual([11, 20]);
+    await change(); // the wait began again when the last ones were told
+    expect(told).toEqual([11, 20]);
+    await t.clock.advance(100);
+    expect(told).toEqual([11, 20, 21]);
+    await t.clock.advance(300);
+    expect(told).toEqual([11, 20, 21]); // nothing to tell
+    await change();
+    expect(told).toEqual([11, 20, 21, 22]);
+
+    // What was not told yet is told on closing.
+    await change();
+    t.engine.close();
+    await drain();
+    expect([told, t.clock.size]).toEqual([[11, 20, 21, 22, 23], 0]);
+  });
+
+  test('what was not told yet is told, also if the change after it does not fit', async () => {
+    using t = await start({ position: 10, fullCopy: () => new Promise(() => {}) });
+    const told: number[] = [];
+    const n = t.store.liveQuery("MATCH (t:T {id: 'a'}) RETURN t.n AS n", { deps: null });
+    n.subscribe(() => told.push(Number(n.getSnapshot()[0].n)));
+    const change = (position: number) =>
+      t.send({ position, changes: [{ op: 'put', ...node('a', { n: position }) }] });
+    await change(11);
+    await change(12);
+    const from = 'missing';
+    await t.send({
+      position: 13,
+      changes: [{ op: 'put', type: 'edge', id: 'e', from, to: 'a', labels: ['R'], properties: {} }],
+    });
+    expect([told, t.errors.length]).toEqual([[11], 1]);
+    await t.clock.advance(100);
+    expect(told).toEqual([11, 12]);
+  });
+
+  test("the user's own call does not wait for the others' changes to be told", async () => {
+    const call = manual();
+    using t = await start({
+      position: 10,
+      ndjson: JSON.stringify({ ...node('a', { n: 1 }), properties: { id: 'a', n: 1 } }),
+      calls: { set: { apply: (tx, value: number) => setN(tx, value), send: call.send } },
+    });
+    const told: number[] = [];
+    const n = t.store.liveQuery("MATCH (t:T {id: 'a'}) RETURN t.n AS n", { deps: null });
+    n.subscribe(() => told.push(Number(n.getSnapshot()[0].n)));
+    const change = (position: number, value: number) =>
+      t.send({ position, changes: [{ op: 'put', ...node('a', { n: value }) }] });
+    await change(11, 2);
+    await change(12, 3);
+    expect(told).toEqual([2]);
+    const outcome = t.engine.run('set', 9, { id: 'c1' });
+    expect(told).toEqual([2, 9]);
+    await drain();
+    call.sent[0].resolve({ position: 13 });
+    await t.clock.advance(1);
+    await change(13, 10); // the server made something else of it
+    expect(told).toEqual([2, 9, 10]);
+    expect(await outcome).toEqual({ ok: true });
+  });
+
   test('each way a call can end', async () => {
     const call = manual();
     using t = await start({

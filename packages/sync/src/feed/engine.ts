@@ -58,6 +58,11 @@ export type SyncEngineOptions = {
    * up on. Default 60,000.
    */
   saveInterval?: number;
+  /**
+   * Milliseconds between telling live queries of the server's changes, at the least. The first change after a quiet time is
+   * told at once, and so are the user's own calls. The data itself is always up to date. Default 100.
+   */
+  updateInterval?: number;
   /** Milliseconds a call waits for its answer, unless it sets its own `timeout`. Default 10,000. */
   callTimeout?: number;
   /** Milliseconds without a message before a connection counts as dead. Longer than two heartbeats. Default 30,000. */
@@ -113,7 +118,7 @@ class NeedsFullCopy extends Error {}
 export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
   const { store, timers = realTimers, onError = () => {} } = options;
   const { baseMs = 250, maxMs = 30_000 } = options.retry ?? {};
-  const { saveInterval = 60_000 } = options;
+  const { saveInterval = 60_000, updateInterval = 100 } = options;
   const read = { idleMs: options.idleTimeout ?? 30_000, timers };
 
   let { position } = options;
@@ -182,21 +187,61 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
     closing.abort(error);
   };
 
+  // ------------------------------------------------------------- telling live queries ---
+
+  /** Runs for a while after they were told. A change meanwhile is told when it ends. */
+  let toldTimer: unknown;
+  let untold = false;
+
+  const told = (): void => {
+    timers.clear(toldTimer);
+    toldTimer = undefined;
+    untold = false;
+
+    if (closing.signal.aborted) {
+      return;
+    }
+
+    toldTimer = timers.set(() => {
+      toldTimer = undefined;
+
+      if (untold) {
+        tell();
+      }
+    }, updateInterval);
+  };
+
+  const tell = (): void => {
+    told();
+    store.graph.notify();
+  };
+
   /** Write the base and move the position in one step, dropping the guesses whose effect is now in it. */
   const advance = (
     to: number,
     write: Parameters<StackedStore['base']>[0],
     settles = calls.settledBy(to),
   ): void => {
+    // The end of a call's guess and the news of its outcome belong together.
+    const now = toldTimer === undefined || settles.length > 0;
+
     store.base(
       (base) => {
         write(base);
         moves += 1;
         position = to; // last, so only if all of it was written, and before any subscriber looks
       },
-      { settles },
+      { settles, notify: false },
     );
+
     calls.forgetClosed();
+
+    // Only now: if the write failed, what was not told before it still is not.
+    if (now) {
+      tell();
+    } else {
+      untold = true;
+    }
   };
 
   // ------------------------------------------------------------------- saving ---
@@ -677,6 +722,12 @@ export const createSyncEngine = (options: SyncEngineOptions): SyncEngine => {
       );
       timers.clear(flushTimer);
       timers.clear(saveTimer);
+
+      if (untold) {
+        tell();
+      }
+
+      timers.clear(toldTimer);
       connected = false;
       next?.free();
       next = undefined;

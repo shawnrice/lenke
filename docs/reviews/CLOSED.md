@@ -134162,6 +134162,29 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3771: BUILT — live queries are told of the server's changes at most every 100 ms
+
+Each feed message told every live query, so 50 messages a second were 50 rounds of reruns. The engine now writes at once and tells later: `base(fn, { notify: false })`, then `graph.notify()`.
+The first change after a quiet time, a change that settles a call, and guesses are told at once. `updateInterval` sets the wait.
+
+wasm in node, one tab with 30 live queries over boards, counts, lists and dashboards; half the changes a task's status, 40% a run's progress, 10% a new run with two edges.
+Worker busy / longest wait of a small query, before and after items 3770 and 3771. **The after column was measured with a game running, which made everything about 25% slower**, so its gain is understated:
+
+| changes a second | 100k nodes before | after      | 300k nodes before | after       |
+| ---------------- | ----------------- | ---------- | ----------------- | ----------- |
+| 10               | 6% / 1 ms         | 9% / 3 ms  | 13% / 27 ms       | 16% / 38 ms |
+| 50               | 29% / 8 ms        | 17% / 1 ms | 61% / 32 ms       | 46% / 41 ms |
+| 200              | 69% / 13 ms       | 22% / 3 ms | 98% / 46 ms       | 59% / 40 ms |
+| 1,000            | 94% / 15 ms       | 23% / 1 ms | 98% / 47 ms       | 60% / 40 ms |
+
+- The random simulation found a bug in the first version: what was owed was forgotten when the next write failed, or did not move the graph's version, and a tab stayed out of date for good.
+- Where a round goes: writing a change is under 0.1 ms, the rest is rerunning. A new edge also makes the round rebuild the adjacency (8 -> 13 ms at 100k, 24 -> 43 ms at 300k).
+
+## Item 3770: BUILT — a live query that reruns and gives the same rows keeps its array, and sends nothing
+
+About 90% of the messages to a tab had nothing new in them, because a query reruns when anything with its labels or properties changes. The store compares the rows, so the
+host, the tab and React all do nothing. 796 -> 40 messages a second at 50 changes a second (item 3771 included). Comparing costs about 0.3 ms of a round of 9.5 ms.
+
 ## Item 3769: FIXED — in WebKit, a saved copy above 4 MB was written wrong
 
 `FileSystemWritableFileStream.write(view)` in WebKit 26.6 writes the whole buffer behind a typed array, not only the bytes in view. The saved copy was written as `subarray`s of 4 MB, so

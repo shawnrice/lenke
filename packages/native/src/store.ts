@@ -36,7 +36,7 @@ import { isolate, type StackedGraph, watchStack } from './stacked.js';
 export type LiveQuery<T = Row> = {
   /** Register a change callback; returns an unsubscribe function. */
   subscribe: (onChange: () => void) => () => void;
-  /** Current result — a stable reference until a relevant mutation occurs. */
+  /** Current result — the same array until a mutation gives other rows, or the same ones in another order. */
   getSnapshot: () => T[];
 };
 
@@ -120,6 +120,34 @@ const canonical = (v: unknown): string => {
     .sort()
     .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`)
     .join(',')}}`;
+};
+
+/** Whether two query results, which are JSON values, are the same. */
+const same = (a: unknown, b: unknown): boolean => {
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return Object.is(a, b);
+  }
+
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, i) => same(item, b[i]))
+    );
+  }
+
+  const keys = Object.keys(a);
+  const others = Object.keys(b);
+
+  return (
+    keys.length === others.length &&
+    keys.every(
+      (key, i) =>
+        key === others[i] &&
+        same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]),
+    )
+  );
 };
 
 export function createStore(graph: StackedGraph): StackedStore;
@@ -216,7 +244,13 @@ export function createStore(graph: RustGraph): Store {
     // newly-inserted data) — must re-throw on every subsequent read, not leave the cell
     // marked "seen" so the next same-version read silently returns stale rows.
     if (fingerprint !== cell.seenFingerprint) {
-      cell.cached = cell.run();
+      const result = cell.run();
+
+      // Most reruns find nothing new, because a dependency is as coarse as a label. Keeping the array tells everyone.
+      if (cell.seenFingerprint === -1 || !same(result, cell.cached)) {
+        cell.cached = result;
+      }
+
       cell.seenFingerprint = fingerprint;
     }
 

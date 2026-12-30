@@ -98,7 +98,7 @@ const engine = createSyncEngine({
 });
 ```
 
-With many nodes, name the labels that the first page needs: `createSavedCopy({ …, first: ['Project', 'Task'] })`. They are there first, and the rest is added in the background.
+With many nodes, name the labels that the first page needs: `createSavedCopy({ …, first: ['Epic', 'Task'] })`. They are there first, and the rest is added in the background.
 
 There is no unencrypted mode. The saved copy is a cache: if it cannot be used, the engine takes a full copy. The [README](../../packages/sync/README.md#keeping-the-data-in-the-browser) has the details, including several users on one computer.
 

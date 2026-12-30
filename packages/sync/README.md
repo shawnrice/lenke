@@ -136,6 +136,8 @@ Nothing is retried. A timeout says nothing about the connection, which may be fi
 
 **Connection.** While the feed is down, queries answer over the last data received and calls are refused with `E_OFFLINE`. `client.getStatus()` has `connected`, and `stopped` once the engine has given up. That happens when the server sends something this build does not know, usually because an old tab is open after a deploy, or when a full copy did not repair the data. Ask the user to reload.
 
+**Live queries.** The server's changes are in the graph as soon as they arrive, but live queries are told at most every `updateInterval` (100 ms), so a busy server does not rerun them for each change. The first change after a quiet time is told at once, and so is everything about the user's own calls. A query that reruns and gives the same rows sends nothing.
+
 ### What the server must provide
 
 The feed, one ordered log of changes to what this user can see:
@@ -157,7 +159,7 @@ Calls: one that succeeds returns a position that includes its effect, and one th
 
 ```ts
 const key = await importSnapshotKey(rawKey); // the user's own, delivered at sign-in
-const saved = createSavedCopy({ userId, key, version: '1', first: ['Project', 'Task'] });
+const saved = createSavedCopy({ userId, key, version: '1', first: ['Epic', 'Task'] });
 const { graph, position, rest, error } = await saved.load(backend);
 const engine = createSyncEngine({
   store: createStore(graph),
@@ -172,7 +174,7 @@ const engine = createSyncEngine({
 
 - **It is a cache.** If the main file is missing, damaged, or from another version, user or key, the graph is empty and the engine takes a full copy. `error` says why, for your logs. It never holds a guess.
 - **`first`** is optional: the labels to load before anything else, such as those of the first page. `load` returns once their nodes and the edges among them are there, and the engine adds the rest a few milliseconds at a time. Until it is all in:
-  - A live query that reads only those labels is `complete`. Every node in its pattern needs one of them: `(t:Task)-[:IN]->(p:Project)` is complete, while `(t:Task)-[:IN]->(p)` and a path of several hops are not. `graph.readsOnly(query, labels)` tells.
+  - A live query that reads only those labels is `complete`. Every node in its pattern needs one of them: `(t:Task)-[:PART_OF]->(e:Epic)` is complete, while `(t:Task)-[:PART_OF]->(e)` and a path of several hops are not. `graph.readsOnly(query, labels)` tells.
   - A one-shot query that reads more is answered when the rest is in, because its answer has no `complete` to say otherwise.
   - The engine is not connected yet, so calls are refused.
 - **When it saves:** right after a full copy, then at most once per `saveInterval` (a minute), and only if data changed. A save writes only the elements that changed, to a small second file. After more than 10,000 different ones it writes everything again. Nothing is compressed: the files would be half as large, and a start would take about half as long again. Closing the last tab does not save, because the browser ends the worker first. That costs a little catching up at the next start. A save that fails goes to `onError` and is tried again.
@@ -207,6 +209,8 @@ Long work is done a few milliseconds at a time, so that tabs are answered in bet
 | 50,000 missed changes, 0.1 s in all                     | 14 ms                        | 7 ms                         |
 | a start with `first`                                    | 18 ms                        | 39 ms                        |
 | a start without it                                      | 15 ms                        | 28 ms                        |
+
+Live queries, with one tab that has 30 of them open (boards, counts, lists and dashboards), in Node on the same desktop. Rerunning them all takes 8 ms at 100,000 nodes and 24 ms at 300,000, or 13 and 43 ms when edges were added. They rerun when any node changes in a label or property they read, so a busy server costs up to ten such rounds a second.
 
 A full copy needs memory for a second graph while it is written, and so does a save that writes everything.
 

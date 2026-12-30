@@ -95,7 +95,9 @@ class Simulation {
   /** What was found wrong where throwing would only have failed a call. */
   wrong: string[] = [];
   private names = 0;
-  private live!: ReturnType<SyncClient['liveQuery']>;
+  /** Since when the live query has had other rows than the graph. */
+  private behind: number | undefined;
+  live!: ReturnType<SyncClient['liveQuery']>;
 
   constructor(seed: number) {
     this.state = Math.imul(seed + 1, 2654435761) >>> 0 || 1;
@@ -164,6 +166,7 @@ class Simulation {
     this.client = createSyncClient({ send: (m) => host.receive(structuredClone(m)) });
     this.live = this.client.liveQuery(LIVE, { deps: ['T', 'id', 'n', 's'], key: 'id' });
     this.live.subscribe(() => {});
+    this.behind = undefined;
     this.made = [];
   }
 
@@ -564,7 +567,16 @@ class Simulation {
     expect(`${at}\n${shownGraph(graph)}`).toBe(`${at}\n${shownGraph(model.graph)}`);
 
     const snapshot = this.live.getSnapshot();
-    expect([at, snapshot.rows]).toEqual([at, graph.query(LIVE)]);
+
+    // They are told of the server's changes at most every 100 ms.
+    if (Bun.deepEquals(snapshot.rows, graph.query(LIVE))) {
+      this.behind = undefined;
+    } else {
+      this.count('rows not told yet');
+      this.behind ??= this.clock.now;
+      expect([at, this.clock.now - this.behind < 100]).toEqual([at, true]);
+    }
+
     expect([at, snapshot.complete]).toEqual([at, complete || this.begun !== undefined]);
     expect([at, this.client.getStatus()?.connected]).toEqual([at, connected]);
   }
@@ -606,7 +618,9 @@ class Simulation {
 
       const end = `seed ${seed}, settled`;
       await sim.settle();
+      await sim.clock.advance(100);
       sim.check(end);
+      expect([end, sim.live.getSnapshot().rows]).toEqual([end, sim.store.graph.query(LIVE)]);
       // No guess is left: what is shown is the base, and the base is the server's.
       expect([end, shownGraph(sim.store.graph)]).toEqual([end, shown(sim.server.view())]);
       // Nothing new is left unsaved once the interval has passed.
@@ -645,6 +659,7 @@ class Simulation {
         'a break in long work',
         'restart',
         'a guess hidden',
+        'rows not told yet',
         'sent together',
         'saved with guesses open',
         'saved the changes',

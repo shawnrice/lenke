@@ -74,7 +74,7 @@ export type ClientSnapshot = {
   values?: unknown[];
   /** False until the host has answered (and on error) — render skeletons, not lies. */
   complete: boolean;
-  /** Graph version at snapshot time, when known. */
+  /** Graph version when the rows or `complete` last changed, when known. */
   version?: number;
   /** Set when the host closed the subscription with an error. */
   error?: WireError;

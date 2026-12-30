@@ -156,11 +156,16 @@ export type StackedGraph = RustGraph & {
    * Write what the server said. `fn` sees and writes the base alone, in one transaction. On success the transactions in
    * `settles` are dropped, their real data being in the base now, and the rest are rerun on top. If `fn` throws, the
    * base and the transactions are as they were and the error is rethrown.
+   *
+   * With `notify: false` subscribers are not told of it, so that many small writes do not each rerun every live query. Call
+   * {@link notify} soon after. Until then a live query gives its old rows or the new ones, and other reads the new ones.
    */
   base: <T>(
     fn: (graph: BaseGraph) => T,
-    opts?: { settles?: Iterable<OpenTransaction> | undefined },
+    opts?: { settles?: Iterable<OpenTransaction> | undefined; notify?: boolean | undefined },
   ) => T;
+  /** Tell subscribers to look again, after `base` with `notify: false`. */
+  notify: () => void;
   /**
    * An independent, ordinary graph holding only the base: what a snapshot saves. A `light` one is made in about half the
    * time, because it has no indexes. Queries over it answer the same, but slower.
@@ -258,20 +263,28 @@ export const createStackedGraph = (
     }
   };
 
+  const notify = (): void => {
+    for (const listener of onChange) {
+      isolate(listener);
+    }
+  };
+
   /** Run one stack operation, then tell the watchers once, whether it succeeded or not, if anything a read sees moved. */
-  const changing = <T>(what: string, run: () => T): T => {
+  const changing = <T>(what: string, run: () => T, tell = true): T => {
     expectIdle(what);
     const before = graph.version;
+    let worked = false;
 
     try {
-      return run();
+      const result = run();
+      worked = true;
+
+      return result;
     } finally {
       phase = 'idle';
 
-      if (graph.version !== before) {
-        for (const notify of onChange) {
-          isolate(notify);
-        }
+      if (graph.version !== before && (tell || !worked)) {
+        notify();
       }
     }
   };
@@ -419,8 +432,8 @@ export const createStackedGraph = (
     return next;
   };
 
-  const base: StackedGraph['base'] = (fn, { settles } = {}) =>
-    changing('base()', () => {
+  const base: StackedGraph['base'] = (fn, { settles, notify: tell } = {}) => {
+    const run = (): ReturnType<typeof fn> => {
       const settling = tokensOf(settles);
 
       send({ op: 'baseBegin' });
@@ -451,7 +464,10 @@ export const createStackedGraph = (
 
         throw error;
       }
-    });
+    };
+
+    return changing('base()', run, tell);
+  };
 
   const copyAs = (baseOnly: boolean, light = false): RustGraph => {
     const copy = backend.graphClone(liveHandle(graph), light);
@@ -495,6 +511,7 @@ export const createStackedGraph = (
       ...Object.getOwnPropertyDescriptors({
         begin,
         base,
+        notify,
         nextBase,
         copyBase: ({ light }: { light?: boolean | undefined } = {}) => {
           expectIdle('copyBase()');

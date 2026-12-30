@@ -104,14 +104,17 @@ suite('@lenke/native reactive store', () => {
     store.graph.free();
   });
 
-  test('null deps recompute on any mutation (coarse, always-correct)', () => {
+  test('null deps follow any mutation, and rows that come out the same keep their array', () => {
     const store = newStore();
     const all = store.liveQuery('MATCH (n:P) RETURN n.name ORDER BY n.name', { deps: null });
     const before = all.getSnapshot();
     store.mutate((g) => g.query("MATCH (n:P) WHERE n.name = 'marko' SET n.age = 99"));
+    expect(all.getSnapshot()).toBe(before); // the names are unchanged
+    store.mutate((g) => g.query("MATCH (n:P) WHERE n.name = 'marko' SET n.name = 'mark'"));
     const after = all.getSnapshot();
-    expect(after).not.toBe(before); // null: any mutation invalidates
-    expect(after).toEqual(before); // ...but the names are unchanged
+    expect(after).not.toBe(before);
+    expect(after.length).toBe(before.length);
+    expect(after).not.toEqual(before);
     store.graph.free();
   });
 
