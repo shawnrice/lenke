@@ -48,6 +48,22 @@ fn pure_chain_width(plan: &Plan) -> Option<usize> {
 /// the hop, which defeats the `count(*)` degree-sum shortcut.
 const SEEK_MAX_FRACTION: f64 = 0.154;
 
+/// [`SEEK_MAX_FRACTION`] for reversing a pattern whose START node has a filter of its own (item 3772).
+/// That filter can shrink the forward walk to nothing, and the planner has no estimate for it, so the
+/// far end has to be nearly unique before the reversal is safe. 100,000 `A` and 100,000 `B` nodes,
+/// 1 / 3 / 10 edges a node, `(a:A)-[:T]->(b:B)`, projecting, forward -> reversed, in µs:
+///
+/// ```text
+///   far end   a.v <> 7 (99.9%)                      a.v < 1 (0.1%)
+///    0.05%    858->9   1835->17   5922->44          81->7     82->11    86->25
+///    0.5%     903->89  1951->162  6365->369         81->71    84->112   87->148
+///    2.5%     1023->398 2290->602 7580->1340        81->313   84->350   89->533
+///   15%       1770->2252 4505->3529 15370->11896    83->1744  88->2018  99->3106
+/// ```
+///
+/// At 0.5% the worst row loses 1.7x; at 2.5% it loses 6x, and at 15%, 31x.
+const FILTERED_START_MAX_FRACTION: f64 = 0.005;
+
 /// The same ceiling for a column whose SCAN is cheap (dictionary-encoded: a `u32` code
 /// compare). Item 407's curves, 200,000 nodes over 100 distinct values, the same query against
 /// stores differing only in whether the range index exists:
@@ -5188,24 +5204,47 @@ struct Hop {
     above: Option<Expr>,
 }
 
-/// Peel `Expand <- [Filter] <- Expand <- … <- Scan` into the seed's label and the hops
+/// The node a chain starts from: its `Scan`'s label, and a filter directly over that `Scan`.
+struct ChainSeed {
+    label: Option<String>,
+    /// Reads slot 0 only.
+    pred: Option<Expr>,
+}
+
+/// Peel `Expand <- [Filter] <- Expand <- … <- [Filter] <- Scan` into the seed and the hops
 /// in WRITTEN order (first hop first). `None` unless every level is a plain forward
 /// hop over the current frontier with no bound edge.
-fn peel_hops(plan: &Plan) -> Option<(Option<String>, Vec<Hop>)> {
+fn peel_hops(plan: &Plan) -> Option<(ChainSeed, Vec<Hop>)> {
     match plan {
-        Plan::Scan { label } => Some((label.clone(), Vec::new())),
+        Plan::Scan { label } => Some((
+            ChainSeed {
+                label: label.clone(),
+                pred: None,
+            },
+            Vec::new(),
+        )),
+        // The start node's own filter. It is here, and not above the hops, because pushdown puts
+        // it here; a filter that an index can serve is a seek by now and does not match (item 3772).
+        Plan::Filter { input, pred } if matches!(**input, Plan::Scan { .. }) => {
+            let (mut seed, hops) = peel_hops(input)?;
+            if !reads_only_slot(pred, 0) {
+                return None;
+            }
+            seed.pred = Some(pred.clone());
+            Some((seed, hops))
+        }
         Plan::Filter { input, pred } => {
             // An intermediate filter belongs to the hop below it, and may only read
             // that hop's endpoint — otherwise reversing moves it across a slot it
             // constrains.
-            let (label, mut hops) = peel_hops(input)?;
+            let (seed, mut hops) = peel_hops(input)?;
             let endpoint = hops.len();
             let last = hops.last_mut()?;
             if last.above.is_some() || !reads_only_slot(pred, endpoint) {
                 return None;
             }
             last.above = Some(pred.clone());
-            Some((label, hops))
+            Some((seed, hops))
         }
         Plan::Expand {
             input,
@@ -5215,7 +5254,7 @@ fn peel_hops(plan: &Plan) -> Option<(Option<String>, Vec<Hop>)> {
             bind_edge: false,
             double_loops: false,
         } => {
-            let (label, mut hops) = peel_hops(input)?;
+            let (seed, mut hops) = peel_hops(input)?;
             // The hop must extend the CURRENT frontier: slot `hops.len()` is the last
             // one appended, and slot 0 is the seed.
             if *from != hops.len() {
@@ -5226,7 +5265,7 @@ fn peel_hops(plan: &Plan) -> Option<(Option<String>, Vec<Hop>)> {
                 edge_label: edge_label.clone(),
                 above: None,
             });
-            Some((label, hops))
+            Some((seed, hops))
         }
         _ => None,
     }
@@ -5318,7 +5357,7 @@ fn split_chain(plan: Plan, at: usize) -> Option<(Plan, usize)> {
         Plan::Filter { input, pred } => (Some(pred), *input),
         other => (None, other),
     };
-    let (seed_label, hops) = peel_hops(&chain)?;
+    let (seed, hops) = peel_hops(&chain)?;
     let far = hops.len();
     if far == 0 || at == 0 || at > far {
         return None; // nothing to re-seed, or it is already the seed
@@ -5326,7 +5365,7 @@ fn split_chain(plan: Plan, at: usize) -> Option<(Plan, usize)> {
 
     // Every predicate the pattern carries, keyed by the ORIGINAL slot it reads. One slot
     // may carry at most one: two would need merging, and merging is not this rewrite's
-    // job.
+    // job. (The seed slot is the exception, below.)
     let mut by_slot: Vec<Option<Expr>> = (0..=far).map(|_| None).collect();
     if let Some(p) = top_pred {
         // A residual filter above the pattern must read exactly one slot, or the rename
@@ -5343,19 +5382,17 @@ fn split_chain(plan: Plan, at: usize) -> Option<(Plan, usize)> {
             }
         }
     }
-    if let Some(l) = seed_label {
-        // The original seed's label is just a predicate on slot 0; it travels with that
-        // slot like any other. (`peel_hops` declines a Filter directly over the `Scan`,
-        // so slot 0 cannot already be occupied — but a top-level filter reading slot 0
-        // could, and that is a decline rather than a merge.)
-        let lab = Expr::IsLabeled {
-            slot: 0,
-            labels: vec![l],
-        };
-        if by_slot[0].replace(lab).is_some() {
-            return None;
-        }
-    }
+    // The original seed's label and its own filter are just predicates on slot 0; they travel with
+    // that slot like any other. The label first: it is the cheaper test.
+    let label = seed.label.map(|l| Expr::IsLabeled {
+        slot: 0,
+        labels: vec![l],
+    });
+    let on_seed = [label, seed.pred, by_slot[0].take()]
+        .into_iter()
+        .flatten()
+        .reduce(|a, b| Expr::And(Box::new(a), Box::new(b)));
+    by_slot[0] = on_seed;
 
     // The pivot's own predicate becomes the seed, renamed onto slot 0.
     let pivot = by_slot[at].take()?;
@@ -5854,9 +5891,21 @@ const SEEK_FLOOR_NODES: usize = 4_096;
 /// that lifts onto the seed. That rule was never really about selectivity, but it
 /// correlates well enough, and keeping it means a parameterized query behaves exactly
 /// as it did before rather than silently losing orientation altogether.
-fn orient_is_worth_it(pred: &Expr, far: usize, idx: &dyn IndexOracle) -> bool {
+///
+/// `start_filtered`: the pattern's own start node has a filter, so reversing gives that up. The far end
+/// must then be measured, and far more selective ([`FILTERED_START_MAX_FRACTION`]); a graph too small for
+/// the choice to be measurable keeps the ordinary limit.
+fn orient_is_worth_it(
+    pred: &Expr,
+    far: usize,
+    start_filtered: bool,
+    idx: &dyn IndexOracle,
+) -> bool {
+    let small = idx.live_nodes().is_some_and(|n| n < SEEK_FLOOR_NODES);
     match seed_fraction_of(pred, idx) {
+        Some(frac) if start_filtered && !small => frac <= FILTERED_START_MAX_FRACTION,
         Some(frac) => frac <= SEEK_MAX_FRACTION,
+        None if start_filtered => false,
         None => reverse_slots(pred, far).is_some_and(|p| lift_seed_label(p).0.is_some()),
     }
 }
@@ -5996,8 +6045,13 @@ fn orient_scan(plan: &Plan, idx: &dyn IndexOracle) -> Option<(bool, usize)> {
 /// and the consumers above were renamed around a pattern that never moved — a half-applied
 /// rename, which is a silently wrong answer rather than a failure.
 fn best_pivot(pattern: &Plan, idx: &dyn IndexOracle) -> Option<usize> {
+    let chain = match pattern {
+        Plan::Filter { input, .. } => input.as_ref(),
+        other => other,
+    };
+    let start_filtered = peel_hops(chain).is_some_and(|(seed, _)| seed.pred.is_some());
     for (slot, p) in split_candidates(pattern) {
-        if !seedable(&p, idx) || !orient_is_worth_it(&p, slot, idx) {
+        if !seedable(&p, idx) || !orient_is_worth_it(&p, slot, start_filtered, idx) {
             continue;
         }
         if split_chain(pattern.clone(), slot).is_some() {

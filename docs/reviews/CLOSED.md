@@ -134162,6 +134162,14 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3772: BUILT — a filter on the start node no longer stops the planner from starting at the indexed end (Rust engine)
+
+`MATCH (t:Task)-[:ASSIGNED]->(u:Person {id: $id}) WHERE t.status <> 'done'` scanned every task, because the filter sits directly over the `Scan` and `peel_hops` refused that.
+It now travels with its node. 98,300 nodes, wasm in node: 0.81 -> 0.17 ms, against 0.14 for the pattern written from the person.
+
+- The planner cannot estimate the start's filter, so the far end must be at most 0.5% of the graph (`FILTERED_START_MAX_FRACTION`, with the measurements). With the ordinary 15.4% it lost up to 31x.
+- **Not taken:** a far end that cannot be measured (an unbound parameter), and a start that already seeks on a less selective index (`r.status = 'running'` against `t.id = 't1'`).
+
 ## Item 3771: BUILT — live queries are told of the server's changes at most every 100 ms
 
 Each feed message told every live query, so 50 messages a second were 50 rounds of reruns. The engine now writes at once and tells later: `base(fn, { notify: false })`, then `graph.notify()`.

@@ -4991,9 +4991,7 @@ fn the_multi_value_recognizer_pins_its_per_value_policy_directly() {
 /// A hand-built `n`-hop chain over a labelled `Scan`, with an optional predicate above each hop.
 ///
 /// Item 2586 builds these directly because the guards under test sit on shapes the ordinary
-/// pipeline does not hand to `split_chain`: predicate pushdown relocates a seed-slot filter below
-/// the `Scan`, where `peel_hops` declines it, and `split_candidates` never proposes an out-of-range
-/// pivot. A direct plan is the only way to reach them (rule lxxxix).
+/// pipeline does not hand to `split_chain`: `split_candidates` never proposes an out-of-range pivot. A direct plan is the only way to reach them (rule lxxxix).
 fn chain_plan(seed_label: Option<&str>, hops: usize, above: &[(usize, Expr)]) -> Plan {
     let mut out = Plan::Scan {
         label: seed_label.map(str::to_string),
@@ -5091,19 +5089,14 @@ fn the_interior_split_seeds_the_pivot_and_walks_both_ways() {
 }
 
 #[test]
-fn the_split_declines_an_out_of_range_pivot_and_a_contested_seed_slot() {
+fn the_split_declines_an_out_of_range_pivot_and_keeps_every_start_constraint() {
     /*
-     * Item 2586: two of `split_chain`'s guards are unreachable through the ordinary pipeline, so
-     * they are asserted against hand-built plans (rule lxxxix).
+     * Item 2586: `split_chain`'s bound is unreachable through the ordinary pipeline, so it is
+     * asserted against hand-built plans (rule lxxxix).
      *
      * The `at > far` bound is NOT a wrong-answer guard — `by_slot` is sized `far + 1`, so without
      * it `by_slot[at]` is an out-of-bounds index and the optimizer panics. `split_candidates` only
      * ever proposes `1..=far`, which is why the whole suite survives its removal.
-     *
-     * The seed-slot collision is the other: a predicate reading slot 0 occupies `by_slot[0]`, and
-     * the seed `Scan`'s own label wants that same entry. Overwriting either would silently drop a
-     * constraint, so the rewrite declines. Each refusal is paired with the accepting shape that
-     * makes it non-vacuous.
      */
     // One hop, a pivot predicate on slot 1: the shape that DOES split.
     let ok = chain_plan(None, 1, &[(1, gt(1, 5.0))]);
@@ -5125,28 +5118,130 @@ fn the_split_declines_an_out_of_range_pivot_and_a_contested_seed_slot() {
     assert!(split_chain(ok, 0).is_none(), "slot 0 is already the seed");
 
     /*
-     * The seed slot is contested: a top-level predicate reads slot 0 AND the `Scan` carries a
-     * label, which also belongs to slot 0. `split_chain` places the top predicate first, then finds
-     * `by_slot[0]` taken when it goes to add the label.
+     * Slot 0 is the one slot that can carry several constraints: the `Scan`'s label, a filter over the
+     * `Scan`, and a top-level predicate. All three travel with it (item 3772); losing one is a wrong
+     * answer.
      */
-    let contested = Plan::Filter {
-        input: Box::new(chain_plan(Some("L"), 1, &[(1, gt(1, 5.0))])),
+    let Plan::Expand {
+        from,
+        dir,
+        edge_label,
+        ..
+    } = chain_plan(Some("L"), 1, &[])
+    else {
+        panic!("a one-hop chain is an Expand");
+    };
+    let three = Plan::Filter {
+        input: Box::new(Plan::Filter {
+            input: Box::new(Plan::Expand {
+                input: Box::new(Plan::Filter {
+                    input: Box::new(Plan::Scan {
+                        label: Some("L".to_string()),
+                    }),
+                    pred: gt(0, 2.0),
+                }),
+                from,
+                dir,
+                edge_label,
+                bind_edge: false,
+                double_loops: false,
+            }),
+            pred: gt(1, 5.0),
+        }),
         pred: gt(0, 1.0),
     };
-    assert!(
-        split_chain(contested, 1).is_none(),
-        "a slot-0 predicate and the seed label cannot both occupy the seed slot"
-    );
-    // The SAME plan with no label on the `Scan` leaves slot 0 uncontested and splits — so the
-    // refusal above is about the collision, not about the extra predicate.
-    let free = Plan::Filter {
-        input: Box::new(chain_plan(None, 1, &[(1, gt(1, 5.0))])),
-        pred: gt(0, 1.0),
+    let (out, _) = split_chain(three, 1).expect("the start node's constraints merge");
+    let Plan::Filter { pred, .. } = out else {
+        panic!("the start node's constraints end up above the hop");
     };
-    assert!(
-        split_chain(free, 1).is_some(),
-        "control: without the label the slot-0 predicate is placeable"
+    let label = Expr::IsLabeled {
+        slot: 1,
+        labels: vec!["L".to_string()],
+    };
+    let and = |a: Expr, b: Expr| Expr::And(Box::new(a), Box::new(b));
+    assert_eq!(
+        format!("{pred:?}"),
+        format!("{:?}", and(and(label, gt(1, 2.0)), gt(1, 1.0)))
     );
+}
+
+/// `n` nodes `:L {v, k}`, one edge from each to a `:M {k}` node; `k` on the `M` side is `0..m`, each once.
+fn filtered_start_store(n: usize, m: usize) -> crate::store::Store {
+    let mut lines = Vec::new();
+    for i in 0..m {
+        lines.push(format!(
+            "{{\"id\":\"b{i}\",\"labels\":[\"M\"],\"props\":{{\"k\":{i}}}}}"
+        ));
+    }
+    for i in 0..n {
+        lines.push(format!(
+            "{{\"id\":\"a{i}\",\"labels\":[\"L\"],\"props\":{{\"v\":{}}}}}",
+            i % 3
+        ));
+    }
+    for i in 0..n {
+        lines.push(format!(
+            "{{\"from\":\"a{i}\",\"to\":\"b{}\",\"id\":\"e{i}\",\"labels\":[\"T\"],\"props\":{{}}}}",
+            i % m
+        ));
+    }
+    let mut st = crate::ndjson::from_ndjson(&lines.join("\n")).unwrap();
+    st.create_index("k");
+    st.create_range_index("k");
+    assert_eq!((st.live_node_count(), st.edge_count()), (n + m, n));
+    st
+}
+
+#[test]
+fn a_filter_on_the_start_node_does_not_stop_the_far_end_from_seeding() {
+    // Item 3772: "my open tasks". The filter cannot use an index, the far end can.
+    let route = |st: &crate::store::Store, q: &str| {
+        let plan = crate::opt::optimize_indexed(crate::gql::parse(q).unwrap(), st);
+        let out = run(&plan, st);
+        let d = format!("{plan:?}");
+        (d.contains("Seek"), format!("{:?}", out.rows[0][0]))
+    };
+    let count = |n: f64| format!("{:?}", Value::Num(n));
+
+    // 6,000 nodes, so the limit counts. b7 has 100 edges (a7, a1007, ...), a third of them with v = 0.
+    let big = filtered_start_store(5_000, 1_000);
+    let q = |far: &str| {
+        format!("MATCH (a:L)-[:T]->(b:M) WHERE a.v <> 0 AND {far} RETURN count(*) AS n")
+    };
+    let kept = |hit: &dyn Fn(usize) -> bool| {
+        (0..5_000).filter(|i| i % 3 != 0 && hit(i % 1_000)).count() as f64
+    };
+    assert_eq!(route(&big, &q("b.k = 7")), (true, count(kept(&|k| k == 7))));
+    // 20 of 6,000 nodes: inside the limit of 0.5%. 60 of 6,000: over it, though an unfiltered start
+    // still turns around there.
+    assert_eq!(
+        route(&big, &q("b.k < 20")),
+        (true, count(kept(&|k| k < 20)))
+    );
+    assert_eq!(
+        route(&big, &q("b.k < 60")),
+        (false, count(kept(&|k| k < 60)))
+    );
+    assert_eq!(
+        route(
+            &big,
+            "MATCH (a:L)-[:T]->(b:M) WHERE b.k < 60 RETURN count(*) AS n"
+        ),
+        (true, count(300.0))
+    );
+    // A bound the planner cannot measure is not worth the risk when the start has a filter.
+    let unbound = |filter: &str| {
+        let q = format!("MATCH (a:L)-[:T]->(b:M) WHERE {filter} b.k < $x RETURN count(*) AS n");
+        let plan = crate::gql::parse_prepared(&q).unwrap();
+        format!("{:?}", crate::opt::optimize_indexed(plan, &big)).contains("dir: In")
+    };
+    assert!(unbound(""), "control: with no filter the label decides");
+    assert!(!unbound("a.v <> 0 AND"));
+
+    // Too small for the choice to matter: the ordinary limit, 15.4%.
+    let small = filtered_start_store(200, 100);
+    let kept = (0..200).filter(|i| i % 3 != 0 && i % 100 < 6).count() as f64;
+    assert_eq!(route(&small, &q("b.k < 6")), (true, count(kept)));
 }
 
 #[test]
