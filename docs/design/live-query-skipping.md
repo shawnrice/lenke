@@ -1,10 +1,10 @@
 # Skipping live queries that a change cannot affect
 
-**Status: the engine's part is built (`crates/lenke-engine/src/watch.rs`, item 3773). The store does not use it yet, so live queries still rerun as before.**
+**Status: built and used by the store** (items 3773 and 3774). `graph.watch(query)` is the surface: `crates/lenke-engine/src/watch.rs` has the test, and `packages/native/src/store.ts` asks before it reruns a query.
 
 ## The problem
 
-A live query reruns when anything changes in a label, edge type or property it reads. One task's new status reruns every query that reads a task's status, and about 90% of those reruns give the same rows. They are no longer sent (item 3770) and happen at most ten times a second (item 3771), but each round still costs 8 ms at 100,000 nodes and 24 ms at 300,000, for 30 open queries.
+A live query was rerun when anything changed in a label, edge type or property it reads. One task's new status reran every query that reads a task's status, and about 90% of those reruns gave the same rows. They are no longer sent (item 3770) and happen at most ten times a second (item 3771), but a round of 30 open queries still cost 8 ms at 100,000 nodes and 24 ms at 300,000, and more with every tab.
 
 ## The test
 
@@ -17,22 +17,28 @@ A start is what the planner begins with: one project by its `id`, the runs that 
 
 Hops, `OPTIONAL` hops, several patterns, `UNION`, `EXISTS` and `COUNT { }` are understood, with any filter, grouping or order on top. Paths of variable length, algorithms, nested `CALL`s, functions that can read the clock, and footprints above 5,000 nodes are not. Those queries rerun on every change, as now. **Not understanding a query costs time and never gives a wrong answer.**
 
+## How the store uses it
+
+A query is watched right after it ran, for as long as someone subscribes to it. At the first read after a change the engine is asked once which queries are affected, and every other one is up to date. There is no notion of a round in this, so it does not matter how many tabs share a query, when each of them reads, or whether that is between two rounds or in the middle of a transaction.
+
+`deps` still come first: a query whose `deps` did not move is not rerun. A query that cannot be watched is asked about again after 1, 3, 7 ... 63 reruns, because refusing one for its size takes as long as finding that out.
+
 ## What it saves
 
-Measured with the prototype, before the engine's part was built. 30 queries, half the changes a task's status, 40% a run's progress, 10% a new run. Every skipped query was also run, and its rows had never changed. The machine was busy, so compare the columns with each other and not with other documents.
+Each tab has six queries of its own (a board, counts, open tasks, one task, its runs, a path of two edges) and all share four lists and counts over a whole label. Half the changes are a task's status, 40% a run's progress, 10% a new run with two edges. Wasm in Node on a desktop; the time is for telling all tabs once, which happens at most ten times a second.
 
-| nodes   | changes in a round | reruns       | rows really changed in | rerunning, ms | footprints, ms |
-| ------- | ------------------ | ------------ | ---------------------- | ------------- | -------------- |
-| 100,000 | 5                  | 30.0 -> 4.5  | 2.6                    | 11.6 -> 3.6   | 0.1            |
-| 100,000 | 20                 | 30.0 -> 6.6  | 5.5                    | 14.0 -> 4.6   | 0.3            |
-| 100,000 | 100                | 30.0 -> 10.1 | 7.4                    | 13.4 -> 6.8   | 1.2            |
-| 300,000 | 5                  | 30.0 -> 4.6  | 2.7                    | 36.7 -> 10.3  | 0.2            |
-| 300,000 | 20                 | 30.0 -> 6.7  | 5.4                    | 44.7 -> 13.4  | 0.9            |
-| 300,000 | 100                | 30.0 -> 10.1 | 7.4                    | 42.9 -> 20.4  | 4.8            |
+| tabs | changes | reruns    | 100,000 nodes, ms | 300,000 nodes, ms |
+| ---- | ------- | --------- | ----------------- | ----------------- |
+| 1    | 5       | 10 -> 3   | 2.8 -> 2.3        | 8 -> 7            |
+| 1    | 50      | 10 -> 4   | 7.5 -> 2.7        | 26 -> 7           |
+| 10   | 5       | 59 -> 4   | 7.7 -> 3.1        | 40 -> 9           |
+| 10   | 50      | 64 -> 9   | 14 -> 5           | 41 -> 13          |
+| 30   | 5       | 176 -> 4  | 19 -> 4           | 53 -> 11          |
+| 30   | 50      | 184 -> 20 | 27 -> 11          | 73 -> 25          |
+| 100  | 5       | 579 -> 9  | 57 -> 10          | 160 -> 20         |
+| 100  | 50      | 604 -> 61 | 69 -> 30          | 186 -> 68         |
 
-What is left is mostly two dashboard counts and one sorted list over a whole label. More tabs on different pages add queries of the kinds that are skipped.
-
-These changes never deleted, relabelled or moved anything, so the table does not show that the tests are right for those.
+What is left is the queries that did change, and those over a whole label, which nearly every round affects.
 
 ## What was hard
 
@@ -45,13 +51,23 @@ These changes never deleted, relabelled or moved anything, so the table does not
 - **Node numbers are reused.** A deleted node counts as touched, so a new node with its number does too.
 - **A result with a `LIMIT` and ties, or without an order,** may show other rows if it is rerun. Both are right answers, and a skipped query keeps the one it had.
 
-## Still to do
+- **A rollback brings back an old version number.** A query first read inside a transaction was not noted as compared at that version, so after the rollback nobody asked. The random test of the store found it.
+- **Fewer reruns exposed another cost.** Any four reads after a new edge rebuilt the sorted copy of all edges. Reads now count by how many edges they pass (item 3775).
 
-1. **The store**: watch a query after it ran, ask once a round which ones are affected, and mark the others as up to date. A query is one cell shared by several tabs, and may be read between two rounds.
-2. **Measure** what keeping footprints costs with 30 queries and 300,000 nodes, and set the limit of 5,000 from that. Counts over a whole large label and long lists without a filter will not be skipped.
-3. **The feed simulation** runs every skipped query too, and compares.
+## How it is tested
 
-The random test makes graphs, queries, writes, guesses, rollbacks and full copies, and runs every skipped query anyway. 30,000 graphs gave 1.2 million skips of a query that had rows, none of them wrong.
+Every test here runs the skipped queries as well and compares.
+
+- **The engine:** random graphs, queries, writes, guesses, rollbacks and full copies. 30,000 graphs, 1.2 million skips of a query that had rows.
+- **The store** (`live-random.test.ts`): writes of every kind, to plain and stacked graphs, with two stores over one graph and reads inside open transactions. 32,000 sessions, 1.9 million skips.
+- **The feed simulation** (`random.test.ts`): up to five tabs that open and close, with lost connections, restarts and failed calls. 24,000 sessions.
+
+None was wrong, after the fixes above.
+
+## Not done
+
+- A pattern that names its edge, `-[e:IN]->`, is not turned around by the planner, so its footprint can be a whole label.
+- The limit of 5,000 nodes. A larger footprint is hit by nearly every round anyway: with 5 changes among 100,000 nodes, one of 20,000 nodes is hit two times out of three.
 
 ## Rejected
 

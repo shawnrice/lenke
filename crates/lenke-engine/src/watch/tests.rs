@@ -563,3 +563,52 @@ fn the_command() {
         r#"{"ids":[1]}"#
     );
 }
+
+#[test]
+fn how_much_of_the_edges_a_query_passes() {
+    // 100 nodes in a ring of :R, a hub `n0` with an :S edge from each of the others, and an index on `id`.
+    let mut st = stacked();
+    let nodes: Vec<String> = (0..100).map(|i| format!("(:N {{id: 'n{i}'}})")).collect();
+    base(&mut st, &format!("INSERT {}", nodes.join(", ")));
+    for i in 0..100 {
+        let j = (i + 1) % 100;
+        base(
+            &mut st,
+            &format!("MATCH (a:N {{id: 'n{i}'}}), (b:N {{id: 'n{j}'}}) INSERT (a)-[:R]->(b)"),
+        );
+        base(
+            &mut st,
+            &format!("MATCH (a:N {{id: 'n{i}'}}), (b:N {{id: 'n0'}}) INSERT (a)-[:S]->(b)"),
+        );
+    }
+    let share = |text: &str| share_of_edges(&st, &crate::opt::optimize_indexed(plan(text), &st));
+    let near = |text: &str, edges: f64| {
+        let got = share(text) * 200.0;
+        assert!((got - edges).abs() < 1e-6, "{text}: {got} edges");
+    };
+    near("MATCH (a:N {id: 'n5'}) RETURN a.id AS id", 0.0);
+    near("MATCH (a:N) RETURN count(*) AS n", 0.0);
+    near("MATCH (a:N {id: 'n5'})-[:R]->(b) RETURN b.id AS id", 2.0);
+    near("MATCH (a:N {id: 'n5'})<-[:R]-(b) RETURN b.id AS id", 1.0);
+    near("MATCH (a:N {id: 'n5'})-[:R]-(b) RETURN b.id AS id", 3.0);
+    // The hub passes the edges of the other type as well.
+    near("MATCH (a:N {id: 'n0'})<-[:R]-(b) RETURN b.id AS id", 101.0);
+    // Half of the two are :R, so one node is landed on, with two edges as the average has.
+    near(
+        "MATCH (a:N {id: 'n5'})-[:R]->(b)-[:R]->(c) RETURN c.id AS id",
+        4.0,
+    );
+    near(
+        "MATCH (a:N {id: 'n5'}) WHERE EXISTS { (a)-[:R]->() } RETURN a.id AS id",
+        2.0,
+    );
+    for whole in [
+        "MATCH (a:N)-[:R]->(b) RETURN count(*) AS n",
+        // Not all nodes pass, but only a scan can tell.
+        "MATCH (a:N)-[:R]->(b) WHERE a.id <> 'n0' RETURN b.id AS id",
+        "MATCH (a:N {id: 'n5'})-[:R]->{1,3}(b) RETURN count(*) AS n",
+        "g.E().count()",
+    ] {
+        assert_eq!(share(whole), 1.0, "{whole}");
+    }
+}

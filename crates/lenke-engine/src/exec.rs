@@ -708,6 +708,8 @@ pub fn run_query(plan: Plan, store: &mut Store) -> Result<Executed, String> {
         enforce_read_only(store)?;
         execute(&plan, store).map(Executed::Rows)
     } else {
+        // Before the read, because it can borrow from what this replaces.
+        store.rearm_before(&plan);
         Ok(Executed::Read(plan))
     }
 }

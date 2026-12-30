@@ -322,7 +322,7 @@ fn rearm_if_warranted_rebuilds_only_after_enough_stale_reads_and_a_write_resets(
         assert!(st.csr_fresh, "re-arming a fresh overlay changes nothing");
         assert_eq!(
             st.stale_reads(),
-            0,
+            0.0,
             "a FRESH overlay must count no stale reads"
         );
     }
@@ -5060,4 +5060,59 @@ fn labels_and_deletes_move_the_epoch_of_every_token_they_touch() {
         write(&mut st, a, b, e);
         assert_eq!(moved(&st), *want, "case {i}, outside a transaction");
     }
+}
+
+/// Reads that pass few edges do not rebuild the overlay after a write, and ones that pass many do, together (item 3775).
+#[test]
+fn only_reads_that_pass_many_edges_bring_the_overlay_back() {
+    let mut b = Builder::default();
+    for i in 0..200 {
+        b.node(&["N"], &[("k", Value::Num(f64::from(i)))]);
+    }
+    for i in 0..200u32 {
+        b.edge(i, (i + 1) % 200, "R");
+        b.edge(i, 0, "S");
+    }
+    let mut st = b.build();
+    st.create_index("k");
+    let read = |st: &mut Store, text: &str| {
+        let plan = crate::gql::parse(text).unwrap();
+        let crate::exec::Executed::Read(plan) = crate::exec::run_query(plan, st).unwrap() else {
+            panic!("{text} writes");
+        };
+        crate::exec::try_run(&plan, st).unwrap().rows.len()
+    };
+    let reads_until_fresh = |st: &mut Store, text: &str| {
+        (1..=100).find(|_| {
+            read(st, text);
+            st.csr_fresh
+        })
+    };
+    st.add_edge(0, 1, "R");
+    assert_eq!(
+        reads_until_fresh(&mut st, "MATCH (a:N) WHERE a.k = 5 RETURN a.k AS k"),
+        None
+    );
+    // Two of the 401 edges each time.
+    assert_eq!(
+        reads_until_fresh(
+            &mut st,
+            "MATCH (a:N)-[:R]->(b) WHERE a.k = 5 RETURN b.k AS k"
+        ),
+        None
+    );
+    // The hub, with half of them.
+    st.add_edge(0, 1, "R");
+    assert_eq!(
+        reads_until_fresh(
+            &mut st,
+            "MATCH (a:N)<-[:R]-(b) WHERE a.k = 0 RETURN b.k AS k"
+        ),
+        Some(8)
+    );
+    st.add_edge(0, 1, "R");
+    assert_eq!(
+        reads_until_fresh(&mut st, "MATCH (a:N)-[:R]->(b) RETURN b.k AS k"),
+        Some(4)
+    );
 }

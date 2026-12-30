@@ -1440,8 +1440,11 @@ pub struct Store {
     /// loud failure instead of a silently wrong count (item 1117 enumerated nine such sites, two
     /// of them moving a whole `Vec` rather than an entry).
     etype_counts: Vec<usize>,
-    /// Reads served since the overlay went stale, for [`Self::rearm_if_warranted`].
-    stale_reads: usize,
+    /// Reads served since the overlay went stale, for [`Self::rearm_before`]. One that passes a tenth of the edges is a
+    /// tenth of a read.
+    stale_reads: f64,
+    /// The steps of [`Self::rebuild_csr_step`] that are done.
+    rebuilt_steps: usize,
     /// Per-type SELF-LOOP count, computed on demand and dropped by `invalidate_csr` — item 1155.
     ///
     /// `None` means stale. Lazy rather than MAINTAINED, and that is the whole design decision: a
@@ -1817,7 +1820,8 @@ impl Store {
             etype_ids: self.etype_ids.clone(),
             etype_counts: self.etype_counts.clone(),
             // Without the overlay, the steps that were done are not.
-            stale_reads: if light { 0 } else { self.stale_reads },
+            stale_reads: if light { 0.0 } else { self.stale_reads },
+            rebuilt_steps: if light { 0 } else { self.rebuilt_steps },
             // A CLONE DROPS THE CACHE rather than copying it (item 1155). Copying would be
             // correct, since a clone's adjacency is identical, but `None` is correct too and
             // cannot be wrong if the clone diverges — and this is the explicit-field `Clone`
@@ -2214,7 +2218,7 @@ impl Store {
     /// mutant SURVIVED until this existed. The rule this follows is the one the audit records as
     /// "a perf gate needs its own test".
     #[cfg(test)]
-    pub(crate) fn stale_reads(&self) -> usize {
+    pub(crate) fn stale_reads(&self) -> f64 {
         self.stale_reads
     }
 
@@ -2497,7 +2501,8 @@ impl Store {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // Reads since THIS write, not since the last rebuild — a fresh write restarts the count,
         // so a steady stream of small writes never accumulates its way to a rebuild.
-        self.stale_reads = 0;
+        self.stale_reads = 0.0;
+        self.rebuilt_steps = 0;
     }
 
     /// Re-arm the CSR overlay once enough reads have been served on a stale one.
@@ -2517,22 +2522,41 @@ impl Store {
     /// `out_typed_csr`/`out_typed_flat`, which take `&self` and return borrows into the very `Vec`s
     /// a rebuild replaces. This runs at the QUERY BOUNDARY, where the caller already holds `&mut`,
     /// before any accessor has handed out a borrow.
-    pub fn rearm_if_warranted(&mut self) {
+    ///
+    /// Those reads were of a whole edge type. One that seeks a node and walks its few edges gains next to nothing, so
+    /// [`crate::watch::share_of_edges`] says how much of a read it is (item 3775). A host with many such reads after each
+    /// write rebuilt everything for them each time: 20 ms and more at 700,000 edges.
+    ///
+    /// Algorithms do not ask for it. They pass every edge whatever its type, so they gain nothing (item 1166).
+    pub(crate) fn rearm_before(&mut self, plan: &crate::ir::Plan) {
+        if !self.csr_fresh && !self.csr_disabled {
+            self.rearm_after(crate::watch::share_of_edges(self, plan));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rearm_if_warranted(&mut self) {
+        self.rearm_after(1.0);
+    }
+
+    /// Count a read, `share` of a whole one.
+    fn rearm_after(&mut self, share: f64) {
         /// Reads on a stale overlay before a rebuild pays for itself (item 1121: break-even
         /// 1.97-2.23).
-        const REARM_AFTER: usize = 4;
+        const REARM_AFTER: f64 = 4.0;
         /// With this many edges a rebuild takes 5 ms or more in wasm, which a host's other work would wait for.
         const STEPWISE_FROM: usize = 100_000;
 
-        if self.csr_fresh || self.csr_disabled {
+        if self.csr_fresh || self.csr_disabled || share == 0.0 {
             return;
         }
 
-        self.stale_reads += 1;
+        self.stale_reads += share;
 
         if self.stale_reads >= REARM_AFTER && self.edge_ext.len() >= STEPWISE_FROM {
             // One step a read. A write in between starts the count again, and so the steps.
-            self.rebuild_csr_step(self.stale_reads - REARM_AFTER);
+            self.rebuild_csr_step(self.rebuilt_steps);
+            self.rebuilt_steps += 1;
         } else if self.stale_reads >= REARM_AFTER {
             self.rebuild_csr();
             // NO reset here, and its absence is deliberate: a mutant that ADDED one survived, which
@@ -8205,7 +8229,8 @@ impl Builder {
             min_label_cache: std::sync::RwLock::default(),
             etype_ids: self.etype_ids,
             etype_counts,
-            stale_reads: 0,
+            stale_reads: 0.0,
+            rebuilt_steps: 0,
             etype_loops: std::sync::RwLock::new(None),
             last_version: 0,
             edge_delete_version: 0,

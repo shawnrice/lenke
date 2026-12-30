@@ -58,6 +58,8 @@ struct Start {
     ext_ids: Option<Vec<String>>,
     /// They read slot 0 only.
     tests: Vec<Expr>,
+    /// Whether an index finds them, and no scan.
+    seek: bool,
 }
 
 struct Hop {
@@ -87,6 +89,7 @@ impl Shape {
         let seek = |label: &Option<String>, tests: Vec<Expr>| Start {
             label: label.clone(),
             ext_ids: None,
+            seek: !tests.is_empty(),
             tests,
         };
         let bound = |key: &str, op: CompareOp, value: &Value| Expr::Compare {
@@ -117,6 +120,7 @@ impl Shape {
             Plan::NodeSeed { ext_ids, label, .. } => {
                 let mut start = seek(label, Vec::new());
                 start.ext_ids = Some(ext_ids.clone());
+                start.seek = true;
                 self.start(start)
             }
             Plan::Filter { input, pred } => {
@@ -435,6 +439,56 @@ fn visit(store: &Store, shape: &Shape) -> Option<Vec<u32>> {
     let mut all: Vec<u32> = all.into_iter().collect();
     all.sort_unstable();
     Some(all)
+}
+
+/// Which part of the graph's edges the query of `plan` passes on its way, from 0 to 1: how much it can gain from having
+/// them sorted by type. 1 for a query that is not understood or starts from a scan.
+pub(crate) fn share_of_edges(store: &Store, plan: &Plan) -> f64 {
+    let mut shape = Shape::default();
+    if shape.slots(plan, &[]).is_none() {
+        return 1.0;
+    }
+    let edges = store.live_edge_count().max(1) as f64;
+    let nodes = store.live_node_count().max(1) as f64;
+    let mut passed = 0.0;
+    // The edges out of and into the nodes of each set: counted for a start, and by the average degree after a hop.
+    let mut sets: Vec<Option<[f64; 2]>> = Vec::new();
+    for set in &shape.sets {
+        let found = match set {
+            Set::Start(start) if start.seek => start.find(store, None).map(|found| {
+                let out: usize = found.iter().map(|&n| store.out(n).len()).sum();
+                let inc: usize = found.iter().map(|&n| store.inc(n).len()).sum();
+                [out as f64, inc as f64]
+            }),
+            Set::Start(_) => None,
+            Set::Hop(hop) => {
+                let Some([out, inc]) = sets[hop.from] else {
+                    return 1.0;
+                };
+                let walked = match hop.dir {
+                    Dir::Out => out,
+                    Dir::In => inc,
+                    Dir::Both => out + inc,
+                };
+                passed += walked;
+                let of_type: usize = hop
+                    .edge_label
+                    .iter()
+                    .filter_map(|t| store.etype_id(t))
+                    .map(|t| store.live_etype_count(t))
+                    .sum();
+                let kept = if hop.edge_label.is_empty() {
+                    1.0
+                } else {
+                    of_type as f64 / edges
+                };
+                let landed = (walked * kept).min(nodes);
+                Some([landed * edges / nodes; 2])
+            }
+        };
+        sets.push(found);
+    }
+    (passed / edges).min(1.0)
 }
 
 impl Start {

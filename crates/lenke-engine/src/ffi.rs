@@ -624,12 +624,6 @@ pub unsafe extern "C" fn lnk_query(
         crate::ffi_error::set("E_FFI", "null store handle or non-UTF-8 query");
         return std::ptr::null_mut();
     };
-    // RE-ARM THE CSR OVERLAY if enough reads have been served on a stale one (item 1122). The
-    // query boundary is the only place this can happen: the read accessors take `&self` and hand
-    // out borrows into the arrays a rebuild replaces, which is why item 851 excluded a lazy
-    // rebuild inside them — here the mutable borrow is already held and nothing has been lent out.
-    // A no-op when the overlay is fresh, when the cache is disabled, and until the threshold.
-    store.rearm_if_warranted();
     // Decode the JSON params object (`{"name": value, …}`); null / empty = none.
     let params = if p_ptr.is_null() || p_len == 0 {
         Vec::new()
@@ -671,10 +665,10 @@ pub unsafe extern "C" fn lnk_query(
         // abort / wasm trap (the exec below is already guarded).
         let max_depth = store.limits().operator_chain as usize;
         let plan = match guarded(|| {
-            Ok(crate::opt::optimize_indexed(
-                crate::parse_cache::parse_for_run(q, &params, max_depth)?,
-                store,
-            ))
+            let plan = crate::parse_cache::parse_for_run(q, &params, max_depth)?;
+            let plan = crate::opt::optimize_indexed(plan, store);
+            store.rearm_before(&plan);
+            Ok(plan)
         }) {
             Ok(plan) => plan,
             Err(e) => {
@@ -1155,34 +1149,6 @@ pub unsafe extern "C" fn lnk_command(
                 crate::ffi_error::set("E_MISSING_PARAMETER", &e);
                 return std::ptr::null_mut();
             }
-            // RE-ARM THE CSR OVERLAY, exactly as `lnk_query` does (item 1128 closing item 1127's
-            // gap). This is a full query path — clone, bind, optimize, execute — and it was the one
-            // query surface item 1122's hook missed, so a host serving reads through PREPARED
-            // statements got none of its 1.68x/2.74x. Both probes behind 1122 drive `g.query(…)`,
-            // which is `lnk_query`, so no benchmark could have caught it.
-            //
-            // NOT widened to the rest of `lnk_command`, and item 1166 MEASURED why rather than
-            // leaving it open. A re-arm would be safe on the algo surface (taken while `&mut` is
-            // held, before `algo.rs` takes `&Store` under the rayon pool) — it is simply worth
-            // nothing. One store driven through the states, 200k nodes at degree 4, PageRank x10,
-            // min of 7, three rounds:
-            //
-            //     A FRESH 30.9/28.4/28.8    B STALE 34.4/34.4/34.7
-            //     C REBUILT 34.5/34.0/34.2  D STALE AGAIN 34.5/34.5/34.3
-            //     one rebuild_csr: 23.8-25.1 ms      degree control: 0.99x flat
-            //
-            // B == C == D: fresh and stale are INDISTINGUISHABLE, and C-vs-D differ in nothing but
-            // `csr_fresh`. Only A — the first measurement on a freshly built store — is faster,
-            // and a rebuild does not get back to it, so that gap is not staleness. Meanwhile a
-            // rebuild costs ~80% of the PageRank it would precede.
-            //
-            // THE REASON, which generalizes to the next consumer: the up-to-24x cliff is a
-            // TYPED-PARTITION effect (fresh, `out_typed_flat` scans one type's partition; stale,
-            // the hop walks every edge and filters). An algorithm sweeps every edge by
-            // construction, so it has no partition to lose — only the flat CSR's locality, which
-            // is immaterial against its own arithmetic. A read that is not TYPE-SELECTIVE should
-            // not be expected to recover anything from a re-arm.
-            store.rearm_if_warranted();
             let plan = crate::opt::optimize_indexed(plan, store);
             // JSON rows (default) or an Arrow carrier (raw ARW1 / IPC), so a prepared
             // statement has the same output surface as `lnk_query`. Route through the

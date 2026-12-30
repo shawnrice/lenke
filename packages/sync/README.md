@@ -210,7 +210,7 @@ Long work is done a few milliseconds at a time, so that tabs are answered in bet
 | a start with `first`                                    | 18 ms                        | 39 ms                        |
 | a start without it                                      | 15 ms                        | 28 ms                        |
 
-Live queries, with one tab that has 30 of them open (boards, counts, lists and dashboards), in Node on the same desktop. Rerunning them all takes 8 ms at 100,000 nodes and 24 ms at 300,000, or 13 and 43 ms when edges were added. They rerun when any node changes in a label or property they read, so a busy server costs up to ten such rounds a second.
+Telling live queries of 50 changes at once, which happens at most ten times a second, in Node on the same desktop: with 10 tabs and 64 different queries 5 ms at 100,000 nodes and 13 ms at 300,000, and with 100 tabs and 604 queries 30 and 68 ms. Most of it is the queries whose rows did change. [More numbers](../../docs/design/live-query-skipping.md#what-it-saves).
 
 A full copy needs memory for a second graph while it is written, and so does a save that writes everything.
 

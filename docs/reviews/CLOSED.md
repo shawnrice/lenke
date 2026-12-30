@@ -134162,6 +134162,27 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3775: BUILT — small reads after an edge change no longer rebuild the whole adjacency (Rust engine)
+
+The overlay was rebuilt over the 4th to 7th read after an edge change, whatever those reads were. With live queries skipped (item 3774) that rebuild was most of a round: 20 ms and more at 714,000 edges, for reads
+of a few nodes each. `rearm_before(plan)` now counts a read as the share of the edges it passes (`watch::share_of_edges`): 1 from a scan as before, 0 without a hop, and for a seek the real degree of its nodes, so
+a hub still counts. The count is asked in `exec::run_query`, after planning, and no longer in each entry point.
+
+Tabs as in item 3774, 300k nodes, wasm in node, two runs of each, alternating. Median / longest round in ms:
+
+| tabs, changes | before  | after   |
+| ------------- | ------- | ------- |
+| 1, 5          | 9 / 25  | 7 / 9   |
+| 1, 50         | 9 / 20  | 8 / 10  |
+| 10, 5         | 8 / 29  | 9 / 11  |
+| 10, 50        | 33 / 39 | 15 / 20 |
+| 100, 5        | 20 / 43 | 19 / 25 |
+| 100, 50       | 86 / 92 | 69 / 73 |
+
+- All 30 queries of item 3771 rerun after a new edge: 34 -> 20 ms. The scans among them now stay on the slow path (open tasks per project 3.5 -> 5.3 ms), because there are fewer than 4 a round.
+- Small reads with a stale overlay, 4,000 after each write: 5.1 -> 4.7 us a hop. Weighing a read costs less than its part of a rebuild did.
+- 11 mutants, all caught, one only after a test was added. The seven fuzzers pass.
+
 ## Item 3774: BUILT — a live query that a change cannot affect is not run again
 
 `graph.watch(query)` tells whether a query is still current, and the store asks that before it reruns one whose `deps` moved. The engine is asked once per version, at the first read
@@ -134219,7 +134240,7 @@ Worker busy / longest wait of a small query, before and after items 3770 and 377
 | 1,000            | 94% / 15 ms       | 23% / 1 ms | 98% / 47 ms       | 60% / 40 ms |
 
 - The random simulation found a bug in the first version: what was owed was forgotten when the next write failed, or did not move the graph's version, and a tab stayed out of date for good.
-- Where a round goes: writing a change is under 0.1 ms, the rest is rerunning. A new edge also makes the round rebuild the adjacency (8 -> 13 ms at 100k, 24 -> 43 ms at 300k).
+- Where a round goes: writing a change is under 0.1 ms, the rest is rerunning. ~~A new edge also makes the round rebuild the adjacency (8 -> 13 ms at 100k, 24 -> 43 ms at 300k).~~ Items 3774 and 3775.
 
 ## Item 3770: BUILT — a live query that reruns and gives the same rows keeps its array, and sends nothing
 
