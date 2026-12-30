@@ -487,6 +487,28 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     expect(all(part)).toEqual(all(now));
   });
 
+  test('watch()', async () => {
+    const g = await make();
+    const status = 'MATCH (t:Task {id: $id}) RETURN t.status AS s';
+    const params = (id: string) => ({ params: { id } });
+    const [one, two] = ['t1', 't2'].map((id) => g.watch(status, params(id)));
+    const traversal = g.watch("g.V('t2').values('status')", { lang: 'gremlin' });
+    const now = (): (boolean | undefined)[] => [one, two, traversal].map((w) => w?.current);
+    expect(now()).toEqual([true, true, true]);
+    const guess = g.begin((tx) => tx.query("MATCH (t:Task {id: 't1'}) SET t.status = 'done'"));
+    expect(now()).toEqual([false, true, true]);
+    guess.rollback();
+    expect(now()).toEqual([false, true, true]);
+    expect(g.watch(status, params('t1'))?.current).toBe(true);
+    two?.stop();
+    expect(now()).toEqual([false, false, true]);
+    expect(g.watch('MATCH (t:Task) WHERE t.due < CURRENT_DATE RETURN t.id')).toBeUndefined();
+    expect(code(() => g.watch('MATCH (t:Task'))).toBe('E_INVALID_VALUE');
+    // The next graph may get the memory of this one.
+    g.free();
+    traversal?.stop();
+  });
+
   test('readsOnly()', async () => {
     using g = await make();
     expect([

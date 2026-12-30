@@ -422,6 +422,7 @@ fn every_implemented_command_rejects_a_missing_payload_rather_than_reporting_uni
         "next_blocks",
         "stack",
         "reads_only",
+        "watch",
     ];
 
     for name in names {

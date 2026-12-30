@@ -1,12 +1,13 @@
 // Runs the feed engine against a simulated server under random calls, failures, timeouts, other people's edits, lost
 // connections, trimmed logs and restarts. After every step the base must be exactly what the server showed this user at
 // the engine's position, and no edit may flash away between its call succeeding and the feed bringing it. Half of the
-// starts are with only the T nodes, and what is complete then must be what the whole saved copy says.
+// starts are with only the T nodes, and what is complete then must be what the whole saved copy says. Meanwhile tabs with
+// all kinds of live queries open and close, and each must show what its query gives when it is run again.
 // Run: bun test packages/sync/src/test/feed/random.test.ts
 // LENKE_FEED_SEEDS is how many to run and LENKE_FEED_FROM the first, so FROM=7 SEEDS=1 replays seed 7.
 import { describe, expect, test } from 'bun:test';
 
-import type { StackedStore, StackedTx } from '@lenke/native';
+import { inferDeps, type StackedStore, type StackedTx } from '@lenke/native';
 
 import { createSyncClient, type SyncClient } from '../../client.js';
 import { createSyncEngine, type SyncEngine } from '../../feed/engine.js';
@@ -50,6 +51,29 @@ type Made = {
 };
 
 const LIVE = 'MATCH (t:T) RETURN t.id AS id, t.n AS n, t.s AS s ORDER BY t.id';
+
+/** What the tabs watch. `$id` is one of the first nodes. */
+const QUERIES = [
+  'MATCH (t:T {id: $id}) RETURN t.id AS id, t.n AS n, t.s AS s, labels(t) AS l',
+  'MATCH (t:T {id: $id})-[e:R]->(u) RETURN u.id AS id, u.s AS s, e.id AS e',
+  'MATCH (t:T)-[:R]->(u:T {id: $id}) RETURN t.id AS id, t.n AS n',
+  'MATCH (t:T {id: $id})-[]-(u)-[:R]->(w) RETURN u.id AS u, w.id AS w, w.s AS s',
+  'MATCH (t:T {id: $id}) OPTIONAL MATCH (t)<-[:Q]-(u:U) RETURN t.id AS id, u.id AS u',
+  'MATCH (t:T {id: $id}) RETURN t.id AS id, COUNT { (t)-[:R]->() } AS n',
+  'MATCH (t:T) WHERE t.s > 0 RETURN t.id AS id, t.s AS s',
+  'MATCH (t:T) WHERE t.s < 0 AND EXISTS { (t)-[:R]->(:T) } RETURN t.id AS id',
+  'MATCH (t:T) RETURN t.s AS s, count(*) AS n GROUP BY t.s',
+  'MATCH (u:U) RETURN count(*) AS n',
+  'MATCH (m:M) RETURN count(*) AS n',
+  'MATCH (t:T)-[:R]->{1,2}(u:T {id: $id}) RETURN count(*) AS n',
+];
+const TRAVERSALS = ["g.V('$id').out('R').values('s')", "g.V().hasLabel('U').values('id')"];
+
+type Watching = { text: string; params: { id: string } | undefined; rows: () => unknown[] };
+type OpenTab = { close: () => void; watching: Watching[]; behind: number | undefined };
+
+/** Rows as a set. A query without `ORDER BY` gives them in any order. */
+const asSet = (rows: readonly unknown[]): string[] => rows.map((row) => JSON.stringify(row)).sort();
 
 const GUESS: Record<string, string> = {
   set: 'MATCH (t:T {id: $id}) SET t.s = $value',
@@ -98,6 +122,7 @@ class Simulation {
   /** Since when the live query has had other rows than the graph. */
   private behind: number | undefined;
   live!: ReturnType<SyncClient['liveQuery']>;
+  tabs: OpenTab[] = [];
 
   constructor(seed: number) {
     this.state = Math.imul(seed + 1, 2654435761) >>> 0 || 1;
@@ -134,6 +159,23 @@ class Simulation {
       expect(this.store.graph.query(LIVE)).toEqual(whole.graph.query(LIVE));
     }
 
+    const { graph } = this.store;
+    const { watch } = graph;
+    const count = (what: string): void => this.count(what);
+    graph.watch = (...args) => {
+      const watched = watch(...args);
+
+      return (
+        watched && {
+          get current() {
+            count(watched.current ? 'a live query skipped' : 'a live query affected');
+
+            return watched.current;
+          },
+          stop: watched.stop,
+        }
+      );
+    };
     this.engine = createSyncEngine({
       store: this.store,
       position: saved?.halves ? undefined : saved?.position,
@@ -168,6 +210,45 @@ class Simulation {
     this.live.subscribe(() => {});
     this.behind = undefined;
     this.made = [];
+    this.tabs = [];
+  }
+
+  openTab(): void {
+    const host = this.engine.createHost({ send: (m) => client.receive(structuredClone(m)) });
+    const client = createSyncClient({ send: (m) => host.receive(structuredClone(m)) });
+    const watching: Watching[] = [];
+
+    for (let n = 1 + this.below(4); n > 0; n -= 1) {
+      const id = `t${this.below(4)}`;
+
+      if (this.below(5) === 0) {
+        const text = TRAVERSALS[this.below(TRAVERSALS.length)].replace('$id', id);
+        const live = client.liveQuery(text, { deps: null, lang: 'gremlin' });
+        live.subscribe(() => {});
+        watching.push({ text, params: undefined, rows: () => live.getSnapshot().values ?? [] });
+      } else {
+        const text = QUERIES[this.below(QUERIES.length)];
+        const params = text.includes('$id') ? { id } : undefined;
+        // A label that `labels()` gives is not in the text.
+        const deps = this.below(2) === 0 || text.includes('labels') ? null : inferDeps(text);
+        const live = client.liveQuery(text, { deps, params });
+        live.subscribe(() => {});
+        watching.push({ text, params, rows: () => live.getSnapshot().rows as unknown[] });
+      }
+    }
+
+    this.tabs.push({ close: host.close, watching, behind: undefined });
+  }
+
+  /** A tab opens, closes, or is another tab from now on. */
+  switchTabs(): void {
+    if (this.tabs.length > 0 && this.below(3) === 0) {
+      this.tabs.splice(this.below(this.tabs.length), 1)[0].close();
+    }
+
+    if (this.tabs.length < 5) {
+      this.openTab();
+    }
   }
 
   async *readRest(blocks: Uint8Array[]): AsyncGenerator<Uint8Array> {
@@ -519,6 +600,7 @@ class Simulation {
       [1, 'much time', () => this.clock.advance(1100)],
       [1, 'break', () => this.breakConnection()],
       [2, 'disk', () => this.disk()],
+      [2, 'tabs', () => this.switchTabs()],
       [1, 'save', () => void this.engine.save().catch(() => {})],
     ];
 
@@ -577,8 +659,33 @@ class Simulation {
       expect([at, this.clock.now - this.behind < 100]).toEqual([at, true]);
     }
 
+    this.checkTabs(at);
     expect([at, snapshot.complete]).toEqual([at, complete || this.begun !== undefined]);
     expect([at, this.client.getStatus()?.connected]).toEqual([at, connected]);
+  }
+
+  /** Each tab shows what its queries give now, or it is to be told within 100 ms. */
+  checkTabs(at: string): void {
+    const { graph } = this.store;
+
+    for (const tab of this.tabs) {
+      const old = tab.watching.filter(({ text, params, rows }) => {
+        const now =
+          params || text.startsWith('MATCH') ? graph.query(text, params) : graph.gremlin(text);
+
+        return !Bun.deepEquals(asSet(rows()), asSet(now));
+      });
+
+      if (old.length === 0) {
+        tab.behind = undefined;
+      } else {
+        this.count('a tab not told yet');
+        tab.behind ??= this.clock.now;
+        const texts = old.map((w) => w.text);
+        const late = this.clock.now - tab.behind >= 100;
+        expect([at, late ? texts : []]).toEqual([at, []]);
+      }
+    }
   }
 
   /** The server finishes everything, and the feed catches up. */
@@ -621,6 +728,7 @@ class Simulation {
       await sim.clock.advance(100);
       sim.check(end);
       expect([end, sim.live.getSnapshot().rows]).toEqual([end, sim.store.graph.query(LIVE)]);
+      expect([end, sim.tabs.every((tab) => tab.behind === undefined)]).toEqual([end, true]);
       // No guess is left: what is shown is the base, and the base is the server's.
       expect([end, shownGraph(sim.store.graph)]).toEqual([end, shown(sim.server.view())]);
       // Nothing new is left unsaved once the interval has passed.
@@ -660,6 +768,9 @@ class Simulation {
         'restart',
         'a guess hidden',
         'rows not told yet',
+        'a tab not told yet',
+        'a live query skipped',
+        'a live query affected',
         'sent together',
         'saved with guesses open',
         'saved the changes',

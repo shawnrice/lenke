@@ -141,7 +141,7 @@ Pass a plain string only when it is a constant. To build traversal text for some
 
 ## Reactive store
 
-`createStore(graph)` builds a framework-agnostic store designed for React's `useSyncExternalStore` (the package has no React dependency). `store.liveQuery(text, { deps, params? })` returns a `{ subscribe, getSnapshot }` pair whose snapshot reference is stable until a relevant mutation occurs; `store.mutate(fn)` runs a mutating callback and notifies subscribers only if the graph's `version` actually changed. `deps` is required — the label / edge-type / property-key tokens whose epochs re-run the query (`null` = recompute on any change); `inferDeps(text)` best-effort extracts them from a query string. `params` binds `$name` placeholders safely.
+`createStore(graph)` builds a framework-agnostic store designed for React's `useSyncExternalStore` (the package has no React dependency). `store.liveQuery(text, { deps, params? })` returns a `{ subscribe, getSnapshot }` pair whose snapshot reference is stable until a relevant mutation occurs; `store.mutate(fn)` runs a mutating callback and notifies subscribers only if the graph's `version` actually changed. `deps` is required — the label / edge-type / property-key tokens whose epochs re-run the query (`null` = recompute on any change); `inferDeps(text)` best-effort extracts them from a query string. `params` binds `$name` placeholders safely. A query whose `deps` moved is still not rerun if the engine can tell that the change does not reach the part of the graph it read (`graph.watch`).
 
 Release the store with `store.free()` or a `using` binding. Either also frees the graph.
 

@@ -352,6 +352,7 @@ export const buildEngineBackend = (abi: EngineAbi): Backend => {
     commitTransaction: (handle) => abi.tx(handle, TX_COMMIT),
     rollbackTransaction: (handle) => abi.tx(handle, TX_ROLLBACK),
     stack: (handle, op) => abi.command(handle, 'stack', op),
+    watch: (handle, op) => abi.command(handle, 'watch', op),
     nextBlocks: (handle, blocks) => {
       abi.command(handle, 'next_blocks', blocks);
     },

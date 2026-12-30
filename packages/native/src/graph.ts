@@ -963,6 +963,15 @@ export type RustGraph = {
    */
   readsOnly: (query: string, labels: readonly string[], lang?: 'gql' | 'gremlin') => boolean;
   /**
+   * Remember which part of the graph a query has just read, to know later whether it has to be run again. Call it before
+   * anything else is written. Undefined for a query that has to be run again after every change: one that reads more than a
+   * few thousand nodes, reads the time, writes, or uses paths of several hops or an algorithm.
+   */
+  watch: (
+    query: string,
+    opts?: { params?: QueryParams | undefined; lang?: 'gql' | 'gremlin' },
+  ) => QueryWatch | undefined;
+  /**
    * Bulk-append NDJSON bytes into this graph — a `COPY FROM` for a live store.
    * Ingests at bulk speed (no per-`INSERT` parse); a node whose id already
    * exists is first-wins-skipped, edge endpoints resolve against the graph.
@@ -1021,7 +1030,22 @@ const reclaim: FinalizationRegistry<() => void> | undefined =
       })
     : undefined;
 
-type DisposalState = { freed: boolean; busy: boolean };
+type DisposalState = {
+  freed: boolean;
+  busy: boolean;
+  /** Ends the watch with that number. Every wrapper's, because the engine names each affected query only once. */
+  watches: Map<number, () => void>;
+  /** The version they were last compared at. */
+  compared: number;
+};
+
+/** A query whose rows were read, from {@link RustGraph.watch}. */
+export type QueryWatch = {
+  /** Whether nothing that has changed since can give it other rows. Once false it stays false. */
+  readonly current: boolean;
+  /** Stop watching. */
+  stop: () => void;
+};
 
 // Disposal state shared per (backend, handle) — NOT per wrapper — so two
 // wrappers attached to the same handle share one freed-once guard: a.free()
@@ -1042,7 +1066,7 @@ const stateFor = (backend: Backend, handle: GraphHandle): DisposalState => {
   let state = states.get(handle);
 
   if (!state) {
-    state = { freed: false, busy: false };
+    state = { freed: false, busy: false, watches: new Map(), compared: -1 };
     states.set(handle, state);
   }
 
@@ -1200,6 +1224,26 @@ export const attachGraph = (backend: Backend, handle: GraphHandle): RustGraph =>
     }
 
     return handle;
+  };
+
+  const watchOp = <T>(op: string): T => JSON.parse(decoder.decode(backend.watch(live(), op))) as T;
+
+  /** Ask once per version which queries are affected. */
+  const compareWatches = (): void => {
+    const version = backend.version(live());
+
+    if (version === state.compared) {
+      return;
+    }
+
+    if (state.watches.size > 0) {
+      for (const id of watchOp<{ ids: number[] }>('{"op":"affected"}').ids) {
+        state.watches.get(id)?.();
+        state.watches.delete(id);
+      }
+    }
+
+    state.compared = version;
   };
 
   // Set when free() is called while an async algorithm is in flight — the actual
@@ -1433,6 +1477,39 @@ export const attachGraph = (backend: Backend, handle: GraphHandle): RustGraph =>
     copy: () => attachGraph(backend, backend.graphClone(live())),
     toNdjson: () => backend.encodeNdjson(live()),
     readsOnly: (query, labels, lang = 'gql') => backend.readsOnly(live(), lang, query, labels),
+    watch: (query, { params, lang = 'gql' } = {}) => {
+      // So that the version it is watched at counts as compared. A rollback can bring back the one that did before.
+      compareWatches();
+      const bound = serializeParams(params);
+      const tail = bound === undefined ? '' : `,"params":${bound}`;
+      const { id } = watchOp<{ id: number | null }>(
+        `{"op":"add","lang":"${lang}","text":${JSON.stringify(query)}${tail}}`,
+      );
+
+      if (id === null) {
+        return undefined;
+      }
+
+      let current = true;
+      state.watches.set(id, () => {
+        current = false;
+      });
+
+      return {
+        get current() {
+          compareWatches();
+
+          return current;
+        },
+        stop: () => {
+          current = false;
+
+          if (state.watches.delete(id) && !state.freed) {
+            watchOp(`{"op":"remove","id":${id}}`);
+          }
+        },
+      };
+    },
     *blocks(maxBytes = 1 << 19, only) {
       for (let at: number | undefined = 0; at !== undefined;) {
         const { bytes, next } = backend.encodeBlock(live(), at, maxBytes, only);

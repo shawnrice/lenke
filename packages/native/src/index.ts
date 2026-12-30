@@ -51,6 +51,7 @@ export {
   gremlin,
   type IndexSpec,
   type QueryParams,
+  type QueryWatch,
   type RustGraph,
   type Row,
   type SchemaOp,

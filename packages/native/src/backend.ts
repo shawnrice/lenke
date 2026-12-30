@@ -207,6 +207,8 @@ export type Backend = {
     text: string,
     labels: readonly string[],
   ) => boolean;
+  /** One operation of the `watch` command (`{op: …}` JSON in, JSON out): which live queries a change can affect. */
+  watch: (handle: GraphHandle, op: string) => Uint8Array;
   /** The currently-indexed vertex / edge property keys (sorted). */
   vertexIndexes: (handle: GraphHandle) => string[];
   edgeIndexes: (handle: GraphHandle) => string[];

@@ -1,7 +1,7 @@
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
 import { ensureDisposeSymbol } from './dispose.js';
-import type { QueryParams, RustGraph, Row } from './graph.js';
+import type { QueryParams, QueryWatch, RustGraph, Row } from './graph.js';
 import { isolate, type StackedGraph, watchStack } from './stacked.js';
 
 /**
@@ -106,6 +106,9 @@ export type StackedStore = Store & {
   base: StackedGraph['base'];
 };
 
+/** Reruns, at the most, before a query that could not be watched is tried again: the graph may have changed enough. */
+const MAX_PAUSE = 63;
+
 /** Canonical, key-sorted JSON string of a value — a collision-free identity. */
 const canonical = (v: unknown): string => {
   if (v === null || typeof v !== 'object') {
@@ -204,6 +207,12 @@ export function createStore(graph: RustGraph): Store {
   type Cell<T> = {
     readonly deps: readonly string[] | null;
     readonly run: () => T[];
+    /** Watch what `run` has just read. */
+    readonly watch: () => QueryWatch | undefined;
+    watched: QueryWatch | undefined;
+    /** Reruns until `watch` is tried again, and how many that was after it last refused. Refusing can take as long as the run. */
+    pause: number;
+    refused: number;
     seenVersion: number; // -1 is unreachable for a u64 version/epoch → the first call primes
     seenFingerprint: number;
     cached: T[];
@@ -243,7 +252,9 @@ export function createStore(graph: RustGraph): Store {
     // a query made invalid by the mutation (a CAST error, an incompatible ORDER BY on
     // newly-inserted data) — must re-throw on every subsequent read, not leave the cell
     // marked "seen" so the next same-version read silently returns stale rows.
-    if (fingerprint !== cell.seenFingerprint) {
+    if (fingerprint !== cell.seenFingerprint && !cell.watched?.current) {
+      cell.watched?.stop();
+      cell.watched = undefined;
       const result = cell.run();
 
       // Most reruns find nothing new, because a dependency is as coarse as a label. Keeping the array tells everyone.
@@ -251,9 +262,19 @@ export function createStore(graph: RustGraph): Store {
         cell.cached = result;
       }
 
-      cell.seenFingerprint = fingerprint;
+      // One that nobody subscribes to may never be read again, and nothing would end its watch.
+      if (cell.refs > 0) {
+        if (cell.pause > 0) {
+          cell.pause -= 1;
+        } else {
+          cell.watched = cell.watch();
+          cell.refused = cell.watched ? 0 : Math.min(MAX_PAUSE, cell.refused * 2 + 1);
+          cell.pause = cell.refused;
+        }
+      }
     }
 
+    cell.seenFingerprint = fingerprint;
     cell.seenVersion = v;
 
     return cell.cached;
@@ -263,11 +284,23 @@ export function createStore(graph: RustGraph): Store {
     signature: string,
     deps: readonly string[] | null,
     run: () => T[],
+    watch: () => QueryWatch | undefined,
   ): LiveQuery<T> => {
     let cell = pool.get(signature) as Cell<T> | undefined;
 
     if (!cell) {
-      cell = { deps, run, seenVersion: -1, seenFingerprint: -1, cached: [], refs: 0 };
+      cell = {
+        deps,
+        run,
+        watch,
+        watched: undefined,
+        pause: 0,
+        refused: 0,
+        seenVersion: -1,
+        seenFingerprint: -1,
+        cached: [],
+        refs: 0,
+      };
       pool.set(signature, cell);
     }
 
@@ -287,14 +320,21 @@ export function createStore(graph: RustGraph): Store {
         listeners.add(entry);
 
         return () => {
-          listeners.delete(entry);
+          if (!listeners.delete(entry)) {
+            return; // called before, or the store was freed
+          }
+
           held.refs -= 1;
 
           // Last subscriber gone → stop sharing this cell with future callers.
           // A fresh identical liveQuery after this mints a new cell (correct,
           // just briefly un-shared); the pool never accumulates dead cells.
-          if (held.refs === 0 && pool.get(signature) === held) {
-            pool.delete(signature);
+          if (held.refs === 0) {
+            held.watched?.stop();
+
+            if (pool.get(signature) === held) {
+              pool.delete(signature);
+            }
           }
         };
       },
@@ -347,11 +387,19 @@ export function createStore(graph: RustGraph): Store {
       text: string,
       opts: { deps: readonly string[] | null; params?: QueryParams },
     ) =>
-      makeLive<R>(signatureOf('q', text, opts.deps, opts.params), opts.deps, () =>
-        graph.query<R>(text, opts.params),
+      makeLive<R>(
+        signatureOf('q', text, opts.deps, opts.params),
+        opts.deps,
+        () => graph.query<R>(text, opts.params),
+        () => graph.watch(text, { params: opts.params }),
       ),
     liveGremlin: (text, opts) =>
-      makeLive(signatureOf('g', text, opts.deps), opts.deps, () => graph.gremlin(text)),
+      makeLive(
+        signatureOf('g', text, opts.deps),
+        opts.deps,
+        () => graph.gremlin(text),
+        () => graph.watch(text, { lang: 'gremlin' }),
+      ),
     free,
     [Symbol.dispose]: free,
   };

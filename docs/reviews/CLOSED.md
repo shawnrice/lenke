@@ -134162,7 +134162,31 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
-## Item 3773: BUILT, NOT USED YET — the engine can say which live queries a change may affect (`watch.rs`)
+## Item 3774: BUILT — a live query that a change cannot affect is not run again
+
+`graph.watch(query)` tells whether a query is still current, and the store asks that before it reruns one whose `deps` moved. The engine is asked once per version, at the first read
+after a change, so tabs that share a query, two stores over one graph, and reads in the middle of a transaction or between two rounds need nothing more.
+
+Time to tell all tabs after a round of changes, wasm in node, before and after. Each tab has 6 queries of its own (a board, counts, open tasks, one task, its runs, 2 hops) and all share 4 (two
+lists of runs, tasks by status, recent tasks). Two runs of each, alternating, within 5%:
+
+| tabs | changes | reruns, 100k | 100k nodes, ms | 300k nodes, ms |
+| ---- | ------- | ------------ | -------------- | -------------- |
+| 1    | 5       | 10 -> 3      | 2.8 -> 2.4     | 8 -> 9         |
+| 1    | 50      | 10 -> 4      | 7.5 -> 3.2     | 26 -> 9        |
+| 10   | 5       | 59 -> 4      | 7.7 -> 3.8     | 40 -> 16       |
+| 10   | 50      | 64 -> 9      | 14 -> 11       | 41 -> 31       |
+| 30   | 5       | 176 -> 4     | 19 -> 5        | 53 -> 11       |
+| 30   | 50      | 184 -> 20    | 26 -> 16       | 73 -> 44       |
+| 100  | 5       | 579 -> 9     | 57 -> 10       | 163 -> 22      |
+| 100  | 50      | 604 -> 61    | 69 -> 36       | 186 -> 87      |
+
+- **What it costs:** a footprint takes 0.05-0.13 ms and comparing 600 queries with 50 changes 4 ms. A query that is refused, mostly for its size, took 0.5 ms to refuse, so it is asked again after 1, 3, 7 ... 63 reruns.
+- **The random test found a wrong skip:** a query first read inside a transaction was not noted as compared at that version. Undoing the transaction brought back a version that had been, and nobody asked.
+- Two random tests rerun every skipped query: the store over writes of every kind (32,000 sessions, 1.9 million skips) and the feed simulation with up to 5 tabs that open and close (24,000 sessions). None wrong.
+- A query that reads the time is never skipped. More than 5,000 touched nodes rerun everything.
+
+## Item 3773: BUILT — the engine can say which live queries a change may affect (`watch.rs`)
 
 `watch(plan)` keeps the nodes a query's patterns start from and reach; `affected()` reports the queries with a touched node among them, or for which a touched node is a start now.
 Values from before the change are not needed. What was hard and what is left: [the design](../design/live-query-skipping.md).

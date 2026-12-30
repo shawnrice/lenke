@@ -1321,6 +1321,21 @@ pub unsafe extern "C" fn lnk_command(
             // SAFETY: out_len is writable per this fn's contract.
             unsafe { out_string(format!("{{\"only\":{only}}}"), out_len) }
         }
+        // Which live queries a change can affect (`crate::watch`): one JSON op in, JSON out.
+        "watch" => {
+            let Some(text) = input else {
+                crate::ffi_error::set("E_FFI", "watch requires an {op, …} JSON payload");
+                return std::ptr::null_mut();
+            };
+            match guarded(|| crate::watch::command(store, text)) {
+                // SAFETY: out_len is writable per this fn's contract.
+                Ok(json) => unsafe { out_string(json, out_len) },
+                Err(e) => {
+                    set_exec_error(&e);
+                    std::ptr::null_mut()
+                }
+            }
+        }
         // One block of the graph: `{at, max}` in; out, where the next one starts (u32 LE, all ones after the last) and then
         // the block.
         "block" => {

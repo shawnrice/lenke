@@ -471,3 +471,95 @@ fn a_query_that_is_not_reported_gives_the_same_rows() {
         }
     }
 }
+
+#[test]
+fn a_query_watched_inside_a_transaction_is_reported_when_that_is_rolled_back() {
+    for text in [
+        "MATCH (t:T {id: 't1'}) SET t.s = 'done'",
+        "MATCH (t:T {id: 't1'}) DETACH DELETE t",
+        "INSERT (:T {id: 't9', s: 'open'})",
+        "MATCH (t:T {id: 't3'}), (p:P {id: 'p1'}) INSERT (t)-[:IN]->(p)",
+        "MATCH (t:T {id: 't1'})-[e:IN]->() DELETE e",
+    ] {
+        let board_of = "MATCH (p:P {id: 'p1'})<-[:IN]-(t:T) RETURN t.id AS id, t.s AS s";
+        let open = "MATCH (t:T) WHERE t.s = 'open' RETURN t.id AS id";
+        for query in [board_of, open] {
+            let mut st = crate::ndjson::from_ndjson(&crate::ndjson::to_ndjson(&board())).unwrap();
+            let before = rows(&st, query);
+            st.begin();
+            write(&mut st, text).unwrap();
+            let inside = rows(&st, query);
+            let id = watch(&mut st, plan(query)).unwrap();
+            st.rollback();
+            let hit = affected(&mut st);
+            assert_eq!(rows(&st, query), before);
+            if inside != before {
+                assert!(hit.contains(&id), "{text}: {query}");
+            }
+        }
+    }
+}
+
+#[test]
+fn nothing_is_collected_once_nothing_is_watched() {
+    let mut st = board();
+    let text = "MATCH (t:T {id: 't1'}) RETURN t.s AS s";
+    let id = watch(&mut st, plan(text)).unwrap();
+    assert!(st.is_watched());
+    unwatch(&mut st, id);
+    assert!(!st.is_watched());
+    let id = watch(&mut st, plan(text)).unwrap();
+    base(&mut st, "MATCH (t:T {id: 't1'}) SET t.s = 'x'");
+    assert_eq!(affected(&mut st), [id]);
+    assert!(!st.is_watched());
+}
+
+#[test]
+fn a_change_to_very_many_nodes_reports_everything() {
+    let mut st = board();
+    let far = "MATCH (u:U {id: 'u2'}) RETURN u.id AS id";
+    let insert = |from: usize, n: usize| {
+        let nodes: Vec<String> = (from..from + n)
+            .map(|i| format!("(:X {{id: 'x{i}'}})"))
+            .collect();
+        format!("INSERT {}", nodes.join(", "))
+    };
+    assert!(!reports(&mut st, far, |st| base(
+        st,
+        &insert(0, MAX_TOUCHED)
+    )));
+    let one_more = insert(MAX_TOUCHED, MAX_TOUCHED + 1);
+    assert!(reports(&mut st, far, |st| base(st, &one_more)));
+}
+
+#[test]
+fn the_command() {
+    let mut st = board();
+    let mut ask = |op: &str| command(&mut st, op);
+    let add = |lang: &str, text: &str, rest: &str| {
+        format!(r#"{{"op":"add","lang":"{lang}","text":"{text}"{rest}}}"#)
+    };
+    let one = "MATCH (t:T {id: $id}) RETURN t.s AS s";
+    let params = r#","params":{"id":"t1"}"#;
+    assert_eq!(ask(&add("gql", one, params)).unwrap(), r#"{"id":1}"#);
+    assert_eq!(
+        ask(&add("gremlin", "g.V('t2').values('s')", "")).unwrap(),
+        r#"{"id":2}"#
+    );
+    for clock in [
+        "MATCH (t:T {id: 't1'}) RETURN CURRENT_DATE AS d",
+        "MATCH (t:T {id: 't1'}) WHERE t.due < $__now RETURN t.id AS id",
+    ] {
+        let now = r#","params":{"__now":1}"#;
+        assert_eq!(ask(&add("gql", clock, now)).unwrap(), r#"{"id":null}"#);
+    }
+    assert!(ask(&add("gql", "MATCH (", "")).is_err());
+    assert!(ask(r#"{"op":"what"}"#).is_err());
+    assert_eq!(ask(r#"{"op":"affected"}"#).unwrap(), r#"{"ids":[]}"#);
+    assert_eq!(ask(r#"{"op":"remove","id":2}"#).unwrap(), "{}");
+    base(&mut st, "MATCH (t:T) SET t.s = 'x'");
+    assert_eq!(
+        command(&mut st, r#"{"op":"affected"}"#).unwrap(),
+        r#"{"ids":[1]}"#
+    );
+}

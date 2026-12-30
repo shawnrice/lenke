@@ -37,6 +37,7 @@ const countingBackend = (): { backend: Backend; freed: GraphHandle[] } => {
     stack: () => new Uint8Array(),
     nextBlocks: () => {},
     readsOnly: () => false,
+    watch: () => new TextEncoder().encode('{"id":null,"ids":[]}'),
     vertexIndexes: () => [],
     edgeIndexes: () => [],
     dumpSchema: () => [],

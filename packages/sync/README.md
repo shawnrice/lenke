@@ -136,7 +136,7 @@ Nothing is retried. A timeout says nothing about the connection, which may be fi
 
 **Connection.** While the feed is down, queries answer over the last data received and calls are refused with `E_OFFLINE`. `client.getStatus()` has `connected`, and `stopped` once the engine has given up. That happens when the server sends something this build does not know, usually because an old tab is open after a deploy, or when a full copy did not repair the data. Ask the user to reload.
 
-**Live queries.** The server's changes are in the graph as soon as they arrive, but live queries are told at most every `updateInterval` (100 ms), so a busy server does not rerun them for each change. The first change after a quiet time is told at once, and so is everything about the user's own calls. A query that reruns and gives the same rows sends nothing.
+**Live queries.** The server's changes are in the graph as soon as they arrive, but live queries are told at most every `updateInterval` (100 ms), so a busy server does not rerun them for each change. The first change after a quiet time is told at once, and so is everything about the user's own calls. A query is not rerun if nothing it visited has changed, and one that reruns and gives the same rows sends nothing. Queries that read more than about 5,000 nodes, use paths of variable length or algorithms, or read the time are rerun whenever their `deps` change.
 
 ### What the server must provide
 

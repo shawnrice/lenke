@@ -862,7 +862,7 @@ enum Undo {
 }
 
 /// A point in the open transaction to undo back to (see [`Store::savepoint`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Savepoint {
     undo: usize,
     changes: usize,
@@ -7527,6 +7527,8 @@ impl Store {
     /// transaction. A no-op outside a transaction. The change list is dropped (a
     /// rolled-back transaction is observed to have changed nothing).
     pub fn rollback(&mut self) {
+        // A query may have been watched, or found unaffected, while the writes could be seen.
+        self.note_undone(Savepoint::default());
         self.changes = None;
         // Decided BEFORE the undos run, while the log is still intact.
         let mut interval_touched = false;
@@ -7698,6 +7700,16 @@ impl Store {
     pub(crate) fn watches_mut(&mut self) -> &mut crate::watch::Watches {
         self.touched.get_or_insert_with(Default::default);
         &mut self.watches
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_watched(&self) -> bool {
+        self.touched.is_some()
+    }
+
+    /// Stop collecting what is touched, until [`watches_mut`](Self::watches_mut) is next used.
+    pub(crate) fn stop_watching(&mut self) {
+        self.touched = None;
     }
 
     /// A mark for per-statement atomicity: where the undo log and the change list are now. Zero outside a transaction.

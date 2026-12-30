@@ -11,11 +11,15 @@
 
 use crate::exec::fnv;
 use crate::ir::{CompareOp, Dir, Expr, Plan};
+use crate::ndjson::{self, field, Json};
 use crate::store::Store;
 use crate::value::Value;
 
 /// A larger footprint is not kept.
 const MAX_NODES: usize = 5_000;
+
+/// When more are touched between two looks, each query is rerun rather than compared with them.
+const MAX_TOUCHED: usize = 5_000;
 
 /// The nodes touched since the last look.
 #[derive(Clone, Debug, Default)]
@@ -467,12 +471,24 @@ pub fn watch(store: &mut Store, plan: Plan) -> Option<u64> {
 /// Forget a watched query.
 pub fn unwatch(store: &mut Store, id: u64) {
     store.watches_mut().list.remove(&id);
+    stop_if_unused(store);
+}
+
+/// Nobody asks what was touched when nothing is watched, so it would only pile up.
+fn stop_if_unused(store: &mut Store) {
+    if store.watches_mut().list.is_empty() {
+        store.stop_watching();
+    }
 }
 
 /// The watched queries that what changed since the last call may affect. They are no longer watched: once rerun, they
 /// visit other nodes.
 pub fn affected(store: &mut Store) -> Vec<u64> {
-    let touched = store.take_touched();
+    let mut touched = store.take_touched();
+    touched.all |= touched.nodes.len() > MAX_TOUCHED;
+    if touched.all {
+        touched.nodes.clear();
+    }
     let mut watches = std::mem::take(store.watches_mut());
     let mut nodes: Vec<u32> = touched.nodes.iter().copied().collect();
     nodes.sort_unstable();
@@ -499,7 +515,49 @@ pub fn affected(store: &mut Store) -> Vec<u64> {
         watches.list.remove(id);
     }
     *store.watches_mut() = watches;
+    stop_if_unused(store);
     hit
+}
+
+/// The `watch` command. `{op: "add", lang, text, params?}` answers `{id}`, null for a query that has to be rerun on every
+/// change; `{op: "remove", id}` forgets one; `{op: "affected"}` answers `{ids}`.
+pub fn command(store: &mut Store, input: &str) -> Result<String, String> {
+    let Json::Obj(f) = ndjson::parse_json(input)? else {
+        return Err("the watch payload must be an object".into());
+    };
+    let text = |k: &str| ndjson::req(&f, k).and_then(ndjson::json_string);
+    match text("op")?.as_str() {
+        "add" => {
+            let query = text("text")?;
+            let params = match field(&f, "params") {
+                Some(p) => ndjson::params_from_obj(p)?,
+                None => Vec::new(),
+            };
+            // With the time in it, it is another query at every run.
+            if crate::gql::text_may_read_clock(&query) || query.contains("__now") {
+                return Ok("{\"id\":null}".into());
+            }
+            let depth = store.limits().operator_chain as usize;
+            let plan = match text("lang")?.as_str() {
+                "gremlin" => crate::parse_cache::parse_gremlin_for_run(&query)?,
+                _ => crate::parse_cache::parse_for_run(&query, &params, depth)?,
+            };
+            let id = watch(store, plan).map_or_else(|| "null".into(), |id| id.to_string());
+            Ok(format!("{{\"id\":{id}}}"))
+        }
+        "remove" => match field(&f, "id") {
+            Some(Json::Num(id)) => {
+                unwatch(store, *id as u64);
+                Ok("{}".into())
+            }
+            _ => Err("`id` must be a number".into()),
+        },
+        "affected" => {
+            let ids: Vec<String> = affected(store).iter().map(u64::to_string).collect();
+            Ok(format!("{{\"ids\":[{}]}}", ids.join(",")))
+        }
+        other => Err(format!("unknown watch operation '{other}'")),
+    }
 }
 
 #[cfg(test)]

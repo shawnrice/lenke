@@ -15,7 +15,10 @@ const rows = (cols: string[], data: unknown[][]): Uint8Array =>
 const fakeStore = () => {
   let version = 0;
   let answer: string | undefined;
-  const counts = { query: 0, gremlin: 0 };
+  const counts = { query: 0, gremlin: 0, asked: 0, watched: 0 };
+  const refuse = { now: false };
+  const watched = new Set<number>();
+  let affected: number[] = [];
   const backend: Backend = {
     abiVersion: 10,
     graphFromNdjson: () => 1,
@@ -44,6 +47,27 @@ const fakeStore = () => {
     stack: () => new Uint8Array(),
     nextBlocks: () => {},
     readsOnly: () => false,
+    watch: (_, op) => {
+      const { op: what, id } = JSON.parse(op) as { op: string; id: number };
+
+      if (what === 'add') {
+        counts.asked += 1;
+
+        if (refuse.now) {
+          return new TextEncoder().encode('{"id":null}');
+        }
+
+        counts.watched += 1;
+        watched.add(counts.watched);
+      } else if (what === 'remove') {
+        watched.delete(id);
+      }
+
+      const ids = what === 'affected' ? affected.splice(0) : [];
+      ids.forEach((gone) => watched.delete(gone));
+
+      return new TextEncoder().encode(JSON.stringify({ id: counts.watched, ids }));
+    },
     vertexIndexes: () => [],
     edgeIndexes: () => [],
     dumpSchema: () => [],
@@ -87,12 +111,17 @@ const fakeStore = () => {
   return {
     store,
     counts,
-    bump: () => {
+    /** Something changed. It affects every watched query, or those given. */
+    bump: (ids = [...watched]) => {
       version += 1;
+      affected = ids;
     },
+    watched,
+    refuse,
     /** What every query gives from now on. */
     give: (columns: string[], data: unknown[][]) => {
       version += 1;
+      affected = [...watched];
       answer = JSON.stringify({ columns, rows: data });
     },
   };
@@ -135,6 +164,80 @@ describe('store live-query pool', () => {
       expect(JSON.stringify(now.map((r) => Object.entries(r)))).toBe(JSON.stringify(shown));
       last = now;
     }
+  });
+
+  test('a query that no change affects is not run again', () => {
+    const { store, bump, counts } = fakeStore();
+    const [a, b] = ['a', 'b'].map((x) => store.liveQuery(`MATCH (${x}) RETURN 1`, { deps: null }));
+    a.subscribe(() => {});
+    b.subscribe(() => {});
+    const first = [a.getSnapshot(), b.getSnapshot()];
+    expect(counts).toMatchObject({ query: 2, watched: 2 });
+    bump([]);
+    expect([a.getSnapshot(), b.getSnapshot()]).toEqual(first);
+    expect(counts.query).toBe(2);
+    bump([2]);
+    expect(a.getSnapshot()).toBe(first[0]);
+    expect(b.getSnapshot()).not.toBe(first[1]);
+    expect(counts).toMatchObject({ query: 3, watched: 3 });
+  });
+
+  test('a query that cannot be watched is asked about less and less often', () => {
+    const { store, bump, counts, refuse } = fakeStore();
+    const live = store.liveQuery('MATCH (n) RETURN n', { deps: null });
+    live.subscribe(() => {});
+    refuse.now = true;
+    const asked: number[] = [];
+
+    for (let run = 1; run <= 200; run += 1) {
+      const before = counts.asked;
+      bump();
+      live.getSnapshot();
+      expect(counts.query).toBe(run);
+
+      if (counts.asked > before) {
+        asked.push(run);
+      }
+    }
+
+    expect(asked).toEqual([1, 3, 7, 15, 31, 63, 127, 191]);
+    refuse.now = false;
+
+    while (counts.watched === 0) {
+      bump();
+      live.getSnapshot();
+    }
+
+    const runs = counts.query;
+    bump([]);
+    live.getSnapshot();
+    expect(counts.query).toBe(runs);
+  });
+
+  test('a query is watched for as long as someone subscribes to it', () => {
+    const { store, bump, counts, watched } = fakeStore();
+    const live = store.liveQuery('MATCH (n) RETURN n', { deps: null });
+    live.getSnapshot();
+    expect(watched.size).toBe(0);
+    const stops = [1, 2].map(() => live.subscribe(() => {}));
+    bump();
+    live.getSnapshot();
+    expect(watched.size).toBe(1);
+    stops[0]();
+    stops[0](); // the second time says nothing about the other subscriber
+    expect(watched.size).toBe(1);
+    stops[1]();
+    expect(watched.size).toBe(0);
+    const before = counts.query;
+    bump([]);
+    live.getSnapshot();
+    expect(counts.query).toBe(before + 1); // nobody said that nothing affects it
+    const late = live.subscribe(() => {});
+    bump([]);
+    live.getSnapshot();
+    store.free();
+    late();
+    expect(watched.size).toBe(1); // the graph is gone, and must not be asked for anything
   });
 
   test('identical live queries share one recompute and one cached array', () => {
