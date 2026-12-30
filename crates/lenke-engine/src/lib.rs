@@ -61,6 +61,7 @@ pub mod reads;
 pub mod schema_op;
 pub mod stack;
 pub mod store;
+pub mod watch;
 
 // Foundational types live in the `lenke-engine-core` leaf crate so they compile and
 // cache independently of the query layers. Re-exported here so `crate::{value, batch,

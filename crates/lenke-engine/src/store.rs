@@ -1605,6 +1605,9 @@ pub struct Store {
     /// the change list of the MOST RECENT committed transaction — what an observer
     /// reads after a write. Empty until the first commit.
     last_commit: Vec<Change>,
+    /// The nodes touched since they were last asked for, once a query is watched (`crate::watch`).
+    touched: Option<crate::watch::Touched>,
+    watches: crate::watch::Watches,
     /// whether the currently-open transaction was started `READ ONLY` (via GQL
     /// `START TRANSACTION READ ONLY`). A write statement consults it and is rejected;
     /// set on START, cleared on COMMIT/ROLLBACK. Meaningless outside a transaction.
@@ -1858,6 +1861,8 @@ impl Store {
             undo_key: self.undo_key.clone(),
             changes: self.changes.clone(),
             last_commit: self.last_commit.clone(),
+            touched: None,
+            watches: self.watches.clone(),
             tx_read_only: self.tx_read_only,
             tx_snapshot: self.tx_snapshot.clone(),
             tx_schema: self.tx_schema.clone(),
@@ -1910,6 +1915,9 @@ impl Store {
     fn advance_version(&mut self, writes: usize) {
         self.last_version = self.last_version.wrapping_add(writes as u64);
         self.version = self.last_version;
+        if let (Some(t), None) = (&mut self.touched, &self.changes) {
+            t.all = true; // no change list, so nothing says what this touches
+        }
     }
 
     /// Enter bulk-load mode: per-element version/epoch upkeep is deferred (a load
@@ -7229,6 +7237,7 @@ impl Store {
     /// Commit: the changes stand, the undo log is discarded, and the transaction's
     /// change list becomes the observable `last_commit` (CDC).
     pub fn commit(&mut self) {
+        self.note_touched(0);
         self.undo = None;
         self.tx_snapshot = None; // the forward version/epoch bumps stand
         self.tx_schema = None; // the schema declarations stand
@@ -7342,6 +7351,11 @@ impl Store {
         };
         next.limits = self.limits;
         next.parallelism = self.parallelism;
+        next.watches = std::mem::take(&mut self.watches);
+        next.touched = self.touched.take().map(|_| crate::watch::Touched {
+            all: true,
+            ..Default::default()
+        });
         std::mem::replace(self, next)
     }
 
@@ -7634,6 +7648,58 @@ impl Store {
         }
     }
 
+    /// Add the nodes that the open transaction's changes from `from` on touch to `touched`.
+    fn note_touched(&mut self, from: usize) {
+        let (Some(t), Some(changes)) = (&mut self.touched, &self.changes) else {
+            return;
+        };
+        for c in changes.iter().skip(from) {
+            match c {
+                Change::NodeAdded(n)
+                | Change::NodeDeleted(n)
+                | Change::NodeLabel(n)
+                | Change::NodeProp { node: n, .. } => {
+                    t.nodes.insert(*n);
+                }
+                Change::EdgeAdded(e) | Change::EdgeDeleted(e) | Change::EdgeProp { eid: e, .. } => {
+                    match self.edge_ends.get(*e as usize) {
+                        Some((u, v)) => t.nodes.extend([*u, *v]),
+                        None => t.all = true,
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same before those changes are undone. A deleted node then comes back with its edges, of which its change says
+    /// nothing, and whoever reads the node at the other end did not visit this one.
+    fn note_undone(&mut self, mark: Savepoint) {
+        self.note_touched(mark.changes);
+        let (Some(t), Some(log)) = (&mut self.touched, &self.undo) else {
+            return;
+        };
+        for u in log.iter().skip(mark.undo) {
+            if let Undo::RestoreNode { out, inc, .. } = u {
+                t.nodes.extend(out.iter().chain(inc).map(|a| a.nbr));
+            }
+        }
+    }
+
+    /// The nodes touched since the last call, or since the first watch. What an open transaction wrote is in every
+    /// answer, for nothing says which of it is new.
+    pub(crate) fn take_touched(&mut self) -> crate::watch::Touched {
+        self.note_touched(0);
+        self.touched
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn watches_mut(&mut self) -> &mut crate::watch::Watches {
+        self.touched.get_or_insert_with(Default::default);
+        &mut self.watches
+    }
+
     /// A mark for per-statement atomicity: where the undo log and the change list are now. Zero outside a transaction.
     #[must_use]
     pub fn savepoint(&self) -> Savepoint {
@@ -7646,6 +7712,7 @@ impl Store {
     /// Undo every change recorded after `mark`, keeping the transaction open and
     /// the changes up to `mark`. Used to roll back a single failed statement.
     pub fn rollback_to(&mut self, mark: Savepoint) {
+        self.note_undone(mark);
         // The undone statement's changes vanish from the CDC stream too. By the list's OWN length: cutting it at the
         // undo log's left some behind, and one naming a node whose slot was popped aborted the commit (item 3752).
         if let Some(ch) = &mut self.changes {
@@ -8166,6 +8233,8 @@ impl Builder {
             undo_key: None,
             changes: None,
             last_commit: Vec::new(),
+            touched: None,
+            watches: crate::watch::Watches::default(),
             tx_read_only: false,
             tx_snapshot: None,
             tx_schema: None,

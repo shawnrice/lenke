@@ -134162,6 +134162,15 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3773: BUILT, NOT USED YET — the engine can say which live queries a change may affect (`watch.rs`)
+
+`watch(plan)` keeps the nodes a query's patterns start from and reach; `affected()` reports the queries with a touched node among them, or for which a touched node is a start now.
+Values from before the change are not needed. What was hard and what is left: [the design](../design/live-query-skipping.md).
+
+- 30,000 random graphs with guesses, rollbacks and full copies: 1.2 million skips of a query that had rows, none wrong. 16 mutants, all caught.
+- The first version of that test proved nothing: every non-empty query was refused, and it passed. It now counts skips with rows apart.
+- **Not taken:** a pattern that names its edge (`-[e:IN]->`) is not turned around by the planner, so its footprint can be a whole label.
+
 ## Item 3772: BUILT — a filter on the start node no longer stops the planner from starting at the indexed end (Rust engine)
 
 `MATCH (t:Task)-[:ASSIGNED]->(u:Person {id: $id}) WHERE t.status <> 'done'` scanned every task, because the filter sits directly over the `Scan` and `peel_hops` refused that.

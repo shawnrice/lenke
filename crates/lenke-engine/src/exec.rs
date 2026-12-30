@@ -384,6 +384,15 @@ fn try_run_inner(plan: &Plan, store: &Store) -> Result<Rows, String> {
     })
 }
 
+/// The nodes in the first column of a read plan that has no projection, as slots. `None` when it holds something else.
+pub(crate) fn node_slots(plan: &Plan, store: &Store) -> Result<Option<Vec<u32>>, String> {
+    let batch = pull(plan, store, false)?;
+    Ok(match batch.slots.into_iter().next() {
+        Some(Col::Nodes(nodes)) => Some(nodes),
+        _ => None,
+    })
+}
+
 /// Move a single output column's cells into a fresh row-major `Vec<Value>`, CONSUMING
 /// the column: a `Str`/`Num`/`Bool` cell moves into its `Value` (no clone), a `Gen`
 /// column IS already `Vec<Value>` (returned as-is, zero work), and a node/edge frontier
