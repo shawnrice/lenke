@@ -1003,7 +1003,10 @@ mod tests {
             ("g.V().values('name')", "general path"),
             ("MATCH (n:Person) RETURN n.name", "general path"),
             ("MATCH (n:Person) RETURN count(*)", "general path"),
-            ("MATCH (n:Person) RETURN collect(n) AS all", "general path"),
+            (
+                "MATCH (n:Person) RETURN collect(n) AS `all`",
+                "general path",
+            ),
         ] {
             assert_eq!(
                 route(query, &store),

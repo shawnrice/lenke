@@ -792,7 +792,7 @@ const setN = (
     ]);
     const asked: unknown[] = [];
     const ask = (text: string) => void t.client.query(text).then((rows) => asked.push(rows));
-    ask('MATCH (n) RETURN count(*) AS all');
+    ask('MATCH (n) RETURN count(*) AS `all`');
     ask('MATCH (t:T) RETURN count(*) AS mine');
     await t.add(LOG);
     expect(asked).toEqual([[{ mine: 1 }]]);
@@ -830,7 +830,7 @@ const setN = (
 
   test('the rest of a saved copy that turns out unusable is replaced by a full copy', async () => {
     using t = await startWithRest();
-    const asked = t.client.query('MATCH (n) RETURN count(*) AS all');
+    const asked = t.client.query('MATCH (n) RETURN count(*) AS `all`');
     await t.add(LOG);
     t.reads[0].fail(new Error('damaged'));
     await t.clock.advance(1);

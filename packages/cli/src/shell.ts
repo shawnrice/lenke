@@ -268,9 +268,11 @@ const metaDescribeLabel = (state: State, label: string, out: (s: string) => void
 
   try {
     // A label is an identifier, not a value — it can't be a `$param`. Validated as an
-    // identifier above, so this interpolation is not an injection vector.
+    // identifier above, and quoted since it may be a reserved word, so this interpolation is not an injection vector.
     // oxlint-disable-next-line lenke/no-raw-interpolation -- label validated as an identifier; labels aren't parameterizable
-    const rows = state.graph.query(`MATCH (n:${label}) RETURN keys(n) AS k`) as { k: string[] }[];
+    const rows = state.graph.query(`MATCH (n:\`${label}\`) RETURN keys(n) AS k`) as {
+      k: string[];
+    }[];
     const keys = [...new Set(rows.flatMap((r) => r.k ?? []))].sort();
 
     out(`${label}: ${rows.length} elements\n  keys: ${keys.join(', ') || '(none)'}`);

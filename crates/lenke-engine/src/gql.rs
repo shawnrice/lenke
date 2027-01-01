@@ -404,7 +404,7 @@ fn lower_label_expr(le: &LabelExpr, slot: usize) -> Expr {
 }
 
 /// The ISO/IEC 39075 reserved words (verbatim from the now-removed lenke-core's list) — none may be a
-/// bare identifier (a variable or label name). See [`Parser::ident_binding`].
+/// bare identifier (a variable or label name). See [`Parser::var`] and [`Parser::name`].
 const RESERVED_WORDS: &str = "abs acos all all_different and any array as asc ascending asin at atan \
 atan2 avg big bigint binary bool boolean both btrim by byte_length bytes call cardinality case cast \
 ceil ceiling char char_length character_length characteristics close coalesce collect_list commit \
@@ -434,6 +434,13 @@ fn is_reserved_word(word: &str) -> bool {
     static R: OnceLock<HashSet<&'static str>> = OnceLock::new();
     R.get_or_init(|| RESERVED_WORDS.split(' ').collect())
         .contains(word.to_ascii_lowercase().as_str())
+}
+
+fn reserved_error(word: &str, what: &str) -> String {
+    format!(
+        "`{word}` is a reserved word and can't be used bare as {what}; \
+         quote it as a delimited identifier with backticks: `{word}`"
+    )
 }
 
 /// Turn a node's inline properties `{k: v, …}` into ONE conjunctive filter on its slot — the
@@ -818,7 +825,12 @@ enum Tok {
     Gt,
     Ge,
     Ident(String),
+    /// A name in backticks: any word, never a keyword.
+    Quoted(String),
     Str(String),
+    /// `"…"`: a name where a label, property, map key or alias stands, and text everywhere else (ISO's
+    /// `<double quoted character sequence>` is both). Only the parser knows the position, so it decides.
+    DStr(String),
     Num(f64),
     /// A query parameter reference `$name` (the name, without the `$`).
     Param(String),
@@ -827,6 +839,63 @@ enum Tok {
 /// The token stream plus each token's `[start, end)` CHAR span in the source (owner ruling Q4,
 /// item 3712: an unaliased computed column is named by its exact source text) and the chars.
 type Lexed = (Vec<Tok>, Vec<(usize, usize)>, Vec<char>);
+
+/// Read the quoted sequence whose opening quote is `b[open]`: text in `'…'` or `"…"`, or a name in backticks or `"…"`.
+/// Returns what it says and the index past the closing quote. ISO gives all three the same rules: the quote itself is
+/// written doubled, and a backslash starts an escape, unless an `@` stands before the opening quote. The escapes are the
+/// simple set (`\\ \' \" \` \t \n \r \b \f`), `\uXXXX` (4 hex) / `\UXXXXXX` (6 hex) code points, and any other `\x` → `x`
+/// (drop the backslash), as in the TS engine's lexer.
+fn lex_quoted(b: &[char], open: usize) -> Result<(String, usize), String> {
+    let Some(&quote @ ('\'' | '"' | '`')) = b.get(open) else {
+        return Err("expected a quote after `@`".into());
+    };
+    let raw = open > 0 && b[open - 1] == '@';
+    let mut t = String::new();
+    let mut i = open + 1;
+    while let Some(&ch) = b.get(i) {
+        if ch == quote {
+            if b.get(i + 1) != Some(&quote) {
+                return Ok((t, i + 1));
+            }
+            t.push(quote);
+            i += 2;
+        } else if ch == '\\' && !raw {
+            let Some(&esc) = b.get(i + 1) else {
+                return Err("unterminated string escape".into());
+            };
+            i += 2;
+            t.push(match esc {
+                't' => '\t',
+                'n' => '\n',
+                'r' => '\r',
+                'b' => '\u{0008}',
+                'f' => '\u{000C}',
+                'u' | 'U' => {
+                    let width = if esc == 'u' { 4 } else { 6 };
+                    let cp = b
+                        .get(i..i + width)
+                        .filter(|w| w.iter().all(char::is_ascii_hexdigit))
+                        .and_then(|w| u32::from_str_radix(&w.iter().collect::<String>(), 16).ok())
+                        .and_then(char::from_u32)
+                        .ok_or_else(|| {
+                            format!("invalid \\{esc} escape (expected {width} hex digits)")
+                        })?;
+                    i += width;
+                    cp
+                }
+                other => other, // a quote, a backslash, or an unknown escape: drop the backslash
+            });
+        } else {
+            t.push(ch);
+            i += 1;
+        }
+    }
+    Err(if quote == '`' {
+        "unterminated delimited identifier".into()
+    } else {
+        "unterminated string literal".into()
+    })
+}
 
 fn lex(s: &str) -> Result<Lexed, String> {
     // Both vectors are sized up front because both were measured GROWING: audit item 317 counted
@@ -912,8 +981,15 @@ fn lex(s: &str) -> Result<Lexed, String> {
             '&' => out.push(Tok::Amp),
             '!' => out.push(Tok::Bang),
             '$' => {
-                // A query parameter `$name` — the name uses the bare-identifier char set.
+                // A query parameter `$name` — the name uses the bare-identifier char set, or is quoted.
                 let start = i + 1;
+                let quote = start + usize::from(b.get(start) == Some(&'@'));
+                if matches!(b.get(quote), Some('`' | '"')) {
+                    let (text, next) = lex_quoted(&b, quote)?;
+                    out.push(Tok::Param(text));
+                    i = next;
+                    continue;
+                }
                 let mut j = start;
                 while j < b.len() && (b[j].is_alphanumeric() || b[j] == '_') {
                     j += 1;
@@ -967,61 +1043,16 @@ fn lex(s: &str) -> Result<Lexed, String> {
                     out.push(Tok::Gt);
                 }
             }
-            '\'' => {
-                // A single-quoted string with backslash escapes: the simple set
-                // (`\\ \' \" \t \n \r \b \f`), `\uXXXX` (4 hex) / `\UXXXXXX` (6 hex)
-                // code points, and any other `\x` → `x` (drop the backslash). Mirrors
-                // the TS engine's lexer; a malformed `\u`/`\U` is a syntax error (kept as an
-                // intentional reject-parity divergence).
-                let mut t = String::new();
-                i += 1;
-                loop {
-                    if i >= b.len() {
-                        return Err("unterminated string literal".into());
-                    }
-                    let ch = b[i];
-                    if ch == '\'' {
-                        break; // closing quote
-                    }
-                    if ch == '\\' {
-                        let Some(&esc) = b.get(i + 1) else {
-                            return Err("unterminated string escape".into());
-                        };
-                        match esc {
-                            '\\' => t.push('\\'),
-                            '\'' => t.push('\''),
-                            '"' => t.push('"'),
-                            't' => t.push('\t'),
-                            'n' => t.push('\n'),
-                            'r' => t.push('\r'),
-                            'b' => t.push('\u{0008}'),
-                            'f' => t.push('\u{000C}'),
-                            'u' | 'U' => {
-                                let width = if esc == 'u' { 4 } else { 6 };
-                                let end = i + 2 + width;
-                                let cp = b
-                                    .get(i + 2..end)
-                                    .map(|w| w.iter().collect::<String>())
-                                    .and_then(|h| u32::from_str_radix(&h, 16).ok())
-                                    .and_then(char::from_u32)
-                                    .ok_or_else(|| {
-                                        format!(
-                                            "invalid \\{esc} escape (expected {width} hex digits)"
-                                        )
-                                    })?;
-                                t.push(cp);
-                                i = end;
-                                continue;
-                            }
-                            other => t.push(other), // unknown escape: drop the backslash
-                        }
-                        i += 2;
-                        continue;
-                    }
-                    t.push(ch);
-                    i += 1;
-                }
-                out.push(Tok::Str(t));
+            '\'' | '"' | '`' | '@' => {
+                let open = i + usize::from(c == '@');
+                let (text, next) = lex_quoted(&b, open)?;
+                out.push(match b[open] {
+                    '\'' => Tok::Str(text),
+                    '"' => Tok::DStr(text),
+                    _ => Tok::Quoted(text),
+                });
+                i = next;
+                continue;
             }
             _ if c.is_ascii_digit() || c == '.' => {
                 // Radix prefixes `0x`/`0o`/`0b` — an integer in that base (value as
@@ -1334,18 +1365,36 @@ impl Parser {
         }
     }
 
-    /// An identifier in a BINDING position (a variable or label name), where an ISO
-    /// reserved word is not a bare identifier (`MATCH (select)` / `(n:Match)` are
-    /// rejected, matching the TS engine). Reserved words stay usable as keywords, function
-    /// names, and property keys — only a fresh binding name is constrained.
-    fn ident_binding(&mut self) -> Result<String, String> {
-        let s = self.ident()?;
-        if is_reserved_word(&s) {
-            return Err(format!(
-                "`{s}` is a reserved word and cannot be a bare identifier"
-            ));
+    /// Whether a variable's name comes next: a bare word, or one in backticks.
+    fn at_var(&self) -> bool {
+        matches!(self.peek(), Some(Tok::Ident(_) | Tok::Quoted(_)))
+    }
+
+    /// A variable's name. ISO gives a variable no quoted form; both engines take backticks as an extension, and not
+    /// double quotes, because `"x"` where a value stands is text. `what` names the role in an error.
+    fn var(&mut self, what: &str) -> Result<String, String> {
+        match self.bump() {
+            Some(Tok::Ident(s)) if is_reserved_word(&s) => Err(reserved_error(&s, what)),
+            Some(Tok::Ident(s) | Tok::Quoted(s)) => Ok(s),
+            other => Err(format!("expected {what}, got {other:?}")),
         }
-        Ok(s)
+    }
+
+    /// A name that is not a variable: a label, an edge type, an alias, a record field, a procedure or its output
+    /// column. An ISO reserved word must be quoted here (`MATCH (n:Match)` is rejected, as in the TS engine).
+    fn name(&mut self, what: &str) -> Result<String, String> {
+        match self.peek() {
+            Some(Tok::DStr(_)) => self.member_name(),
+            _ => self.var(what),
+        }
+    }
+
+    /// A property name (`n.count`, `{count: 5}`), where a reserved word needs no quotes, like `obj.count` in JS.
+    fn member_name(&mut self) -> Result<String, String> {
+        match self.bump() {
+            Some(Tok::Ident(s) | Tok::Quoted(s) | Tok::DStr(s)) => Ok(s),
+            other => Err(format!("expected a property name, got {other:?}")),
+        }
     }
 
     // query := MATCH pattern [WHERE expr]
@@ -1412,10 +1461,8 @@ impl Parser {
         }
         // Named-path form: `MATCH p = <selector> (a)-[:R]->*(b)`. The path variable
         // binds to the row's path (lineage); the rest (WHERE/WITH/RETURN) is shared.
-        if matches!(self.peek(), Some(Tok::Ident(_)))
-            && self.toks.get(self.pos + 1) == Some(&Tok::Eq)
-        {
-            let pname = self.ident()?;
+        if self.at_var() && self.toks.get(self.pos + 1) == Some(&Tok::Eq) {
+            let pname = self.var("a path variable")?;
             self.expect(&Tok::Eq)?;
             self.path_vars.insert(pname);
             // With a shortest-path selector it is a shortest-path pattern; without
@@ -1965,13 +2012,13 @@ impl Parser {
     fn next_yield(&mut self, plan: Plan) -> Result<Plan, String> {
         let mut items: Vec<RetItem> = Vec::new();
         loop {
-            let col = self.ident()?;
+            let col = self.name("a YIELD column")?;
             let slot = *self
                 .scope
                 .get(&col)
                 .ok_or_else(|| format!("YIELD: unknown column `{col}`"))?;
             let name = if self.eat_kw("AS") {
-                self.ident()?
+                self.var("a YIELD alias")?
             } else {
                 col
             };
@@ -2336,7 +2383,7 @@ impl Parser {
     fn sort_keys(&mut self, out_names: &[String]) -> Result<Vec<crate::ir::SortKey>, String> {
         let mut keys = Vec::new();
         loop {
-            let name = self.ident()?;
+            let name = self.var("a variable")?;
             let slot = out_names
                 .iter()
                 .position(|n| n == &name)
@@ -2426,7 +2473,7 @@ impl Parser {
         let mut keys = Vec::new();
         loop {
             let alias = match self.peek() {
-                Some(Tok::Ident(name)) => visible
+                Some(Tok::Ident(name) | Tok::Quoted(name)) => visible
                     .iter()
                     .position(|n| n == name)
                     .filter(|_| terminator(self.toks.get(self.pos + 1)))
@@ -2497,14 +2544,14 @@ impl Parser {
     // inside stay bare (they are standalone-valid GQL). See gql-extensions.md §1.
     fn merge(&mut self) -> Result<Plan, String> {
         self.expect(&Tok::LParen)?;
-        let var = if matches!(self.peek(), Some(Tok::Ident(_))) {
-            Some(self.ident()?)
+        let var = if self.at_var() {
+            Some(self.var("a variable")?)
         } else {
             None
         };
         // v1: exactly one label (the upsert target's).
         self.expect(&Tok::Colon)?;
-        let label = self.ident()?;
+        let label = self.name("a label name")?;
         let props = if matches!(self.peek(), Some(Tok::LBrace)) {
             self.literal_props("a _MERGE key")?
         } else {
@@ -2587,13 +2634,13 @@ impl Parser {
     ) -> Result<Plan, String> {
         let rel = self.rel(false)?;
         self.expect(&Tok::LParen)?;
-        let end_var = if matches!(self.peek(), Some(Tok::Ident(_))) {
-            Some(self.ident()?)
+        let end_var = if self.at_var() {
+            Some(self.var("a variable")?)
         } else {
             None
         };
         self.expect(&Tok::Colon)?;
-        let end_label = self.ident()?;
+        let end_label = self.name("a label name")?;
         let end_props = if matches!(self.peek(), Some(Tok::LBrace)) {
             self.literal_props("a _MERGE key")?
         } else {
@@ -2711,7 +2758,7 @@ impl Parser {
                         ops.push(crate::ir::SetOp::AddLabel { slot, label });
                     } else {
                         self.expect(&Tok::Dot)?;
-                        let key = self.ident()?;
+                        let key = self.member_name()?;
                         self.expect(&Tok::Eq)?;
                         let value = self.expr()?;
                         ops.push(crate::ir::SetOp::Set { slot, key, value });
@@ -2728,7 +2775,7 @@ impl Parser {
                         ops.push(crate::ir::SetOp::RemoveLabel { slot, label });
                     } else {
                         self.expect(&Tok::Dot)?;
-                        let key = self.ident()?;
+                        let key = self.member_name()?;
                         ops.push(crate::ir::SetOp::Remove { slot, key });
                     }
                     if !self.eat(&Tok::Comma) {
@@ -2743,7 +2790,7 @@ impl Parser {
                     return Err("expected DELETE after DETACH".into());
                 }
                 loop {
-                    let var = self.ident()?;
+                    let var = self.var("a variable")?;
                     let slot = *self
                         .scope
                         .get(&var)
@@ -2767,13 +2814,13 @@ impl Parser {
     // consume the label and return it (`Some`) — the caller emits a label op.
     // Otherwise the next token is a `.key` the caller reads (`None`).
     fn slot_label(&mut self) -> Result<(usize, Option<String>), String> {
-        let var = self.ident()?;
+        let var = self.var("a variable")?;
         let slot = *self
             .scope
             .get(&var)
             .ok_or_else(|| format!("unknown variable `{var}`"))?;
         if self.eat(&Tok::Colon) || self.eat_kw("IS") {
-            Ok((slot, Some(self.ident()?)))
+            Ok((slot, Some(self.name("a label name")?)))
         } else {
             Ok((slot, None))
         }
@@ -2781,13 +2828,13 @@ impl Parser {
 
     // A bound `var.key` reference (the target of a SET/REMOVE).
     fn slot_dot_key(&mut self) -> Result<(usize, String), String> {
-        let var = self.ident()?;
+        let var = self.var("a variable")?;
         let slot = *self
             .scope
             .get(&var)
             .ok_or_else(|| format!("unknown variable `{var}`"))?;
         self.expect(&Tok::Dot)?;
-        let key = self.ident()?;
+        let key = self.member_name()?;
         Ok((slot, key))
     }
 
@@ -2930,16 +2977,16 @@ impl Parser {
         var_to_idx: &mut HashMap<String, usize>,
     ) -> Result<usize, String> {
         self.expect(&Tok::LParen)?;
-        let var = if matches!(self.peek(), Some(Tok::Ident(_))) {
-            Some(self.ident()?)
+        let var = if self.at_var() {
+            Some(self.var("a variable")?)
         } else {
             None
         };
         let mut labels = Vec::new();
         while self.eat(&Tok::Colon) {
-            labels.push(self.ident()?);
+            labels.push(self.name("a label name")?);
             while self.eat(&Tok::Amp) {
-                labels.push(self.ident()?);
+                labels.push(self.name("a label name")?);
             }
         }
         let props = if matches!(self.peek(), Some(Tok::LBrace)) {
@@ -3039,7 +3086,7 @@ impl Parser {
     /// after-join route — slower, never wrong. The error is one-sided by construction.
     fn captured_reads_outer(&self, range: (usize, usize), own: &HashMap<String, usize>) -> bool {
         self.toks[range.0..range.1].iter().any(|t| match t {
-            Tok::Ident(n) => !own.contains_key(n) && self.scope.contains_key(n),
+            Tok::Ident(n) | Tok::Quoted(n) => !own.contains_key(n) && self.scope.contains_key(n),
             _ => false,
         })
     }
@@ -3080,7 +3127,7 @@ impl Parser {
             return Ok((lits, exprs));
         }
         loop {
-            let key = self.ident()?;
+            let key = self.member_name()?;
             self.expect(&Tok::Colon)?;
             let save = self.pos;
             match self.literal_value() {
@@ -3200,7 +3247,7 @@ impl Parser {
             let mut fields: Vec<(GStr, Value)> = Vec::new();
             if !self.eat(&Tok::RBrace) {
                 loop {
-                    let key = self.ident()?;
+                    let key = self.name("a record field name")?;
                     self.expect(&Tok::Colon)?;
                     fields.push((key.into(), self.literal_value()?));
                     if !self.eat(&Tok::Comma) {
@@ -3220,7 +3267,7 @@ impl Parser {
         }
         match self.bump() {
             Some(Tok::Num(n)) => Ok(Value::Num(n)),
-            Some(Tok::Str(s)) => Ok(Value::Str(s.into())),
+            Some(Tok::Str(s) | Tok::DStr(s)) => Ok(Value::Str(s.into())),
             // In prepared mode a `$name` is not a literal — return Err so the caller
             // (props) re-parses it via the expression path into an `Expr::Param`.
             Some(Tok::Param(name)) if !self.prepared => self.lookup_param(&name),
@@ -4468,13 +4515,13 @@ impl Parser {
         // a left-outer correlated SCAN (`Plan::OptionalScan`, the FOR-driven form); a
         // BOUND variable followed by a hop is the left-outer expand below.
         self.expect(&Tok::LParen)?;
-        let var = if matches!(self.peek(), Some(Tok::Ident(_))) {
-            Some(self.ident()?)
+        let var = if self.at_var() {
+            Some(self.var("a variable")?)
         } else {
             None
         };
         let label = if self.eat(&Tok::Colon) {
-            Some(self.ident()?)
+            Some(self.name("a label name")?)
         } else {
             None
         };
@@ -4483,7 +4530,7 @@ impl Parser {
             self.expect(&Tok::LBrace)?;
             if !self.eat(&Tok::RBrace) {
                 loop {
-                    let key = self.ident()?;
+                    let key = self.member_name()?;
                     self.expect(&Tok::Colon)?;
                     filters.push((key, self.expr()?));
                     if !self.eat(&Tok::Comma) {
@@ -4765,7 +4812,7 @@ impl Parser {
         let let_base = self.lets.len();
         let mut new_binds: Vec<(String, Expr)> = Vec::new();
         loop {
-            let name = self.ident()?;
+            let name = self.var("a LET variable")?;
             self.expect(&Tok::Eq)?;
             let e = self.expr()?;
             self.lets.push((name.clone(), e.clone()));
@@ -4802,7 +4849,7 @@ impl Parser {
     /// scope and appends a `Plan::Unwind`. `WITH ORDINALITY`/`WITH OFFSET` here is
     /// part of the FOR (not the separate WITH clause), so only that spelling is eaten.
     fn for_clause(&mut self, plan: Plan) -> Result<Plan, String> {
-        let var = self.ident()?;
+        let var = self.var("a variable")?;
         if !self.eat_kw("IN") {
             return Err("expected IN after the FOR variable".into());
         }
@@ -4819,7 +4866,7 @@ impl Parser {
             if !one_based {
                 self.eat_kw("OFFSET");
             }
-            let ord_var = self.ident()?;
+            let ord_var = self.var("an ORDINALITY/OFFSET variable")?;
             let ord_slot = self.slots;
             self.slots += 1;
             self.scope.insert(ord_var, ord_slot);
@@ -4921,7 +4968,7 @@ impl Parser {
         let mut scope_vars: Vec<String> = Vec::new();
         if self.peek() != Some(&Tok::RParen) {
             loop {
-                scope_vars.push(self.ident()?);
+                scope_vars.push(self.var("a scoped variable")?);
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -5256,7 +5303,7 @@ impl Parser {
     /// YIELD selects/renames those columns (default = both). The result flows on to
     /// any following clause (RETURN/WITH/…), or the CALL is a complete statement.
     fn call_procedure(&mut self) -> Result<Plan, String> {
-        let name = self.ident()?;
+        let name = self.name("a procedure name")?;
         let result_col = crate::algo::procedure_result_col(&name)
             .ok_or_else(|| format!("unknown procedure `{name}`"))?;
         self.expect(&Tok::LParen)?;
@@ -5273,13 +5320,13 @@ impl Parser {
         let items: Vec<(String, Expr)> = if self.eat_kw("YIELD") {
             let mut ys = Vec::new();
             loop {
-                let col = self.ident()?;
+                let col = self.name("a YIELD column")?;
                 let slot = *self
                     .scope
                     .get(&col)
                     .ok_or_else(|| format!("YIELD `{col}` is not a procedure output"))?;
                 let alias = if self.eat_kw("AS") {
-                    self.ident()?
+                    self.var("a YIELD alias")?
                 } else {
                     col
                 };
@@ -5366,8 +5413,8 @@ impl Parser {
     fn node(&mut self) -> Result<ParsedNode, String> {
         self.expect(&Tok::LParen)?;
         // An identifier here is the node variable; the label (if any) follows ':'.
-        let var = if matches!(self.peek(), Some(Tok::Ident(_))) {
-            Some(self.ident_binding()?)
+        let var = if self.at_var() {
+            Some(self.var("a variable")?)
         } else {
             None
         };
@@ -5431,7 +5478,7 @@ impl Parser {
             self.expect(&Tok::RParen)?;
             return Ok(e);
         }
-        Ok(LabelExpr::Label(self.ident_binding()?))
+        Ok(LabelExpr::Label(self.name("a label name")?))
     }
 
     // rel := '-' '[' ':' R ']' '->'   (out)
@@ -5484,8 +5531,8 @@ impl Parser {
             });
         }
         self.expect(&Tok::LBracket)?;
-        let var = if matches!(self.peek(), Some(Tok::Ident(_))) {
-            Some(self.ident()?)
+        let var = if self.at_var() {
+            Some(self.var("a variable")?)
         } else {
             None
         };
@@ -5503,18 +5550,18 @@ impl Parser {
             if self.eat(&Tok::Bang) {
                 etypes.push("!".to_string());
                 if self.eat(&Tok::LParen) {
-                    etypes.push(self.ident()?);
+                    etypes.push(self.name("a label name")?);
                     while self.eat(&Tok::Pipe) {
-                        etypes.push(self.ident()?);
+                        etypes.push(self.name("a label name")?);
                     }
                     self.expect(&Tok::RParen)?;
                 } else {
-                    etypes.push(self.ident()?);
+                    etypes.push(self.name("a label name")?);
                 }
             } else {
-                etypes.push(self.ident()?);
+                etypes.push(self.name("a label name")?);
                 while self.eat(&Tok::Pipe) {
-                    etypes.push(self.ident()?);
+                    etypes.push(self.name("a label name")?);
                 }
             }
         }
@@ -5657,14 +5704,14 @@ impl Parser {
                     let expr = self.expr()?;
                     let aggs = self.having_aggs.take().expect("hoisting");
                     let name = if self.eat_kw("AS") {
-                        self.ident()?
+                        self.name("an alias name")?
                     } else {
                         self.item_name(&expr, first)
                     };
                     RetItem::AggExpr { name, expr, aggs }
                 } else {
                     let name = if self.eat_kw("AS") {
-                        self.ident()?
+                        self.name("an alias name")?
                     } else {
                         self.source_text(first)
                     };
@@ -5698,7 +5745,7 @@ impl Parser {
                 let e = self.expr()?;
                 let aggs = self.having_aggs.take().unwrap_or_default();
                 let name = if self.eat_kw("AS") {
-                    self.ident()?
+                    self.name("an alias name")?
                 } else {
                     self.item_name(&e, first)
                 };
@@ -5906,7 +5953,7 @@ impl Parser {
             // `'<label>' IN labels(x)` (the label set is never null, so `IS NOT
             // LABELED` is a plain negation).
             if self.eat_kw("LABELED") {
-                let label = self.ident()?;
+                let label = self.name("a label name")?;
                 let pred = Expr::In {
                     needle: Box::new(Expr::Lit(Value::Str(label.into()))),
                     haystack: Box::new(Expr::Call {
@@ -6188,7 +6235,7 @@ impl Parser {
             self.pos += 1; // LET
             let base = self.lets.len();
             loop {
-                let name = self.ident()?;
+                let name = self.var("a LET variable")?;
                 self.expect(&Tok::Eq)?;
                 // The binding value's top-level `IN` is the LET separator, not
                 // membership (a parenthesized `IN` is restored inside `primary`).
@@ -6248,7 +6295,7 @@ impl Parser {
                 let mut fields = Vec::new();
                 if self.peek() != Some(&Tok::RBrace) {
                     loop {
-                        let key = self.ident()?;
+                        let key = self.name("a record field name")?;
                         self.expect(&Tok::Colon)?;
                         fields.push((key, self.expr()?));
                         if !self.eat(&Tok::Comma) {
@@ -6263,7 +6310,7 @@ impl Parser {
                 self.pos += 1;
                 Ok(Expr::Lit(Value::Num(n)))
             }
-            Some(Tok::Str(s)) => {
+            Some(Tok::Str(s) | Tok::DStr(s)) => {
                 self.pos += 1;
                 Ok(Expr::Lit(Value::Str(s.into())))
             }
@@ -6356,7 +6403,9 @@ impl Parser {
                             _ => None,
                         };
                         if let Some(ztag) = ztag {
-                            if let Some(Tok::Str(lit)) = self.toks.get(self.pos + 1).cloned() {
+                            if let Some(Tok::Str(lit) | Tok::DStr(lit)) =
+                                self.toks.get(self.pos + 1).cloned()
+                            {
                                 self.pos += 2; // consume TIME/DATETIME and the string
                                 let t = crate::temporal::Temporal::parse(ztag, &lit)
                                     .map_err(|e| format!("invalid ZONED {kind} literal: {e}"))?;
@@ -6370,7 +6419,7 @@ impl Parser {
                 // (A bare `date` not followed by a string stays an ordinary
                 // variable/property.)
                 if let Some(tag) = temporal_tag(&s) {
-                    if let Some(Tok::Str(lit)) = self.peek() {
+                    if let Some(Tok::Str(lit) | Tok::DStr(lit)) = self.peek() {
                         let lit = lit.clone();
                         self.pos += 1;
                         let t = crate::temporal::Temporal::parse(tag, &lit)
@@ -6413,42 +6462,58 @@ impl Parser {
                     let call = self.call(&s)?;
                     return self.field_chain(call);
                 }
-                // A path variable resolves to the current row's path (lineage),
-                // not a slot — there is exactly one path per row.
-                if self.path_vars.contains(&s) {
-                    return Ok(Expr::Path);
+                if is_reserved_word(&s) {
+                    return Err(reserved_error(&s, "a variable"));
                 }
-                // A `LET`-bound local name inlines its bound expression (innermost
-                // binding wins), before any graph-variable resolution.
-                if let Some((_, e)) = self.lets.iter().rev().find(|(n, _)| n == &s) {
-                    return Ok(e.clone());
+                self.variable_ref(s)
+            }
+            Some(Tok::Quoted(s)) => {
+                self.pos += 1;
+                if self.peek() == Some(&Tok::LParen) {
+                    return Err("a function name cannot be quoted".into());
                 }
-                let slot = *self
-                    .scope
-                    .get(&s)
-                    .ok_or_else(|| format!("unknown variable `{s}`"))?;
-                // `x:LabelExpr` — a boolean label predicate in expression position
-                // (`WHERE x:Person`, `WHERE x:Person|Software`, `x:A&B`, `x:!A`).
-                // Lowered via the shared label-expression lowering to a predicate
-                // over `labels(x)` (a single label is `'Label' IN labels(x)`).
-                if self.eat(&Tok::Colon) {
-                    let le = self.parse_label_expr()?;
-                    return Ok(lower_label_expr(&le, slot));
-                }
-                if self.eat(&Tok::Dot) {
-                    // The FIRST `.key` stays a `Prop` (the shape the optimizer
-                    // seeks on); any further `.key` are record-field accesses on
-                    // the value it produced (e.g. `n.meta.city`).
-                    let key = self.ident()?;
-                    self.field_chain(Expr::Prop { slot, key })
-                } else {
-                    // A bare variable may still be subscripted (`x[0]` — a group
-                    // variable list), so route through `field_chain` (a no-op when
-                    // nothing follows).
-                    self.field_chain(Expr::Slot(slot))
-                }
+                self.variable_ref(s)
             }
             other => Err(format!("expected an expression, got {other:?}")),
+        }
+    }
+
+    /// A variable in expression position, its name already consumed: with what may follow it, a label test (`x:Person`),
+    /// a property (`x.k`) or a subscript (`x[0]`).
+    fn variable_ref(&mut self, s: String) -> Result<Expr, String> {
+        // A path variable resolves to the current row's path (lineage),
+        // not a slot — there is exactly one path per row.
+        if self.path_vars.contains(&s) {
+            return Ok(Expr::Path);
+        }
+        // A `LET`-bound local name inlines its bound expression (innermost
+        // binding wins), before any graph-variable resolution.
+        if let Some((_, e)) = self.lets.iter().rev().find(|(n, _)| n == &s) {
+            return Ok(e.clone());
+        }
+        let slot = *self
+            .scope
+            .get(&s)
+            .ok_or_else(|| format!("unknown variable `{s}`"))?;
+        // `x:LabelExpr` — a boolean label predicate in expression position
+        // (`WHERE x:Person`, `WHERE x:Person|Software`, `x:A&B`, `x:!A`).
+        // Lowered via the shared label-expression lowering to a predicate
+        // over `labels(x)` (a single label is `'Label' IN labels(x)`).
+        if self.eat(&Tok::Colon) {
+            let le = self.parse_label_expr()?;
+            return Ok(lower_label_expr(&le, slot));
+        }
+        if self.eat(&Tok::Dot) {
+            // The FIRST `.key` stays a `Prop` (the shape the optimizer
+            // seeks on); any further `.key` are record-field accesses on
+            // the value it produced (e.g. `n.meta.city`).
+            let key = self.member_name()?;
+            self.field_chain(Expr::Prop { slot, key })
+        } else {
+            // A bare variable may still be subscripted (`x[0]` — a group
+            // variable list), so route through `field_chain` (a no-op when
+            // nothing follows).
+            self.field_chain(Expr::Slot(slot))
         }
     }
 
@@ -6475,7 +6540,7 @@ impl Parser {
         };
         loop {
             if self.eat(&Tok::Dot) {
-                let key = self.ident()?;
+                let key = self.member_name()?;
                 base = Expr::Field {
                     base: Box::new(base),
                     key,
@@ -6642,13 +6707,13 @@ impl Parser {
     // property name. Presence-not-value — see `Expr::PropertyExists`.
     fn property_exists_expr(&mut self) -> Result<Expr, String> {
         self.expect(&Tok::LParen)?;
-        let var = self.ident()?;
+        let var = self.var("a variable")?;
         let slot = *self
             .scope
             .get(&var)
             .ok_or_else(|| format!("unknown variable `{var}`"))?;
         self.expect(&Tok::Comma)?;
-        let key = self.ident()?;
+        let key = self.member_name()?;
         self.expect(&Tok::RParen)?;
         Ok(Expr::PropertyExists { slot, key })
     }
@@ -6690,7 +6755,7 @@ impl Parser {
                         return true;
                     }
                 }
-                Tok::Ident(s) if self.scope.contains_key(s) => return false,
+                Tok::Ident(s) | Tok::Quoted(s) if self.scope.contains_key(s) => return false,
                 _ => {}
             }
             i += 1;
@@ -6771,7 +6836,7 @@ impl Parser {
         let mut fields: Vec<(GStr, Value)> = Vec::new();
         if !matches!(self.peek(), Some(Tok::RBrace)) {
             loop {
-                let name = self.ident()?;
+                let name = self.name("a record field name")?;
                 self.expect(&Tok::Colon)?;
                 self.expect(&Tok::Colon)?;
                 let (category, nested): (&'static str, Value) = if self.peek_kw("RECORD")

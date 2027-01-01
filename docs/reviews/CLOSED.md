@@ -1443,7 +1443,7 @@ cast record to number` vs TS `cannot cast **a map** to number` (a different TYPE
   article). Both raise `E_INVALID_VALUE`, and the differential fuzzer compares CODES, so nothing
   reaches this. Item 353 made the ELEMENT messages byte-identical by hand; the rest of the table was
   never checked.
-- **OPEN, same origin — `from` as a bare record-field name.** `RETURN {from: 1}` → native accepts
+- **~~OPEN~~ CLOSED by item 3777 (both refuse it, as ISO does), same origin — `from` as a bare record-field name.** `RETURN {from: 1}` → native accepts
   it, TS rejects it as a reserved word (_"quote it as a delimited identifier with backticks"_).
   Found because an edge-element lookalike map needs a `from` key. Whether `from` is reserved in that
   position is an ISO BNF question and needs the grammar, not a guess.
@@ -134161,6 +134161,27 @@ side is safe by construction (rule lxiii).
 
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
+
+## Item 3777: BUILT — quoted names and text as ISO writes them, the same in both engines
+
+`Project`, `Order` and `Group` are ISO reserved words. TS took them in backticks; the Rust engine had no quoted names at all, so such a label could not be matched, though a bare `INSERT (:Project)` made one.
+
+- **The rules, from the ISO grammar** (`<delimited identifier>`, `<character string literal>`). A name goes in backticks or double quotes, text in single or double quotes. The quote is written doubled inside, a backslash starts an escape, and `@` in front turns escapes off. Parameter names can be quoted.
+- **`"x"` is both a name and text.** The lexers mark it and the parser decides by position. So `ORDER BY "x"` sorts by a constant.
+- **Variables** take backticks in both engines, an extension (ISO: `<binding variable>` is a `<regular identifier>`), and not double quotes. A function name cannot be quoted.
+- **Bare reserved words.** Rust now refuses them where TS did: a label in `INSERT` / `SET` / `_MERGE`, an edge type, a variable, an alias, a record field (`RETURN {from: 1}`). A property needs no quotes in either (`n.order`). New in TS: `MATCH path = ...` is refused; Rust follows.
+- **Also in TS:** letters beyond ASCII in a bare name (Rust had them), `shortest` is not reserved, and `quoteIdent` doubles a backslash, which now matters.
+- **`inferDeps` missed** quoted names, every label after the first in `:A|B`, `IS A`, `PROPERTY_EXISTS`, and names beyond ASCII. A live query on those could keep old rows.
+- **The sync client's query signature** ignores spacing outside quotes. It now knows `@'c:\'`, or two queries that differ in the spaces of a text could have shared one entry.
+- **Literal lifting** (`auto-param.ts`) would have turned `(n:"Order")` into a parameter. It now lifts a double-quoted token only where it cannot be a name.
+
+Parsing a text not seen before: Rust unchanged (4.4, 4.9 and 89 µs for three queries, old and new). TS about 3% slower (3.5 to 3.6, 3.9 to 4.1, 8.3 to 8.6 µs). Testing for a non-ASCII first letter before the ASCII one cost another 2%.
+
+Tests: `quoted-names.test.ts` runs every position and spelling, and 20,000 random quoted texts, through both engines. 25 mutants: 24 caught. The other, `order_keys` without quoted names, gives the same answer by another path.
+
+Fixed on the way (`@lenke/sync`): a tab whose worker had died went on saying `connected: true` until the new worker reported, and a call made in between came back `not-sent`. The browser test failed on it once, under load.
+
+Seen and left: TS answers `null` for a field of a record held in a variable (`FOR r IN [{a: 4}] RETURN r.a`), Rust 4. Rust refuses a query that starts with `LET`. TS joins `'\uD83D\uDE00'` into one character, Rust refuses it.
 
 ## Item 3776: FIXED — a crashed tab could leave every other tab with old rows for good (`@lenke/sync`)
 

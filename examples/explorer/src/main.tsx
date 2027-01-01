@@ -1,4 +1,5 @@
 import { Graph } from '@lenke/core';
+import { quoteIdent } from '@lenke/gql';
 import { deserialize, type FormatName } from '@lenke/serialization';
 import {
   type PointerEvent as ReactPointerEvent,
@@ -119,12 +120,12 @@ const SchemaPanel = ({
       <div style={{ color: '#8b93a7', marginBottom: 4 }}>vertex labels</div>
       {schema.vertexLabels.length === 0 && <div style={{ color: '#5a6172' }}>none</div>}
       {schema.vertexLabels.map(({ label, count }) =>
-        chip(label, count, `MATCH (n:${label}) RETURN n`, colorFor(label)),
+        chip(label, count, `MATCH (n:${quoteIdent(label)}) RETURN n`, colorFor(label)),
       )}
       <div style={{ color: '#8b93a7', margin: '12px 0 4px' }}>edge types</div>
       {schema.edgeLabels.length === 0 && <div style={{ color: '#5a6172' }}>none</div>}
       {schema.edgeLabels.map(({ label, count }) =>
-        chip(label, count, `MATCH (a)-[:${label}]->(b) RETURN a, b`, colorFor(label)),
+        chip(label, count, `MATCH (a)-[:${quoteIdent(label)}]->(b) RETURN a, b`, colorFor(label)),
       )}
       {schema.vertexKeys.length > 0 && (
         <>

@@ -49,7 +49,7 @@ export const QUERIES = {
       })),
   },
   task: {
-    text: 'MATCH (t:Task {id: $id}) OPTIONAL MATCH (t)-[:IN_PROJ]->(p:Proj) RETURN t.id AS id, t.title AS title, t.status AS status, p.id AS project',
+    text: 'MATCH (t:Task {id: $id}) OPTIONAL MATCH (t)-[:IN_PROJ]->(p:Proj) RETURN t.id AS id, t.title AS title, t.status AS status, p.id AS `project`',
     expect: (model, id) =>
       all(model, (t) => t.id === id).map((t) => ({
         id: t.id,
@@ -59,7 +59,7 @@ export const QUERIES = {
       })),
   },
   runs: {
-    text: 'MATCH (r:Run)-[:OF]->(t:Task {id: $id}) RETURN r.id AS id, r.status AS status, r.progress AS progress',
+    text: 'MATCH (r:Run)-[:`OF`]->(t:Task {id: $id}) RETURN r.id AS id, r.status AS status, r.progress AS progress',
     key: 'id',
     expect: (model, id) =>
       [...model.runs.values()]
@@ -67,7 +67,7 @@ export const QUERIES = {
         .map((r) => ({ id: r.id, status: r.status, progress: r.progress })),
   },
   busy: {
-    text: "MATCH (t:Task)-[:IN_PROJ]->(p:Proj {id: $id}) WHERE EXISTS { (r:Run {status: 'running'})-[:OF]->(t) } RETURN t.id AS id",
+    text: "MATCH (t:Task)-[:IN_PROJ]->(p:Proj {id: $id}) WHERE EXISTS { (r:Run {status: 'running'})-[:`OF`]->(t) } RETURN t.id AS id",
     expect: (model, id) => {
       const running = new Set(
         [...model.runs.values()].filter((r) => r.status === 'running').map((r) => r.task),

@@ -65,7 +65,11 @@ export type Token = {
   raw?: string;
   /** Number value, only set for `number` tokens. */
   num?: number;
-  /** True for a backtick-delimited identifier — may be any word, even reserved. */
+  /**
+   * On an `ident`: written in backticks, so it may be any word, even reserved. On a `string`: written in double quotes,
+   * which ISO reads as a NAME where a label, property, map key or alias stands, and as text everywhere else. The parser
+   * decides, since only it knows the position.
+   */
   delimited?: boolean;
   /** Zero-based offset in the source, for error messages. */
   pos: number;
@@ -100,7 +104,6 @@ const KEYWORDS = new Set([
   'distinct',
   'all',
   'any',
-  'shortest',
   'case',
   'when',
   'then',
@@ -184,14 +187,33 @@ const BARE_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * Quote `ident` (a label, property key, alias, or variable) for safe splicing
  * into a GQL query. A reserved word (`order`, `value`) or a name that isn't a
  * valid bare identifier (spaces, dots, punctuation, …) becomes a backtick-
- * delimited identifier, with any internal backtick doubled (`` `a``b` ``); a
+ * delimited identifier, with any internal backtick doubled (`` `a``b` ``) and any
+ * backslash too, since a backslash starts an escape inside quotes; a
  * plain non-reserved name is returned unchanged. The result is always a valid,
  * inert identifier — the counterpart to `$param` binding for values.
  */
 export const quoteIdent = (ident: string): string =>
-  BARE_IDENT.test(ident) && !isReserved(ident) ? ident : `\`${ident.replace(/`/g, '``')}\``;
+  BARE_IDENT.test(ident) && !isReserved(ident) ? ident : `\`${ident.replace(/[`\\]/g, '$&$&')}\``;
 
 const isDigit = (c: string): boolean => c >= '0' && c <= '9';
+
+// The non-ASCII half of a bare name, as Rust's `char::is_alphabetic` / `is_alphanumeric` in the native lexer. Only a
+// character above 0x7f is ever tested against these, so an ASCII query never runs a regex here.
+const UNICODE_START = /^\p{Alphabetic}$/u;
+const UNICODE_PART = /^[\p{Alphabetic}\p{N}]$/u;
+
+/** The length in code units of the non-ASCII character at `src[i]` when `cls` admits it, else 0. */
+const unicodeWidth = (src: string, i: number, cls: RegExp): number => {
+  const cp = src.codePointAt(i);
+
+  if (cp === undefined || cp < 0x80) {
+    return 0;
+  }
+
+  const ch = String.fromCodePoint(cp);
+
+  return cls.test(ch) ? ch.length : 0;
+};
 
 // Valid digits per integer base: hex `0x`, octal `0o`, binary `0b`. Sharing one
 // class let invalid literals like `0b1019AF` / `0o789` lex as a single token
@@ -258,11 +280,29 @@ const isIdentPartCode = (k: number): boolean =>
   (k >= CC_0 && k <= CC_9) ||
   k === CC_UNDERSCORE;
 
+/** Where the bare name running through `src[i]` ends, non-ASCII letters and digits included. */
+const identEnd = (src: string, from: number): number => {
+  let i = from;
+
+  while (i < src.length) {
+    const width = isIdentPartCode(src.charCodeAt(i)) ? 1 : unicodeWidth(src, i, UNICODE_PART);
+
+    if (width === 0) {
+      break;
+    }
+
+    i += width;
+  }
+
+  return i;
+};
+
 /** The ISO/IEC 39075 single-character string escapes (besides the quote forms). */
 const SIMPLE_ESCAPES: Record<string, string> = {
   '\\': '\\',
   "'": "'",
   '"': '"',
+  '`': '`',
   t: '\t',
   n: '\n',
   r: '\r',
@@ -292,10 +332,67 @@ const readEscape = (src: string, i: number): { text: string; next: number } => {
       throw new GqlSyntaxError(`Invalid \\${esc} escape (expected ${width} hex digits)`, i);
     }
 
-    return { text: String.fromCodePoint(parseInt(hex, 16)), next: i + 2 + width };
+    const cp = parseInt(hex, 16);
+
+    if (cp > 0x10ffff) {
+      throw new GqlSyntaxError(`Invalid \\${esc} escape (no such character)`, i);
+    }
+
+    return { text: String.fromCodePoint(cp), next: i + 2 + width };
   }
 
   return { text: esc, next: i + 2 };
+};
+
+const isQuote = (c: string): boolean => c === "'" || c === '"' || c === '`';
+
+/**
+ * Read the quoted sequence whose opening quote is `src[open]`: text in `'…'` or `"…"`, or a name in `` `…` `` or `"…"`. ISO
+ * gives all three the same rules: the quote itself is written doubled, a backslash starts an escape, and `raw` (an `@`
+ * before the opening quote) turns the escapes off.
+ */
+const readQuoted = (src: string, open: number, raw: boolean): { text: string; next: number } => {
+  const quote = src[open];
+  const bodyStart = open + 1;
+  let i = bodyStart;
+
+  // THE COMMON CASE IS ONE SLICE (item 886). The old loop appended `src[i]` per character,
+  // so a 20-character literal did 20 string concatenations and built 20 single-character
+  // strings. Item 886's census puts string-literal characters at 3-12% of the benchmark
+  // fixtures but 49.7% of ordinary string-heavy application query text, so this is not a
+  // negligible path — it is only a fixture-dependent one.
+  //
+  // Scan to the closing quote first. With no backslash in between, the value IS the span,
+  // and `readEscape` never needs to run.
+  while (i < src.length && src[i] !== quote && src[i] !== '\\') {
+    i += 1;
+  }
+
+  let text = src.slice(bodyStart, i);
+
+  // Only a literal that actually contains an escape or a doubled quote pays the per-character path.
+  while (i < src.length) {
+    if (src[i] === quote) {
+      if (src[i + 1] !== quote) {
+        return { text, next: i + 1 };
+      }
+
+      text += quote;
+      i += 2;
+    } else if (!raw && src[i] === '\\' && i + 1 < src.length) {
+      const escape = readEscape(src, i);
+      text += escape.text;
+      i = escape.next;
+    } else {
+      text += src[i];
+      i += 1;
+    }
+  }
+
+  throw new GqlSyntaxError(
+    quote === '`' ? 'Unterminated delimited identifier' : 'Unterminated string literal',
+    open,
+  );
 };
 
 // THE TWO OPERATOR TABLES, AT MODULE SCOPE (item 885).
@@ -449,92 +546,41 @@ export const tokenize = (src: string, ends?: number[]): Token[] => {
       continue;
     }
 
-    // String literals: single or double quoted.
-    if (c === "'" || c === '"') {
+    // Text in `'…'` or `"…"`, a name in `` `…` `` or `"…"`. A quoted name keeps its exact spelling and is never a keyword.
+    // `@` before the quote is ISO's `<no escape>`.
+    if (isQuote(c) || (c === '@' && isQuote(src[i + 1] ?? ''))) {
       const start = i;
-      const quote = c;
-      i += 1;
+      const raw = c === '@';
+      const quote = raw ? src[i + 1] : c;
+      const { text, next } = readQuoted(src, raw ? i + 1 : i, raw);
+      i = next;
 
-      // THE COMMON CASE IS ONE SLICE (item 886). The old loop appended `src[i]` per character,
-      // so a 20-character literal did 20 string concatenations and built 20 single-character
-      // strings. Item 886's census puts string-literal characters at 3-12% of the benchmark
-      // fixtures but 49.7% of ordinary string-heavy application query text, so this is not a
-      // negligible path — it is only a fixture-dependent one.
-      //
-      // Scan to the closing quote first. With no backslash in between, the value IS the span,
-      // and `readEscape` never needs to run.
-      const bodyStart = i;
-
-      while (i < src.length && src[i] !== quote && src[i] !== '\\') {
-        i += 1;
+      if (quote === "'") {
+        push('string', text, start);
+      } else {
+        const type = quote === '`' ? 'ident' : 'string';
+        tokens.push({ type, value: text, pos: start, delimited: true });
       }
 
-      let str = src.slice(bodyStart, i);
-
-      // Only a literal that actually contains an escape pays the per-character path, and only
-      // from the first backslash onwards.
-      while (i < src.length && src[i] !== quote) {
-        if (src[i] === '\\' && i + 1 < src.length) {
-          const { text, next } = readEscape(src, i);
-          str += text;
-          i = next;
-          continue;
-        }
-
-        str += src[i];
-        i += 1;
-      }
-
-      if (i >= src.length) {
-        throw new GqlSyntaxError('Unterminated string literal', start);
-      }
-
-      i += 1; // closing quote
-      push('string', str, start);
       continue;
     }
 
-    // Delimited identifier: `` `odd name` `` — keeps its exact spelling and is
-    // never a keyword. A backtick inside is written doubled (`` `a``b` `` → a`b),
-    // the ISO/SQL delimiter-escape convention, so any string can round-trip.
-    if (c === '`') {
-      const start = i;
-      i += 1;
-      let name = '';
-
-      while (i < src.length) {
-        if (src[i] === '`') {
-          if (src[i + 1] === '`') {
-            name += '`'; // escaped backtick (doubled)
-            i += 2;
-            continue;
-          }
-
-          break; // a lone backtick closes the identifier
-        }
-
-        name += src[i];
-        i += 1;
-      }
-
-      if (i >= src.length) {
-        throw new GqlSyntaxError('Unterminated delimited identifier', start);
-      }
-
-      i += 1; // closing backtick
-      tokens.push({ type: 'ident', value: name, pos: start, delimited: true });
-      continue;
-    }
-
-    // Parameters: `$name`.
+    // Parameters: `$name`, or a quoted name after the `$`.
     if (c === '$') {
       const start = i;
       i += 1;
       const nameStart = i;
+      const raw = src[i] === '@';
+      const quote = src[raw ? i + 1 : i];
 
-      while (i < src.length && isIdentPartCode(src.charCodeAt(i))) {
-        i += 1;
+      if (quote === '`' || quote === '"') {
+        const { text, next } = readQuoted(src, raw ? i + 1 : i, raw);
+        i = next;
+        push('param', text, start);
+        continue;
       }
+
+      i = identEnd(src, i);
 
       if (i === nameStart) {
         throw new GqlSyntaxError('Expected a parameter name after `$`', start);
@@ -625,6 +671,17 @@ export const tokenize = (src: string, ends?: number[]): Token[] => {
         i += 1;
       }
 
+      // A name with a non-ASCII letter in it is never a keyword.
+      if (src.charCodeAt(i) > 0x7f) {
+        const end = identEnd(src, i);
+
+        if (end > i) {
+          i = end;
+          push('ident', src.slice(start, end), start);
+          continue;
+        }
+      }
+
       const text = src.slice(start, i);
       // Resolve the keyword WITHOUT normalizing where possible — see KEYWORDS_UPPER.
       //   all lowercase  -> the text is its own lowercasing, so one set lookup settles it
@@ -653,6 +710,14 @@ export const tokenize = (src: string, ends?: number[]): Token[] => {
         push('ident', text, start);
       }
 
+      continue;
+    }
+
+    // A bare name that starts with a non-ASCII letter.
+    if (unicodeWidth(src, i, UNICODE_START) > 0) {
+      const start = i;
+      i = identEnd(src, i);
+      push('ident', src.slice(start, i), start);
       continue;
     }
 

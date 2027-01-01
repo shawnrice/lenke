@@ -251,7 +251,7 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
     g.begin((tx) =>
       tx.query("MATCH (t:Task {id: 't2'}) SET t.at = CAST(current_timestamp AS STRING)"),
     );
-    const at = () => g.query("MATCH (t:Task {id: 't2'}) RETURN t.at AS at");
+    const at = () => g.query("MATCH (t:Task {id: 't2'}) RETURN t.at AS `at`");
     const first = at();
     expect(JSON.stringify(first)).toContain('2026-01-02');
     older.rollback();
@@ -534,7 +534,7 @@ describe.each(builds)('stacked transactions (%s)', (_name, load) => {
       ),
     ).toBe('E_MISSING_VERTEX');
     expect(code(put({ list: [1, 2], flag: true, none: null }))).toBe('ok');
-    expect(g.query('MATCH (v:V) RETURN v.id AS id, v.list AS list, v.none AS none')).toEqual([
+    expect(g.query('MATCH (v:V) RETURN v.id AS id, v.list AS `list`, v.none AS none')).toEqual([
       { id: 'v', list: [1, 2], none: null },
     ]);
   });

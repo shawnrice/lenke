@@ -599,6 +599,16 @@ export const parse = (
   const checkSoft = (word: string): boolean =>
     peek().type === 'ident' && !peek().delimited && peek().value.toLowerCase() === word;
 
+  /** Is the next token the unquoted word `word`, whether or not it lexes as a keyword? */
+  const checkWord = (word: string): boolean => {
+    const tok = peek();
+
+    return (
+      (tok.type === 'keyword' || (tok.type === 'ident' && !tok.delimited)) &&
+      tok.value.toLowerCase() === word
+    );
+  };
+
   const expectSoft = (word: string): Token => {
     if (!checkSoft(word)) {
       throw new GqlSyntaxError(
@@ -736,6 +746,14 @@ export const parse = (
     return expect('ident', what).value;
   };
 
+  /**
+   * A name that is not a variable: a label, an edge type, an alias, a record field, a procedure or its output column. ISO
+   * lets these be written in double quotes as well as in backticks; a variable takes only backticks here, and there as an
+   * extension, because `"x"` where a value stands is text.
+   */
+  const quotedName = (what: string): string =>
+    check('string') && peek().delimited ? advance().value : bindName(what);
+
   // A property / field name after `.` (`n.count`, `rec.year`, `n.date`). Unlike a bound
   // variable (see `bindName`), a reserved word IS a valid property name here — the native
   // engine accepts keywords as member names (like JS `obj.count`), so the two engines must
@@ -749,6 +767,10 @@ export const parse = (
       advance();
 
       return tok.raw ?? tok.value;
+    }
+
+    if (tok.type === 'string' && tok.delimited) {
+      return advance().value;
     }
 
     return expect('ident', 'a property name').value;
@@ -872,7 +894,7 @@ export const parse = (
       return inner;
     }
 
-    return { kind: 'label', name: bindName('a label name') };
+    return { kind: 'label', name: quotedName('a label name') };
   };
 
   const parseRelDetail = (): {
@@ -1159,7 +1181,7 @@ export const parse = (
     if (checkKeyword('any')) {
       advance();
 
-      if (checkKeyword('shortest')) {
+      if (checkSoft('shortest')) {
         advance();
 
         return 'anyShortest';
@@ -1172,7 +1194,7 @@ export const parse = (
     if (checkKeyword('all')) {
       advance();
 
-      if (checkKeyword('shortest')) {
+      if (checkSoft('shortest')) {
         advance();
 
         return 'allShortest';
@@ -1183,7 +1205,7 @@ export const parse = (
       return 'walk';
     }
 
-    if (checkKeyword('shortest')) {
+    if (checkSoft('shortest')) {
       advance();
 
       // `SHORTEST k [GROUP[S]]`.
@@ -1219,8 +1241,8 @@ export const parse = (
       const selPos = peek().pos;
       let pathVar: string | undefined;
 
-      if (check('ident') && tokens[pos + 1]?.type === 'eq') {
-        pathVar = advance().value;
+      if ((check('ident') || check('keyword')) && tokens[pos + 1]?.type === 'eq') {
+        pathVar = bindName('a path variable');
         advance(); // '='
       }
 
@@ -1367,8 +1389,7 @@ export const parse = (
   // `DIFFERENT (EDGE [BINDINGS] | EDGES)` → trail (lenke's default). Applies to
   // every path in the MATCH.
   const parseMatchMode = (): PathMode | undefined => {
-    const soft = (word: string): boolean =>
-      (peek().type === 'ident' || peek().type === 'keyword') && peek().value.toLowerCase() === word;
+    const soft = (word: string): boolean => checkWord(word);
 
     if (soft('repeatable')) {
       advance();
@@ -1414,7 +1435,7 @@ export const parse = (
   };
 
   const parseYieldItem = (): YieldItem => {
-    const name = bindName('a YIELD column name');
+    const name = quotedName('a YIELD column name');
     const alias = checkKeyword('as') ? (advance(), bindName('a YIELD alias')) : undefined;
 
     return { name, ...(alias !== undefined ? { alias } : {}) };
@@ -1484,11 +1505,11 @@ export const parse = (
       return parseInlineCall(optional);
     }
 
-    let name = bindName('a procedure name');
+    let name = quotedName('a procedure name');
 
     while (check('dot')) {
       advance();
-      name += `.${bindName('a procedure name segment')}`;
+      name += `.${quotedName('a procedure name segment')}`;
     }
 
     expect('lparen', "'(' after a procedure name");
@@ -1641,7 +1662,7 @@ export const parse = (
 
       // ISO `<labeled predicate>`: IS [NOT] LABELED <label expression>. LABELED
       // is a non-reserved keyword, so it arrives as an identifier.
-      if (check('ident') && peek().value.toLowerCase() === 'labeled') {
+      if (checkWord('labeled')) {
         advance();
 
         return { kind: 'isLabeled', expr: e, label: parseLabelExpr(), negated };
@@ -1649,7 +1670,7 @@ export const parse = (
 
       // ISO `<value type predicate>`: IS [NOT] TYPED <type> [NOT NULL]. TYPED is
       // reserved-but-not-structural, so it arrives as an identifier.
-      if ((check('ident') || check('keyword')) && peek().value.toLowerCase() === 'typed') {
+      if (checkWord('typed')) {
         advance();
         const ty = parseValueTypeTest();
         let notNull = false;
@@ -1664,7 +1685,7 @@ export const parse = (
       }
 
       // `<edge> IS [NOT] DIRECTED`.
-      if (check('ident') && peek().value.toLowerCase() === 'directed') {
+      if (checkWord('directed')) {
         advance();
 
         return { kind: 'graphPred', predKind: 'directed', args: [e], negated };
@@ -1675,10 +1696,10 @@ export const parse = (
         ['source', 'sourceOf'],
         ['destination', 'destOf'],
       ] as const) {
-        if (check('ident') && peek().value.toLowerCase() === word) {
+        if (checkWord(word)) {
           advance();
 
-          if (!((check('keyword') || check('ident')) && peek().value.toLowerCase() === 'of')) {
+          if (!checkWord('of')) {
             throw new GqlSyntaxError('expected OF after SOURCE/DESTINATION', peek().pos);
           }
 
@@ -1711,7 +1732,7 @@ export const parse = (
     // ISO string-matching predicates. `contains`/`starts`/`ends` are non-reserved
     // words (plain idents after a complete operand); they desugar to the
     // equivalent BOOL functions. `STARTS`/`ENDS` require a following `WITH`.
-    if (check('ident')) {
+    if (check('ident') && !peek().delimited) {
       const word = peek().value.toLowerCase();
 
       if (word === 'contains') {
@@ -2006,8 +2027,7 @@ export const parse = (
   // Parse a `<value type>` for `IS TYPED`: `[ANY] RECORD [{…}]` (open/closed) or a
   // scalar type name. Recursive — a record field is itself a `<value type>`.
   const parseValueTypeTest = (): TypeTest => {
-    const isWord = (w: string): boolean =>
-      (check('ident') || check('keyword')) && peek().value.toLowerCase() === w;
+    const isWord = (w: string): boolean => checkWord(w);
 
     if (isWord('record')) {
       advance();
@@ -2049,7 +2069,7 @@ export const parse = (
 
     if (!check('rbrace')) {
       do {
-        const name = bindName('a record field name');
+        const name = quotedName('a record field name');
         expect('colon', "':' or '::' after a record field name");
 
         if (check('colon')) {
@@ -2085,7 +2105,7 @@ export const parse = (
   const readTypeName = (): string => {
     const typeTok = peek();
 
-    if (typeTok.type !== 'ident' && typeTok.type !== 'keyword') {
+    if (typeTok.delimited || (typeTok.type !== 'ident' && typeTok.type !== 'keyword')) {
       throw new GqlSyntaxError(
         `expected a type name, got '${typeTok.value || typeTok.type}'`,
         typeTok.pos,
@@ -2247,7 +2267,7 @@ export const parse = (
 
     if (!check('rbrace')) {
       do {
-        const key = bindName('a record field name');
+        const key = quotedName('a record field name');
         expect('colon', "':' after a record field name");
         fields.push({ key, value: parseExpr() });
       } while (check('comma') && (advance(), true));
@@ -2352,8 +2372,7 @@ export const parse = (
   // desugars to trim/ltrim/rtrim (each takes the optional trim character set).
   const parseTrim = (): Expr => {
     expect('lparen', "'(' after TRIM");
-    const softKw = (w: string): boolean =>
-      (check('keyword') || check('ident')) && peek().value.toLowerCase() === w;
+    const softKw = (w: string): boolean => checkWord(w);
     let name = 'trim';
 
     if (softKw('leading')) {
@@ -2406,11 +2425,15 @@ export const parse = (
   // special forms (`CAST`, `PROPERTY_EXISTS`, `ALL_DIFFERENT`/`SAME`, `TRIM`).
   // Extracted from `parsePrimary` to keep that dispatcher under the complexity budget.
   const parseCallOrSpecial = (t: ReturnType<typeof peek>): Expr => {
-    if (!t.delimited && t.value.toLowerCase() === 'cast') {
+    if (t.delimited) {
+      throw new GqlSyntaxError('A function name cannot be quoted', t.pos);
+    }
+
+    if (t.value.toLowerCase() === 'cast') {
       return parseCast();
     }
 
-    if (!t.delimited && t.value.toLowerCase() === 'property_exists') {
+    if (t.value.toLowerCase() === 'property_exists') {
       expect('lparen', "'(' after PROPERTY_EXISTS");
       const variable = bindName('an element variable');
       expect('comma', "',' in PROPERTY_EXISTS(n, key)");
@@ -2422,7 +2445,7 @@ export const parse = (
 
     const identityKind = { all_different: 'allDifferent', same: 'same' }[t.value.toLowerCase()];
 
-    if (!t.delimited && identityKind) {
+    if (identityKind) {
       const { args } = parseCallArgs();
 
       if (args.length < 2) {
@@ -2437,7 +2460,7 @@ export const parse = (
       };
     }
 
-    if (!t.delimited && t.value.toLowerCase() === 'trim') {
+    if (t.value.toLowerCase() === 'trim') {
       return parseTrim();
     }
 
@@ -2634,7 +2657,7 @@ export const parse = (
 
     if (checkKeyword('as')) {
       advance();
-      alias = bindName('an alias name');
+      alias = quotedName('an alias name');
     } else if (expr.kind !== 'var' && expr.kind !== 'prop') {
       // Owner ruling Q4 (item 3712): an unaliased COMPUTED item is named by its source text as
       // written (`z.k + 1` and `z.k+1` are different names), not `expr`. A variable and a property
@@ -2709,7 +2732,7 @@ export const parse = (
     // `group` arrives as a reserved ident (like `order`'s soft handling).
     let groupBy: Expr[] | undefined;
 
-    if ((check('keyword') || check('ident')) && peek().value.toLowerCase() === 'group') {
+    if (checkWord('group')) {
       advance();
       expectKeyword('by');
       groupBy = [parseExpr()];
@@ -2879,7 +2902,7 @@ export const parse = (
     if (check('colon') || checkKeyword('is')) {
       advance();
 
-      return { variable, label: bindName('a label name') };
+      return { variable, label: quotedName('a label name') };
     }
 
     expect('dot', "'.' or ':'");
@@ -2966,7 +2989,7 @@ export const parse = (
     if (check('colon') || checkKeyword('is')) {
       advance();
 
-      return { variable, label: bindName('a label name') };
+      return { variable, label: quotedName('a label name') };
     }
 
     expect('dot', "'.' or ':'");
@@ -3328,7 +3351,7 @@ export const parse = (
   // One `YIELD col [AS alias]` → a `Var(col)` projection item aliased to `alias`
   // (or `col`), so the piped column is selected (and optionally renamed).
   const nextYieldItem = (): ReturnItem => {
-    const name = bindName('a YIELD column');
+    const name = quotedName('a YIELD column');
     const alias = checkKeyword('as') ? (advance(), bindName('a YIELD alias')) : name;
 
     return { expr: { kind: 'var', name }, alias };

@@ -44028,7 +44028,7 @@ fn an_outer_aggregate_reading_only_the_size_reads_a_count() {
         check(q, true);
     }
     for q in [
-        "MATCH (a:P)-[:E]->(z:P) WITH a, collect(z.k) AS l RETURN sum(size(l)) AS s, collect(l) AS all",
+        "MATCH (a:P)-[:E]->(z:P) WITH a, collect(z.k) AS l RETURN sum(size(l)) AS s, collect(l) AS `all`",
         "MATCH (a:P)-[:E]->(z:P) WITH a, collect(z.k) AS l RETURN count(l) AS c",
     ] {
         check(q, false);

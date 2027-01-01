@@ -107,6 +107,24 @@ const againstSubquery = (tokens: readonly Token[], i: number): boolean => {
   );
 };
 
+/**
+ * A double-quoted token is a NAME in some positions (`(n:"Order")`, `p."order" = 1`, `{"k": 1}`) and text in the others, and
+ * lifting a name would break the query. Single-quoted text never names anything. So a double-quoted one is lifted only
+ * where it cannot be a name: as the value of a map entry, after a comparison, or opening one right after a word like `AND`.
+ */
+const canBeName = (tokens: readonly Token[], i: number, inMap: boolean): boolean => {
+  const prev = tokens[i - 1];
+
+  if (prev.type === 'colon') {
+    return !inMap;
+  }
+
+  return !(
+    COMPARISONS.has(prev.type) ||
+    (prev.type === 'keyword' && prev.value !== 'as' && prev.value !== 'is')
+  );
+};
+
 /** The result of a successful lift: a reusable text and the values it expects. */
 export type Normalized = { text: string; params: Record<string, unknown> };
 
@@ -185,9 +203,20 @@ export const normalizeLiterals = (text: string): Normalized | undefined => {
   let cursor = 0;
   let n = 0;
   const params: Record<string, unknown> = {};
+  // For each bracket still open, whether it is a map: `{` and then `name :`.
+  const open: boolean[] = [];
 
   for (let i = 1; i < tokens.length; i += 1) {
     const tok = tokens[i];
+
+    if (tok.type === 'lbrace') {
+      open.push(tokens[i + 2]?.type === 'colon');
+    } else if (tok.type === 'lparen' || tok.type === 'lbracket') {
+      open.push(false);
+    } else if (tok.type === 'rbrace' || tok.type === 'rparen' || tok.type === 'rbracket') {
+      open.pop();
+    }
+
     // EITHER SIDE OF A COMPARISON, and the reversed side is not an afterthought: `5 <= u.n` and
     // `u.n >= 5` are the SAME question, and CLAUDE.md names that exact pair as one of the
     // equivalent-spelling defects this engine has shipped before. Lifting only the right-hand side
@@ -201,7 +230,8 @@ export const normalizeLiterals = (text: string): Normalized | undefined => {
       !ARITHMETIC.has(prev) &&
       (next === undefined || !ARITHMETIC.has(next)) &&
       (LIFTABLE_AFTER.has(prev) || (next !== undefined && COMPARISONS.has(next))) &&
-      !againstSubquery(tokens, i);
+      !againstSubquery(tokens, i) &&
+      !(tok.delimited && canBeName(tokens, i, open.at(-1) ?? false));
 
     if (!liftable) {
       continue;

@@ -67,10 +67,10 @@ fn board() -> Store {
     for q in [
         "INSERT (:P {id: 'p1'}), (:P {id: 'p2'}), (:U {id: 'u1'}), (:U {id: 'u2'})",
         "INSERT (:T {id: 't1', s: 'open'}), (:T {id: 't2', s: 'done'}), (:T {id: 't3', s: 'open'})",
-        "MATCH (t:T {id: 't1'}), (p:P {id: 'p1'}) INSERT (t)-[:IN]->(p)",
-        "MATCH (t:T {id: 't2'}), (p:P {id: 'p1'}) INSERT (t)-[:IN]->(p)",
-        "MATCH (t:T {id: 't3'}), (p:P {id: 'p2'}) INSERT (t)-[:IN]->(p)",
-        "MATCH (t:T {id: 't1'}), (u:U {id: 'u1'}) INSERT (t)-[:BY]->(u)",
+        "MATCH (t:T {id: 't1'}), (p:P {id: 'p1'}) INSERT (t)-[:`IN`]->(p)",
+        "MATCH (t:T {id: 't2'}), (p:P {id: 'p1'}) INSERT (t)-[:`IN`]->(p)",
+        "MATCH (t:T {id: 't3'}), (p:P {id: 'p2'}) INSERT (t)-[:`IN`]->(p)",
+        "MATCH (t:T {id: 't1'}), (u:U {id: 'u1'}) INSERT (t)-[:`BY`]->(u)",
     ] {
         base(&mut st, q);
     }
@@ -80,21 +80,21 @@ fn board() -> Store {
 #[test]
 fn a_board_is_reported_for_its_own_tasks_only() {
     let mut st = board();
-    let q = "MATCH (t:T)-[:IN]->(p:P {id: 'p1'}) RETURN t.id, t.s";
+    let q = "MATCH (t:T)-[:`IN`]->(p:P {id: 'p1'}) RETURN t.id, t.s";
     let mut hit = |text: &str| reports(&mut st, q, |s| base(s, text));
     assert!(!hit("MATCH (t:T {id: 't3'}) SET t.s = 'done'"));
     assert!(!hit("INSERT (:T {id: 't4', s: 'open'})"));
     assert!(hit("MATCH (t:T {id: 't2'}) SET t.s = 'open'"));
     assert!(hit(
-        "MATCH (t:T {id: 't4'}), (p:P {id: 'p1'}) INSERT (t)-[:IN]->(p)"
+        "MATCH (t:T {id: 't4'}), (p:P {id: 'p1'}) INSERT (t)-[:`IN`]->(p)"
     ));
     assert!(hit("MATCH (t:T {id: 't4'}) DETACH DELETE t"));
-    assert!(hit("MATCH (t:T {id: 't1'})-[e:IN]->() DELETE e"));
-    let q = "MATCH (p:P {id: 'p1'})<-[e:IN]-(t:T) RETURN t.id, e.w";
+    assert!(hit("MATCH (t:T {id: 't1'})-[e:`IN`]->() DELETE e"));
+    let q = "MATCH (p:P {id: 'p1'})<-[e:`IN`]-(t:T) RETURN t.id, e.w";
     let mut hit = |text: &str| reports(&mut st, q, |s| base(s, text));
-    assert!(hit("MATCH (t:T {id: 't2'})-[e:IN]->() SET e.w = 1"));
-    assert!(!hit("MATCH (t:T {id: 't3'})-[e:IN]->() SET e.w = 1"));
-    let q = "MATCH (t:T)-[:IN]->(p:P {id: 'p1'}) RETURN t.id, t.s";
+    assert!(hit("MATCH (t:T {id: 't2'})-[e:`IN`]->() SET e.w = 1"));
+    assert!(!hit("MATCH (t:T {id: 't3'})-[e:`IN`]->() SET e.w = 1"));
+    let q = "MATCH (t:T)-[:`IN`]->(p:P {id: 'p1'}) RETURN t.id, t.s";
     let mut hit = |text: &str| reports(&mut st, q, |s| base(s, text));
     assert!(hit("MATCH (t:T {id: 't2'}) REMOVE t:T"));
 }
@@ -117,7 +117,7 @@ fn a_start_that_comes_later_is_reported() {
 #[test]
 fn guesses_are_reported_when_they_come_and_when_they_go() {
     let mut st = board();
-    let q = "MATCH (t:T)-[:IN]->(p:P {id: 'p1'}) RETURN t.id, t.s";
+    let q = "MATCH (t:T)-[:`IN`]->(p:P {id: 'p1'}) RETURN t.id, t.s";
     let guess = |st: &mut Store, text: &str| {
         let token = stack::begin(st).unwrap();
         stack::run(st, stack::Lang::Gql, text, Vec::new(), |_, _| Ok(())).unwrap();
@@ -137,7 +137,7 @@ fn guesses_are_reported_when_they_come_and_when_they_go() {
     }));
     // A guess deletes a task, and the board is read without it. Undoing that brings back an edge of the project.
     let token = guess(&mut st, "MATCH (t:T {id: 't1'}) DETACH DELETE t");
-    let all = "MATCH (p:P {id: 'p1'})<-[:IN]-(t) RETURN t.id";
+    let all = "MATCH (p:P {id: 'p1'})<-[:`IN`]-(t) RETURN t.id";
     for q in [q, all] {
         affected(&mut st);
         assert_eq!(rows(&st, q).len(), 1);
@@ -173,8 +173,8 @@ fn a_write_without_a_change_list_reports_everything() {
 fn what_is_not_understood_is_not_watched() {
     let mut st = board();
     for q in [
-        "MATCH (t:T)-[:IN]->{1,3}(p) RETURN t.id",
-        "MATCH ANY SHORTEST (t:T {id: 't1'})-[:IN]->*(p:P) RETURN p.id",
+        "MATCH (t:T)-[:`IN`]->{1,3}(p) RETURN t.id",
+        "MATCH ANY SHORTEST (t:T {id: 't1'})-[:`IN`]->*(p:P) RETURN p.id",
         "MATCH (t:T) RETURN t.id, date() AS d",
         "MATCH (t:T) SET t.s = 'x'",
         "g.V().hasLabel('T').sample(1)",
@@ -478,10 +478,10 @@ fn a_query_watched_inside_a_transaction_is_reported_when_that_is_rolled_back() {
         "MATCH (t:T {id: 't1'}) SET t.s = 'done'",
         "MATCH (t:T {id: 't1'}) DETACH DELETE t",
         "INSERT (:T {id: 't9', s: 'open'})",
-        "MATCH (t:T {id: 't3'}), (p:P {id: 'p1'}) INSERT (t)-[:IN]->(p)",
-        "MATCH (t:T {id: 't1'})-[e:IN]->() DELETE e",
+        "MATCH (t:T {id: 't3'}), (p:P {id: 'p1'}) INSERT (t)-[:`IN`]->(p)",
+        "MATCH (t:T {id: 't1'})-[e:`IN`]->() DELETE e",
     ] {
-        let board_of = "MATCH (p:P {id: 'p1'})<-[:IN]-(t:T) RETURN t.id AS id, t.s AS s";
+        let board_of = "MATCH (p:P {id: 'p1'})<-[:`IN`]-(t:T) RETURN t.id AS id, t.s AS s";
         let open = "MATCH (t:T) WHERE t.s = 'open' RETURN t.id AS id";
         for query in [board_of, open] {
             let mut st = crate::ndjson::from_ndjson(&crate::ndjson::to_ndjson(&board())).unwrap();

@@ -222,13 +222,14 @@ char_length/character_length, `||`, left/lower/right/trim/upper).
 
 ### Literals, identifiers, comments
 
-| ID   | Feature                        | lenke | Notes                                             |
-| ---- | ------------------------------ | :---: | ------------------------------------------------- |
-| GG01 | Graph with open graph type     |       | Schemaless — the baseline conformance graph type. |
-| GL01 | Hexadecimal literals           |       | `0xFF`.                                           |
-| GL02 | Octal literals                 |       | `0o17`.                                           |
-| GB03 | Double-solidus comments (`//`) |       |                                                   |
-| GB01 | Long identifiers               |       | (assumed; no length cap encountered).             |
+| ID   | Feature                        | lenke | Notes                                                             |
+| ---- | ------------------------------ | :---: | ----------------------------------------------------------------- |
+| GG01 | Graph with open graph type     |       | Schemaless — the baseline conformance graph type.                 |
+| GL01 | Hexadecimal literals           |       | `0xFF`.                                                           |
+| GL02 | Octal literals                 |       | `0o17`.                                                           |
+| GB03 | Double-solidus comments (`//`) |       |                                                                   |
+|      | Delimited identifiers          |       | Backticks or `"…"`, `@` for no escapes; both engines (item 3777). |
+| GB01 | Long identifiers               |       | (assumed; no length cap encountered).                             |
 
 ---
 

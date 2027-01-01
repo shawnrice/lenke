@@ -45,7 +45,7 @@ What is left is the queries that did change, and those over a whole label, which
 - **Undoing a guess's delete.** Deleting a node records the node and not its edges. That is enough going forward, but undoing it brings the edges back, and nothing said which nodes got them. Such a query stayed out of date. The random test found it after 2,930 graphs; the nodes now come from the undo log.
 - **Every write from the server undoes the open guesses and runs them again**, which drops their changes from the change list. They are collected just before that.
 - **An open guess is reported at every look**, because nothing says which of its changes are new. Only queries that visit its nodes rerun.
-- **A pattern's start decides how large its footprint is.** "My open tasks" started at every task, because of the filter on the task (fixed, item 3772). A pattern that names its edge, `-[e:IN]->`, is still not turned around, so writing it from the selective end matters.
+- **A pattern's start decides how large its footprint is.** "My open tasks" started at every task, because of the filter on the task (fixed, item 3772). A pattern that names its edge, `-[e:IN_PROJECT]->`, is still not turned around, so writing it from the selective end matters.
 - **A full copy replaces the graph**, and its node numbers mean other nodes. Everything is reported.
 - **A write outside a transaction** leaves no list of changes. Everything is reported.
 - **Node numbers are reused.** A deleted node counts as touched, so a new node with its number does too.
@@ -68,7 +68,7 @@ None was wrong, after the fixes above.
 
 ## Not done
 
-- A pattern that names its edge, `-[e:IN]->`, is not turned around by the planner, so its footprint can be a whole label.
+- A pattern that names its edge, `-[e:IN_PROJECT]->`, is not turned around by the planner, so its footprint can be a whole label.
 - The limit of 5,000 nodes. A larger footprint is hit by nearly every round anyway: with 5 changes among 100,000 nodes, one of 20,000 nodes is hit two times out of three.
 
 ## Rejected

@@ -8480,3 +8480,63 @@ fn a_statically_non_boolean_inline_where_is_rejected_at_parse() {
     // A property VALUE is not a boolean context.
     assert!(super::parse("MATCH (a:T)-[:E]->(b {n: a.n + 1}) RETURN a").is_ok());
 }
+
+/// ISO's quoted names and text (item 3777). The answers are compared with the TS engine's in
+/// `packages/native/src/test/parity/quoted-names.test.ts`; this pins the lexer and the error wording.
+#[test]
+fn quoted_sequences_read_as_iso_writes_them() {
+    for (src, want) in [
+        ("'a'", "a"),
+        ("'it''s'", "it's"),
+        (r#""say ""hi""""#, r#"say "hi""#),
+        ("`a``b`", "a`b"),
+        (r"'\t\u00e9\U01F600\`\q'", "\té😀`q"),
+        (r"@'a\nb'", r"a\nb"),
+        (r"@`a\`", r"a\"),
+    ] {
+        let (toks, spans, chars) = super::lex(src).unwrap();
+        let [super::Tok::Str(got) | super::Tok::DStr(got) | super::Tok::Quoted(got)] = &toks[..]
+        else {
+            panic!("{src}: {toks:?}");
+        };
+        assert_eq!(got, want, "{src}");
+        assert_eq!(spans, [(0, chars.len())], "{src}");
+    }
+    for bad in [
+        "'a",
+        "`a",
+        "\"a",
+        "'a\\",
+        r"'\u12'",
+        r"'\u+123'",
+        r"'\U110000'",
+        "@a",
+        "@",
+    ] {
+        assert!(super::lex(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_reserved_word_needs_quotes_as_a_name_but_not_as_a_property() {
+    for q in [
+        "INSERT (:Project)",
+        "MATCH (n:Project) RETURN n",
+        "MATCH ()-[:Project]->() RETURN 1 AS x",
+        "MATCH (n) RETURN n.id AS project",
+        "MATCH project = (a)-[]->(b) RETURN a",
+        "MATCH (project) RETURN 1 AS x",
+        "RETURN {project: 1} AS r",
+        "FOR x IN [1] RETURN project.id AS id",
+    ] {
+        let err = super::parse(q).unwrap_err();
+        assert!(err.contains("with backticks: `"), "{q}: {err}");
+        let quoted = q
+            .replace("Project", "`Project`")
+            .replace("project", "`project`");
+        // Quoted, the last one is an unknown variable, which is no longer about the word.
+        let quoted = super::parse(&quoted).map_err(|e| e.contains("backticks"));
+        assert_ne!(quoted.map(|_| ()), Err(true), "{q}");
+    }
+    assert!(super::parse("MATCH (n {project: 1}) SET n.order = 2").is_ok());
+}

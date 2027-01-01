@@ -306,7 +306,8 @@ const normalizeForSignature = (text: string, lang?: 'gql' | 'gremlin'): string =
     const c = text[i];
 
     if (QUOTES.has(c)) {
-      // Copy the quoted region verbatim; a backslash escapes the next char.
+      // Copy the quoted region verbatim; a backslash escapes the next char, unless GQL's `@` stands before the quote.
+      const raw = gql && text[i - 1] === '@';
       out += c;
       i += 1;
 
@@ -315,7 +316,7 @@ const normalizeForSignature = (text: string, lang?: 'gql' | 'gremlin'): string =
         out += ch;
         i += 1;
 
-        if (ch === '\\' && i < text.length) {
+        if (!raw && ch === '\\' && i < text.length) {
           out += text[i];
           i += 1;
         } else if (ch === c) {

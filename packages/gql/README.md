@@ -139,12 +139,24 @@ A syntactically invalid query throws `GqlSyntaxError` (exported by `@lenke/gql`)
 Two more runtime errors worth knowing:
 
 - **Unbound parameter** — a `$name` the query references but the params bag doesn't supply throws `ErrorCode.MissingParameter` (naming the param), rather than binding to a silent `null`. A forgotten/typo'd binding fails loud.
-- **Reserved words** — an ISO GQL keyword used **bare** (unquoted) in any _name_ position — a **node/edge label**, a **variable**, a **property key**, or a **column alias** — is an `ErrorCode.Syntax` error. lenke follows ISO here: to use a reserved word as a name in any of those positions you must **backtick-quote it** as a delimited identifier. The rejection is uniform and now names the fix, keeping your exact casing — `MATCH (x:Order)` reports `` `Order` is a reserved word and can't be used bare as a label name; quote it as a delimited identifier with backticks: `Order` ``. This bites several common cases: a property named after a keyword (`project`, `order`, `value`, `group`, `count`); an **aggregate aliased to its own name** — `RETURN count(*) AS count` fails, so write `` AS `count` `` (or a different alias like `AS n`); a **label that happens to be reserved** — `MATCH (x:Group)` and `MATCH (x:Order)` both throw (`group`/`order` are reserved), which stings for authz-/commerce-style schemas; and a **variable** named after a keyword (`MATCH (order) …`). The remedy in every case is a backtick:
+- **Reserved words** — an ISO GQL keyword used **bare** (unquoted) as a **node/edge label**, a **variable**, a **column alias** or a **record field** is an `ErrorCode.Syntax` error, in both engines. Quote it and it is an ordinary name; the error says so and echoes your casing. A **property key** needs no quotes (`n.order`, `{count: 5}`).
 
   ```ts
   // A reserved-word label — quote it, and the query runs:
   query(g, 'MATCH (x:`Order`) RETURN x');
   ```
+
+  Any name can be quoted, reserved or not, and may then hold anything (`` `my label` ``). The forms are ISO's:
+
+  | Written       | As a label, property, map key, alias or field | As a variable         | As a value       |
+  | ------------- | --------------------------------------------- | --------------------- | ---------------- |
+  | `` `Order` `` | a name                                        | a name (an extension) | not text         |
+  | `"Order"`     | a name                                        | not allowed           | the text `Order` |
+  | `'Order'`     | not allowed                                   | not allowed           | the text `Order` |
+
+  Inside all three, write the quote itself doubled (`'it''s'`) or after a backslash, and a backslash as `\\`. An `@` before the opening quote turns backslash escapes off (`@'C:\temp'`). A parameter name can be quoted too (`` $`my param` ``). Since `"x"` is text where a value stands, `ORDER BY "x"` sorts by a constant; write `` ORDER BY `x` ``.
+
+  To build a query text from a name held in a variable, use `quoteIdent(name)`: it quotes only when needed, and escapes.
 
   Function/aggregate names (`count`, `sum`, `avg`, `min`, `max`) and words like `group`/`value`/`path`/`order` are all reserved; the full list is the ISO/IEC 39075 `<reserved word>` + `<pre-reserved word>` set (verbatim in `lexer.ts`).
 

@@ -294,7 +294,7 @@ Algorithms: \`degree\`, \`pagerank\`, \`personalizedPagerank\`, \`connectedCompo
 
 **Config** (all optional): \`direction\` ('out'|'in'|'both'), \`edgeLabel\`, \`weightProperty\`, \`dampingFactor\`, \`iterations\`, \`pivots\` (approximate betweenness), \`seedProperty\` (label propagation), \`source\`/\`target\` + \`algorithm\` ('dijkstra'|'astar') + \`heuristicProperty\` (shortest path), \`sourceNodes\` (personalized PageRank), \`writeProperty\` (write the result onto each vertex), and \`feature\` + \`op\` ('mean'|'sum'|'max'|'min') + \`includeSelf\` + \`weightProperty\` + \`norm\` ('none'|'gcn') (neighborAggregate).
 
-Reserved-word footgun: \`writeProperty\` names a property, so avoid GQL keywords — \`closeness({writeProperty:'close'})\` writes but \`n.close\` won't parse; use \`closeness_c\` or quote \`n.\\\`close\\\`\`.
+\`writeProperty\` may be a GQL reserved word: a property needs no quotes, so \`closeness({writeProperty:'close'})\` reads back as \`n.close\`. As an alias it does: \`RETURN n.close AS \\\`close\\\`\`.
 
 **neighborAggregate** is the message-passing / feature-propagation primitive: for each vertex it aggregates its neighbors' list-valued \`feature\` vector element-wise, in one pass — the GNN / graph-convolution layer. \`weightProperty\` scales each contributor by its edge weight (weighted sum/mean); \`norm:'gcn'\` applies the symmetric GCN factor \`1/sqrt(deg_i·deg_j)\` and composes with the weight. Standard GCN = \`{op:'sum', direction:'both', includeSelf:true, norm:'gcn'}\`. Vector \`writeProperty\` values egress as a real Arrow \`FixedSizeList<Float64>\`.
 \`\`\`
@@ -699,9 +699,9 @@ const thingsToKnowGuide: Guide = {
 A few behaviors worth knowing — mostly around reserved words and silently-empty results.
 
 ## Reserved words can't be bare aliases or labels
-Words like \`from\`, \`to\`, \`date\`, \`datetime\`, \`value\`, \`order\`, \`group\`, \`count\`, \`sum\`, \`path\`, \`match\` can't be a bare \`AS\` alias or label. Quote with backticks or rename:
+Words like \`from\`, \`date\`, \`datetime\`, \`value\`, \`order\`, \`group\`, \`project\`, \`count\`, \`sum\`, \`path\`, \`match\` can't be a bare label, edge type, variable or \`AS\` alias. Quote with backticks or rename. A property key needs no quotes (\`n.order\`):
 \`\`\`
-RETURN a.name AS \`from\`, b.name AS \`to\`     -- backticks
+MATCH (p:\`Project\`) RETURN p.name AS \`from\`   -- backticks
 RETURN a.name AS knower, b.name AS known    -- or just rename
 \`\`\`
 

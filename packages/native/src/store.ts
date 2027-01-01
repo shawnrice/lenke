@@ -413,6 +413,41 @@ export function createStore(graph: RustGraph): Store {
   return Object.defineProperties(store, Object.getOwnPropertyDescriptors({ begin, base }));
 }
 
+// What the scan below takes out of a query's text first: comments, and everything in quotes. ISO quotes a name in backticks
+// or double quotes, and text in single or double quotes; `@` in front turns backslash escapes off.
+const COMMENT_OR_QUOTED =
+  /--[^\n]*|\/\/[^\n]*|\/\*[^]*?\*\/|@(?<raw>["'`])(?<rawBody>(?:(?!\k<raw>)[^]|\k<raw>\k<raw>)*)\k<raw>|(?<quote>["'`])(?<body>(?:\\[^]|(?!\k<quote>)[^\\]|\k<quote>\k<quote>)*)\k<quote>/gu;
+const ESCAPE = /\\(?:u([0-9a-f]{4})|U([0-9a-f]{6})|([^]))/giu;
+const CONTROL: Readonly<Record<string, string>> = { t: '\t', n: '\n', r: '\r', b: '\b', f: '\f' };
+
+const NAME = String.raw`[\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*`;
+const NAMES = new RegExp(NAME, 'gu');
+// `:A`, `:A|B`, `:!(A&B)`, `IS A`, `IS NOT LABELED A`
+const LABEL_EXPR = new RegExp(
+  String.raw`(?::|\bIS\s(?:\s*NOT\s)?(?:\s*LABELED\s)?)[!(\s]*${NAME}(?:[)\s]*[|&][!(\s]*${NAME})*`,
+  'giu',
+);
+const LABEL_WORDS = /^(?:IS\s+)(?:NOT\s+)?(?:LABELED\s+)?/iu;
+// `.key`, `{key: …`, `, key: …`, `PROPERTY_EXISTS(n, key)`
+const PROPERTY = new RegExp(
+  String.raw`\.\s*(${NAME})|[{,]\s*(${NAME})\s*:|\bPROPERTY_EXISTS\s*\([^,()]*,\s*(${NAME})`,
+  'giu',
+);
+
+/** Stands in for a quoted name while the rest of the text is scanned. */
+const QUOTED_NAME = '_';
+
+const unescape = (body: string): string =>
+  body.replace(ESCAPE, (_, u4?: string, u6?: string, ch?: string) => {
+    const cp = Number.parseInt(u4 ?? u6 ?? '', 16);
+
+    if (ch !== undefined) {
+      return CONTROL[ch] ?? ch;
+    }
+
+    return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+  });
+
 /**
  * Best-effort extraction of a query's dependency tokens — the `:Label` / `:TYPE`
  * names and `.key` property keys it references. **Over-grabbing is safe**
@@ -423,24 +458,39 @@ export function createStore(graph: RustGraph): Store {
 export const inferDeps = (text: string): string[] => {
   const tokens = new Set<string>();
 
-  // :Label or :TYPE   and   [:TYPE]
-  for (const m of text.matchAll(/:([A-Za-z_]\w*)/g)) {
-    tokens.add(m[1]);
+  // Every quoted name counts wherever it stands, so text in double quotes comes along too: over-grabbing, which is safe.
+  const bare = text.replace(COMMENT_OR_QUOTED, (...args) => {
+    const { raw, rawBody, quote, body } = args.at(-1) as Record<string, string | undefined>;
+    const mark = raw ?? quote;
+
+    if (mark === undefined) {
+      return ' ';
+    }
+
+    if (mark === "'") {
+      return "''";
+    }
+
+    const undoubled = (rawBody ?? body ?? '').replaceAll(mark + mark, mark);
+
+    tokens.add(raw === undefined ? unescape(undoubled) : undoubled);
+
+    return QUOTED_NAME;
+  });
+
+  for (const [expr] of bare.matchAll(LABEL_EXPR)) {
+    for (const [name] of expr.replace(LABEL_WORDS, '').matchAll(NAMES)) {
+      tokens.add(name);
+    }
   }
 
-  // .key property access
-  for (const m of text.matchAll(/\.([A-Za-z_]\w*)/g)) {
-    tokens.add(m[1]);
+  // An inline-map key (`(o:Purchase {status:'paid'})`) reads a property without a `.`. Over-grabbing is safe, so the
+  // occasional false positive (a map key that is not a property) is accepted.
+  for (const m of bare.matchAll(PROPERTY)) {
+    tokens.add(m[1] ?? m[2] ?? m[3]);
   }
 
-  // Inline-map filter keys — `(o:Purchase {status:'paid', qty:2})`. These read
-  // properties without a `.` prefix, so the property-access regex above misses
-  // them; without this a `SET o.status=…` would not invalidate the query.
-  // Over-grabbing is safe, so we accept the occasional false positive (a map key
-  // that shadows a non-property token).
-  for (const m of text.matchAll(/[{,]\s*([A-Za-z_]\w*)\s*:/g)) {
-    tokens.add(m[1]);
-  }
+  tokens.delete(QUOTED_NAME);
 
   return [...tokens];
 };

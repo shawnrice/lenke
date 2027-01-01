@@ -97,6 +97,19 @@ describe('reserved words in binding positions', () => {
   });
 });
 
+test('an escape for a character that does not exist is a syntax error, in text and in a name', () => {
+  expect(reject(String.raw`RETURN '\U110000' AS v`).code).toBe(ErrorCode.Syntax);
+  expect(reject('RETURN 1 AS `\\U110000`').code).toBe(ErrorCode.Syntax);
+});
+
+test('a reserved word as a path variable is refused with the fix, whether or not it lexes as a keyword', () => {
+  for (const word of ['path', 'match']) {
+    expect(reject(`MATCH ${word} = (a)-[]->(b) RETURN a`).message).toContain(
+      `backticks: \`${word}\``,
+    );
+  }
+});
+
 describe('quoteIdent', () => {
   // A bare identifier (a safe first char + safe body, not a reserved word) is
   // passed through untouched — the common case stays readable.
@@ -120,6 +133,12 @@ describe('quoteIdent', () => {
     expect(quoteIdent('a`b')).toBe('`a``b`');
     // open + doubled-backtick (the escaped single backtick) + close = four backticks.
     expect(quoteIdent('`')).toBe('````');
+  });
+
+  // A backslash starts an escape inside quotes, so an undoubled one would change the name or swallow the closing quote.
+  test('doubles a backslash', () => {
+    expect(quoteIdent('a\\b')).toBe('`a\\\\b`');
+    expect(quoteIdent('a\\')).toBe('`a\\\\`');
   });
 
   // The output re-parses to exactly the original identifier — the round-trip the

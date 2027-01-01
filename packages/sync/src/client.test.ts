@@ -307,6 +307,13 @@ suite('@lenke/sync client · registry semantics', () => {
     });
     expect(doubleSpaced).not.toBe(spaced);
 
+    // After `@` a backslash is only a backslash, so it does not keep the quote open.
+    const raw = (name: string) =>
+      client.liveQuery(String.raw`MATCH (p:P) WHERE p.a = @'c:\' AND p.b = '${name}' RETURN p`, {
+        deps: null,
+      });
+    expect(raw('a  b')).not.toBe(raw('a b'));
+
     // Case is NOT folded: keywords are case-insensitive but labels are not,
     // so folding could merge different queries — the miss is the safe side.
     const lower = client.liveQuery('match (p:Person) RETURN p.name', { deps: null });

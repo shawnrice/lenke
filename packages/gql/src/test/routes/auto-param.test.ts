@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, test } from 'bun:test';
 
 /**
  * ITEM 1502 — auto-parameterization: literals are lifted out of a query's TEXT into parameters so
@@ -247,4 +247,38 @@ describe('the lifted spelling answers exactly as the literal one', () => {
       expect([...new Set(rows.map((r) => r.kk))], `k=${k}`).toEqual([k]);
     }
   });
+});
+
+describe('a double-quoted token is lifted only where it is text, never where it is a name', () => {
+  const lifted = (text: string): unknown[] => Object.values(normalizeLiterals(text)?.params ?? {});
+
+  const NAMES = [
+    'MATCH (n:"Order") RETURN n',
+    'MATCH (n:A|"Order") WHERE n:"B" = true RETURN n',
+    'MATCH (n) WHERE n."k" = $p RETURN n',
+    'MATCH (n {"k": $p}) RETURN n',
+    'MATCH (n) SET n.k = $p, n:"Order"',
+    'MATCH (n) WHERE EXISTS { (n)-[:"T"]->(:"B") } RETURN n',
+    'MATCH (n) RETURN n.k AS "x"',
+  ];
+
+  for (const text of NAMES) {
+    test(`names only: ${text}`, () => {
+      expect(lifted(text)).toEqual([]);
+    });
+  }
+
+  const TEXT: [text: string, values: string[]][] = [
+    ['MATCH (n:"Order" {"k": "a", j: "b"}) RETURN n', ['a', 'b']],
+    ['MATCH (n) WHERE n."k" = "a" AND "b" <= n.j RETURN n', ['a', 'b']],
+    ["MATCH (n:`Order` {k: 'a'}) WHERE n.`j` = 'b' RETURN n", ['a', 'b']],
+    ['MATCH (n {k: "a"}) WHERE n:"B" RETURN n', ['a']],
+    ['MATCH (n {k: "a"})-[:"T" {w: "b"}]->(:"C" {k: "c"}) RETURN n', ['a', 'b', 'c']],
+  ];
+
+  for (const [text, values] of TEXT) {
+    test(`text: ${text}`, () => {
+      expect(lifted(text)).toEqual(values);
+    });
+  }
 });

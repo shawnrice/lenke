@@ -120,7 +120,7 @@ not created. Concretely:
 
 - **Node upsert:** `_MERGE (p:Presence {sessionId:$s, x:$x, y:$y})` — upserts the
   Presence node.
-- **Edge upsert:** `_MERGE (u:User {id:$u})-[m:MEMBER]->(g:Group {id:$g})` — the
+- **Edge upsert:** `_MERGE (u:User {id:$u})-[m:MEMBER]->(g:Team {id:$g})` — the
   endpoints `u` and `g` are matched by key; the **edge** `m` is the upserted
   element.
 
