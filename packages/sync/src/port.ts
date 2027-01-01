@@ -232,6 +232,15 @@ export const connectSharedWorker = (
   let connection = new AbortController();
   const client = createSyncClient({ ...clientOpts, send: (m) => port?.postMessage(m) });
 
+  // What the lost worker said about its server no longer holds, and the next one answers only after a while.
+  const lost = (): void => {
+    const status = client.getStatus();
+
+    if (status?.connected) {
+      client.receive({ ...status, type: 'status', protocol: 1, connected: false });
+    }
+  };
+
   const connect = (patience = FIRST_WAIT): void => {
     connection = new AbortController();
     const { signal } = connection;
@@ -244,6 +253,7 @@ export const connectSharedWorker = (
     const again = (nextPatience?: number): void => {
       connection.abort();
       mine.onmessage = null;
+      lost();
       connect(nextPatience);
       client.replay();
     };
@@ -299,6 +309,7 @@ export const connectSharedWorker = (
   });
   target.addEventListener?.('pageshow', (e) => {
     if (e.persisted) {
+      lost();
       connect();
       client.replay();
     }

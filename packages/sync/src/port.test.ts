@@ -255,9 +255,11 @@ describe('an end that dies without a word', () => {
   test('the worker: the tab makes a new one, and continues there', async () => {
     const { client, ports } = connectTab();
     workerAnswers(ports[0], 'lenke-worker-1');
+    ports[0].deliver({ type: 'status', protocol: 1, pendingWrites: 0, connected: true });
     const call = client.run('rename', {});
     await soon();
     expect(ports).toHaveLength(1);
+    expect(client.getStatus()?.connected).toBe(true);
     const [lock] = locks.names('tab');
     expect(ports[0].sent).toContainEqual({ type: 'alive', lock });
 
@@ -268,6 +270,8 @@ describe('an end that dies without a word', () => {
     expect(ports).toHaveLength(2);
     expect(await call.outcome).toMatchObject({ ok: false, reason: 'unconfirmed' });
     expect(typesOf(ports[1].sent).sort()).toEqual(['alive', 'subscribe']);
+    // The new worker has not said yet whether it reached the server.
+    expect(client.getStatus()?.connected).toBe(false);
     expect(locks.names('tab')).toHaveLength(1);
     expect(locks.names('tab')).not.toEqual([lock]);
 
@@ -341,6 +345,7 @@ describe('an end that dies without a word', () => {
   test('a hidden page says bye, is silent, lets go of its lock, and connects anew when it is back', async () => {
     const { client, ports } = connectTab();
     workerAnswers(ports[0], 'lenke-worker-1');
+    ports[0].deliver({ type: 'status', protocol: 1, pendingWrites: 0, connected: true });
     await soon();
     globalThis.dispatchEvent(new Event('pagehide'));
     await soon();
@@ -355,6 +360,7 @@ describe('an end that dies without a word', () => {
     await soon();
     expect(ports).toHaveLength(2);
     expect(typesOf(ports[1].sent).sort()).toEqual(['alive', 'query', 'subscribe']);
+    expect(client.getStatus()?.connected).toBe(false);
   });
 
   test('without locks nothing is retried', async () => {
