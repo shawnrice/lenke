@@ -12,6 +12,7 @@
  * which a far gate would lose (item 3415's lesson).
  */
 import type { Clause, Expr, PathPattern } from '../../ast.js';
+import { readsAcrossPattern } from '../../pattern-conditions.js';
 import { freePredicateVars, mentionsName } from '../expr-analysis.js';
 import { reverseRawPath } from '../matching.js';
 import { hasAggregate } from '../scalars.js';
@@ -74,6 +75,7 @@ export const orientAggregateFar = (clauses: readonly Clause[]): readonly Clause[
 
   if (
     !plainChain(pattern) ||
+    readsAcrossPattern(pattern) ||
     !depthAdmits(pattern) ||
     startVar === undefined ||
     startVar === farVar ||

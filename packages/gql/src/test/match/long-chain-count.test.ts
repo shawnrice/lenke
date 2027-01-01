@@ -303,22 +303,18 @@ describe('what the sweep must DECLINE, and still answer correctly', () => {
     // and a mutant that carried an open constraint there SURVIVED until this existed, because
     // nothing else reached it.
     //
-    // What this discriminates is NOT the number: a FORWARD reference in an inline predicate is
-    // UNKNOWN (`f` is unbound when `a`'s constraint is evaluated), so the right answer is 0 and
-    // the general matcher gives it. What a wrongly-carried `null` gate does is THROW, reading
-    // `.bindVar` off it — so the assertion that matters here is that this returns at all.
-    expect(
-      countOf(
-        'MATCH (a:N WHERE a.i >= f.i)-[:E]->(b)-[:E]->(c)-[:E]->(d)-[:E]->(e)-[:E]->(f) ' +
-          'RETURN count(*) AS c',
-      ),
-    ).toBe(0);
-    expect(
-      countOf(
-        'MATCH (a:N {i: f.i})-[:E]->(b)-[:E]->(c)-[:E]->(d)-[:E]->(e)-[:E]->(f) ' +
-          'RETURN count(*) AS c',
-      ),
-    ).toBe(0);
+    // Since item 3778 a condition that reads a LATER element goes to the clause `WHERE`, so it
+    // answers as that spelling does (it read 0 here before).
+    const tail = '-[:E]->(b)-[:E]->(c)-[:E]->(d)-[:E]->(e)-[:E]->(f)';
+
+    for (const [start, where] of [
+      ['(a:N WHERE a.i >= f.i)', 'a.i >= f.i'],
+      ['(a:N {i: f.i})', 'a.i = f.i'],
+    ]) {
+      expect(countOf(`MATCH ${start}${tail} RETURN count(*) AS c`)).toBe(
+        countOf(`MATCH (a:N)${tail} WHERE ${where} RETURN count(*) AS c`),
+      );
+    }
   });
 
   // Each of these falls through to the general matcher. The test is that the answer is right —

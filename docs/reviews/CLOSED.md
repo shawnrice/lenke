@@ -134162,6 +134162,32 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3778: FIXED — silent wrong answers from records in variables and from conditions inside a pattern; any statement may come first
+
+Started from two lines of item 3777: `FOR r IN [{a: 4}] RETURN r.a` was `null` in TS, and Rust refused a leading `LET`. The comparisons written to chase them found the rest.
+
+**TypeScript**
+
+- **A field of a record in a variable was always `null`**, writes included (`FOR r IN [{a: 41}] INSERT (:N {v: r.a})` stored null). `r.a` parses as a property read whatever `r` holds, and `propOf` only knew elements. It now reads a record too; `'field'` and `pathOf` use the same function.
+- **A condition inside a pattern that reads another element lost rows**: `(a)-[:E]->(b {k: a.k})`, `[r WHERE r.w = b.m]`. The routes and the choice of walk direction took it for a test of its own element. 5,740 of 14,112 comparisons with the `WHERE` spelling were wrong, now none.
+  `pattern-conditions.ts`: the parser gives such a condition of a one-hop pattern, or of a subquery, to the clause `WHERE`. A longer pattern keeps it and prunes on the way, off the routes (`noFastRoute`) and in the written direction (`CPath.inOrder`). In the `WHERE` of a two-hop projection it cost 351 ms against 57.
+  A condition that reads a LATER element is always moved. It matched nothing before; Rust refuses it in a pattern of a clause.
+- **A subquery in an inline `WHERE`, or anywhere after a `CALL`, was answered once for all rows**: `MATCH (b WHERE EXISTS { (b)-[:E]->() })` returned every `b`. The scope check did not look there. It does now (`scope-check.ts`, split from `core.ts`), and refuses unknown names there, as Rust did.
+- `dropUnreadEdgeVar` dropped an edge variable that a later node's `{k: r.w}` reads.
+
+**Rust**
+
+- **Any of `MATCH`, `LET`, `FOR`, `FILTER`, `ORDER BY` / `OFFSET` / `LIMIT` may come first**, and in any order (ISO `<simple query statement>`).
+- **Panic:** `FOR x IN [1, 2] MATCH (n) WHERE n.k = x ...`. The optimizer took the unit row for 0 columns wide; it is 1. And `MATCH (a) MATCH (b)-[:E]->(c {k: b.k})`, the class of item 157.
+- **`CALL { ... }` read an outer name as NULL even where its body binds it**: `MATCH (a) CALL { MATCH (a) RETURN a.k AS k }` gave NULL for every row. An outer name is now unknown in the body, as in TS. One corpus snapshot pinned the old answer.
+- New: `{k: a.k}` and an inline `WHERE` on any element of a continuing `MATCH`, `WITH n ORDER BY n.age`, and fields of a name set earlier in the same `LET`.
+
+Speed, TS, 40,000 nodes and 160,000 edges, old against new: eight queries unchanged, but the inline one-hop count 58 ms to 1.1. Parsing is about 6% slower (2.2 to 2.3 and 6.3 to 6.7 µs); asking for the names a pattern binds before knowing that any condition reads one made that 9 and 21%.
+
+Tests: `records-statements-pattern-conditions.test.ts` (both engines), `cross-element-conditions.test.ts`, `gql/tests.rs`. 32,000 random patterns, inline against `WHERE`, agree. 500,000 seeds of `rewrite_fuzz`. Two guards are backstops, since every route declines such a pattern by itself today: `noFastRoute` and the conditions in `dropUnreadGroupBinds`. They are tested directly.
+
+Left, all clear errors in Rust where TS answers: `FINISH`; a `CALL` body with anything but `[MATCH ...] RETURN`; an inline `WHERE` on the first node of an `EXISTS` and `{k: a.k}` inside one; `MATCH (a), (b {k: a.k})`; a condition that reads a later element.
+
 ## Item 3777: BUILT — quoted names and text as ISO writes them, the same in both engines
 
 `Project`, `Order` and `Group` are ISO reserved words. TS took them in backticks; the Rust engine had no quoted names at all, so such a label could not be matched, though a bare `INSERT (:Project)` made one.
@@ -134181,7 +134207,7 @@ Tests: `quoted-names.test.ts` runs every position and spelling, and 20,000 rando
 
 Fixed on the way (`@lenke/sync`): a tab whose worker had died went on saying `connected: true` until the new worker reported, and a call made in between came back `not-sent`. The browser test failed on it once, under load.
 
-Seen and left: TS answers `null` for a field of a record held in a variable (`FOR r IN [{a: 4}] RETURN r.a`), Rust 4. Rust refuses a query that starts with `LET`. TS joins `'\uD83D\uDE00'` into one character, Rust refuses it.
+Seen: ~~TS answers `null` for a field of a record held in a variable (`FOR r IN [{a: 4}] RETURN r.a`), Rust 4. Rust refuses a query that starts with `LET`.~~ Both fixed in item 3778. Left (owner): TS joins `'\uD83D\uDE00'` into one character, Rust refuses it.
 
 ## Item 3776: FIXED — a crashed tab could leave every other tab with old rows for good (`@lenke/sync`)
 

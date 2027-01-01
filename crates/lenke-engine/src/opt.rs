@@ -4863,9 +4863,10 @@ pub(crate) fn width(plan: &Plan) -> usize {
         | Plan::RangeSeek { .. } => 1,
         // A named procedure yields exactly two columns: node id + its result.
         Plan::CallProcedure { .. } => 2,
-        // `Row` never appears in an outer plan (it lives only in an EXISTS body,
-        // which pushdown does not traverse); width is meaningless here.
-        Plan::Row => 0,
+        // The unit row is ONE dummy column. It roots every query that does not start with a pattern (`FOR …`, `LET …`,
+        // `RETURN …`), so the slots above it count it. It was 0 here, and a filter above `FOR … MATCH …` was then pushed
+        // to the wrong side of the join, where its slot does not exist (item 3778).
+        Plan::Row => 1,
         // Unwind appends the element and, optionally, an ordinal counter.
         Plan::Unwind { input, ordinal, .. } => width(input) + 1 + usize::from(ordinal.is_some()),
         // Writes carry no output row. `InsertReturn` is a write too — its RETURN

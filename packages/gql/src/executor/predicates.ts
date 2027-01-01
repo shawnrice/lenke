@@ -42,7 +42,7 @@ import type {
   EvalEnv,
   Params,
 } from './core.js';
-import { COMPARE, asTruth, not3, recordGet, structuralEq } from './scalars.js';
+import { COMPARE, asTruth, not3, structuralEq } from './scalars.js';
 import type { Truth } from './scalars.js';
 import { propOf } from './values.js';
 import { isNullish } from './values.js';
@@ -277,8 +277,7 @@ export const labelTestsHold = (
  * Read a dotted path off an element: `path[0]` as a property, every later segment as a record
  * field (item 900).
  *
- * The same chain the compiled `'field'` closures walk — `recordGet` for a `LenkeRecord`, `propOf`
- * otherwise — so a lifted path reads what the generic evaluator read. At MODULE SCOPE deliberately:
+ * The same `propOf` chain the compiled `'field'` closures walk, so a lifted path reads what the generic evaluator read. At MODULE SCOPE deliberately:
  * the audit records that putting a walk INLINE in a returned closure gave unrelated queries a new
  * slow mode (4x), and this is called from inside the per-element predicate loop.
  */
@@ -286,7 +285,7 @@ export const pathOf = (element: unknown, path: readonly string[]): unknown => {
   let v: unknown = propOf(element, path[0]);
 
   for (let i = 1; i < path.length; i += 1) {
-    v = v instanceof LenkeRecord ? recordGet(v, path[i]) : propOf(v, path[i]);
+    v = propOf(v, path[i]);
   }
 
   return v;

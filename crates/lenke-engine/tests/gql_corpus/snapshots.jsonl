@@ -673,7 +673,7 @@
 {"key":"tests_d.jsonl::date_part_zoned_time","out":{"rows":[[{"n":"i1"},{"n":"i15"}]]}}
 {"key":"tests_d.jsonl::decorrelate_non_agg_multi","out":{"rows":[[{"s":"josh"},{"s":"lop"}],[{"s":"josh"},{"s":"ripple"}],[{"s":"marko"},{"s":"lop"}],[{"s":"peter"},{"s":"lop"}]]}}
 {"key":"tests_d.jsonl::decorrelate_non_agg_rows","out":{"rows":[[{"s":"josh"}],[{"s":"vadas"}]]}}
-{"key":"tests_d.jsonl::decorrelate_scope_isolation","out":{"rows":[]}}
+{"key":"tests_d.jsonl::decorrelate_scope_isolation","out":{"err":true}}
 {"key":"tests_d.jsonl::duration_add_p1d","out":{"rows":[[{"o":"Temporal(ZonedDateTime(ZonedDateTime { secs: 1773018000, nanos: 0, offset: -300 }))"}]]}}
 {"key":"tests_d.jsonl::duration_add_pt24h","out":{"rows":[[{"o":"Temporal(ZonedDateTime(ZonedDateTime { secs: 1773018000, nanos: 0, offset: -300 }))"}]]}}
 {"key":"tests_d.jsonl::esj_all_match","out":{"rows":[[{"n":"i3"}]]}}

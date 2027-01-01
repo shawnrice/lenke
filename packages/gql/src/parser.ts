@@ -78,6 +78,7 @@ import type {
 import { AGGREGATES, isTxControl } from './ast.js';
 import { SYNTHETIC_PARAM_MARK } from './auto-param.js';
 import { GqlSyntaxError, isReserved, type Token, type TokenType, tokenize } from './lexer.js';
+import { liftCrossConditions } from './pattern-conditions.js';
 
 /**
  * The default expression-complexity ceiling (one unified guard over both nesting depth
@@ -1548,7 +1549,7 @@ export const parse = (
 
     const where = checkKeyword('where') ? (advance(), parseExpr()) : undefined;
 
-    return { kind: 'match', optional, patterns, where };
+    return { kind: 'match', optional, ...liftCrossConditions(patterns, where, false) };
   };
 
   // --- expressions -----------------------------------------------------------
@@ -1988,7 +1989,7 @@ export const parse = (
       where = { kind: 'and', items: wheres };
     }
 
-    return { patterns, where };
+    return liftCrossConditions(patterns, where, true);
   };
 
   // `(*)` | `(DISTINCT? expr, …)` — the argument list of a function/aggregate
@@ -2252,10 +2253,10 @@ export const parse = (
       ret.star &&
       !ret.distinct
     ) {
-      return { kind: 'countSubquery', patterns, where };
+      return { kind: 'countSubquery', ...liftCrossConditions(patterns, where, true) };
     }
 
-    return { kind: 'valueSubquery', patterns, where, ret };
+    return { kind: 'valueSubquery', ...liftCrossConditions(patterns, where, true), ret };
   };
 
   // ISO `<record constructor>`: `{ field: expr [, field: expr]… }` (or `{}`).
@@ -3091,7 +3092,11 @@ export const parse = (
 
       const where = checkKeyword('where') ? (advance(), parseExpr()) : undefined;
 
-      matchClause = { kind: 'match', optional: false, patterns, where };
+      matchClause = {
+        kind: 'match',
+        optional: false,
+        ...liftCrossConditions(patterns, where, false),
+      };
     }
 
     // `GROUP BY g` — before HAVING (SQL order), unlike RETURN's after-items.

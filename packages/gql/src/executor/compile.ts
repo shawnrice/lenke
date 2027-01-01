@@ -21,9 +21,9 @@ import type { LinearQuery, Query, SetOp, Statement } from '../ast.js';
 import { combineRows, queryHasWrite, runLinear, runTxControl } from './clauses.js';
 import { bumpExecEpoch, withCompileScope } from './compile-state.js';
 import type { CLinear, Params, Plan, Row } from './core.js';
-import { checkLinearScope } from './core.js';
 import { compileLinear } from './rewrites.js';
 import { columnName } from './rows.js';
+import { checkLinearScope } from './scope-check.js';
 import { isWithColumnParam } from './with-column-param.js';
 
 // --- compile & execute -------------------------------------------------------

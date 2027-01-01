@@ -244,6 +244,10 @@ export const cmpKey = (a: string, b: string): number => {
 // copy there would be a second definition of the ordering. The rejected-guard record (item 921)
 // travelled with the function; read it there before touching the guard.
 
+/** A field of a record: NULL when it is absent, and for any value that has no fields (a number, a list, NULL). */
+const fieldOf = (value: unknown, key: string): unknown =>
+  value instanceof LenkeRecord ? (value.get(key) ?? null) : null;
+
 /**
  * MOVED DOWN FROM `bindings.ts` (item 1666), and the reason is a cycle THIS SESSION CREATED
  * rather than an old one. Moving `satisfies` into `predicates.ts` and `matchNode` into
@@ -284,5 +288,12 @@ export const cmpKey = (a: string, b: string): number => {
 // ms, WORSE than both.** And whoever measures
 // it must not use `wideproj` at 300 runs: it spreads 18% there (144.9-171.9) and cannot resolve a 5%
 // effect. At 1500 runs it reads 652.8/615.3/617.5/622.7 -- 1.3% once the warm-up run is dropped.
-export const propOf = (bound: unknown, key: string): unknown =>
-  (bound as { properties?: Record<string, unknown> } | undefined)?.properties?.[key] ?? null;
+//
+// A RECORD IS READ HERE TOO (item 3778). `r.a` parses the same whether `r` holds an element or a record
+// (ISO's `<property reference>` takes both), so only the value can tell them apart, and every fast path that reads a
+// bound name comes through here. An element answers on the first test and never reaches the record one.
+export const propOf = (bound: unknown, key: string): unknown => {
+  const bag = (bound as { properties?: Record<string, unknown> } | null | undefined)?.properties;
+
+  return bag === undefined ? fieldOf(bound, key) : (bag[key] ?? null);
+};

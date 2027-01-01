@@ -5595,10 +5595,10 @@ export const keyedCountOf = <T>(
      *   equality. Removing it walks with `keyNode` set to the wrong end.
      *
      *   BOTH ends are the key (`(a)-[:E]->(a)`) — UNREACHABLE, and belt-and-braces only.
-     *   `compileLinear` zeroes the whole fast-path list when `repeatsNodeVariable` holds, and that
+     *   `compileLinear` zeroes the whole fast-path list when `noFastRoute` holds, and that
      *   gate is per-pattern, so a self-loop pattern never reaches any rung. Verified rather than
      *   assumed: a mutant deleting this refusal leaves the route assertion reading `false` still.
-     *   It stays as the local statement of the rule — `repeatsNodeVariable`'s own note records that
+     *   It stays as the local statement of the rule — `noFastRoute`'s own note records that
      *   EVERY hop rung answered this shape wrong by binding the far node over the start — so this
      *   does not silently depend on a whole-query gate staying upstream of it.
      */

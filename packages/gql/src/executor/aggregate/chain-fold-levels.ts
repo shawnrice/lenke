@@ -5,7 +5,7 @@ import { chainShapeOf, batchedPasses, oneLevelWalkWorth, walksFromStart } from '
 import type { ChainShape, Level } from '../chain-shape.js';
 import { twoClauseReturn } from '../clause-shape.js';
 import type { CompiledExpr, CClause, Params, Row } from '../core.js';
-import { compileExpr, repeatsNodeVariable } from '../core.js';
+import { compileExpr, noFastRoute } from '../core.js';
 import { csrFor } from '../csr-cache.js';
 import { endKeyIds } from '../end-key-ids.js';
 import { freePredicateVars } from '../expr-analysis.js';
@@ -308,7 +308,7 @@ export const openClosedChainClauses = (clauses: readonly Clause[]): Clause[] | n
     opened.push(o);
   }
 
-  return changed && !repeatsNodeVariable(opened) ? opened : null;
+  return changed && !noFastRoute(opened) ? opened : null;
 };
 
 /**

@@ -136,6 +136,18 @@ type ParsedNode = (
 /// pairs — parsed to filters later (see `props` / `apply_prop_exprs`).
 type PropExprs = Vec<(String, (usize, usize))>;
 
+/// An inline pattern condition not lowered yet, as its token span (see `Parser::late_conds`).
+enum LateCond {
+    /// `{key: <expr>}` on the element in this slot of the pattern's own slot space.
+    Prop {
+        slot: usize,
+        key: String,
+        value: (usize, usize),
+    },
+    /// An inline `WHERE`.
+    Where((usize, usize)),
+}
+
 /// A parsed node in a context that does not carry correlated inline-property
 /// expressions (see `node_plain`) — `ParsedNode` without its trailing `prop_exprs`.
 type PlainNode = (
@@ -443,6 +455,15 @@ fn reserved_error(word: &str, what: &str) -> String {
     )
 }
 
+/// `<element in slot>.key = value`.
+fn prop_eq(slot: usize, key: String, value: Expr) -> Expr {
+    Expr::Compare {
+        op: CompareOp::Eq,
+        left: Box::new(Expr::Prop { slot, key }),
+        right: Box::new(value),
+    }
+}
+
 /// Turn a node's inline properties `{k: v, …}` into ONE conjunctive filter on its slot — the
 /// exact lowering of `WHERE slot.k = v AND …`. Sharing this single form is what makes
 /// `(n:L {k: v})` and `MATCH (n:L) WHERE n.k = v` optimize to the same plan (and seed the same
@@ -729,6 +750,7 @@ fn parse_internal(
         group_node_slots: HashSet::new(),
         group_edge_slots: HashSet::new(),
         group_var_depth: HashMap::new(),
+        late_conds: None,
         lets: Vec::new(),
         suppress_in: false,
         path_mode: PathMode::Trail,
@@ -1172,6 +1194,9 @@ struct Parser {
     /// group's `x[i][j]`). Absent → 1. Decides which subscript level yields the typed
     /// element in `field_chain` (only the `depth`-th subscript is a node/edge).
     group_var_depth: HashMap<usize, u8>,
+    /// `Some` while a continuing MATCH's own pattern is lowered in its own slot space (see `match_continue`): the
+    /// inline conditions that also read a variable bound BEFORE it, held until the join puts both in one scope.
+    late_conds: Option<Vec<LateCond>>,
     /// `LET name = expr IN …` local bindings (a stack for nesting). A reference to
     /// such a name in an expression inlines its bound `Expr` (substitution), so LET
     /// needs no runtime concept — the body is a plain expression once parsed.
@@ -1445,6 +1470,13 @@ impl Parser {
             };
             return self.query_tail(plan);
         }
+        // ISO's `<simple query statement>` is any of MATCH, LET, FOR, FILTER and the ORDER BY / OFFSET / LIMIT
+        // statement, and any of them may come first (item 3778). Like a leading `FOR`, they start from the one unit
+        // row, whose dummy column takes slot 0.
+        if self.peek_kw("LET") || self.peek_kw("FILTER") || self.at_page_statement() {
+            self.slots = 1;
+            return self.query_tail(Plan::Row);
+        }
         // A bare `RETURN <items>` with no MATCH — a "return statement" (ISO GQL primary
         // query). It projects its items over ONE unit row (`Plan::Row`), so literals,
         // arithmetic, function calls and `count(*)` (= 1) evaluate with no bindings.
@@ -1457,7 +1489,9 @@ impl Parser {
             return self.select_statement();
         }
         if !self.eat_kw("MATCH") {
-            return Err("expected MATCH, INSERT, CALL, or RETURN".into());
+            return Err(
+                "expected MATCH, LET, FOR, FILTER, ORDER BY, LIMIT, INSERT, CALL, or RETURN".into(),
+            );
         }
         // Named-path form: `MATCH p = <selector> (a)-[:R]->*(b)`. The path variable
         // binds to the row's path (lineage); the rest (WHERE/WITH/RETURN) is shared.
@@ -1630,6 +1664,36 @@ impl Parser {
         Ok(plan)
     }
 
+    /// At ISO's `<order by and page statement>`? `SKIP` does not start one (only ORDER, OFFSET and LIMIT do), as in the
+    /// TS engine; it is a synonym of OFFSET after a projection.
+    fn at_page_statement(&self) -> bool {
+        self.peek_kw("ORDER") || self.peek_kw("OFFSET") || self.peek_kw("LIMIT")
+    }
+
+    /// `ORDER BY <keys> [OFFSET n] [LIMIT n]` as a STATEMENT: sort and page the rows bound so far. It is a step like any
+    /// other, so it may repeat and any statement may follow it (`… LIMIT 2 MATCH …`).
+    fn page_statement(&mut self, plan: Plan) -> Result<Plan, String> {
+        let keys = if self.eat_kw("ORDER") {
+            if !self.eat_kw("BY") {
+                return Err("expected BY after ORDER".into());
+            }
+            self.standalone_sort_keys()?
+        } else {
+            Vec::new()
+        };
+        let skip = if self.eat_kw("OFFSET") || self.eat_kw("SKIP") {
+            Some(self.usize_lit()?)
+        } else {
+            None
+        };
+        let limit = if self.eat_kw("LIMIT") {
+            Some(self.usize_lit()?)
+        } else {
+            None
+        };
+        Ok(plan.order_page(keys, skip, limit))
+    }
+
     /// The clauses after the first `MATCH … [WHERE]`: chained parts
     /// (`WITH`/continuing `MATCH`/`CALL`), then the write tail (`SET`/`REMOVE`) or
     /// the read tail (`RETURN` + `ORDER BY`/`SKIP`/`LIMIT`). Shared by the ordinary
@@ -1678,35 +1742,11 @@ impl Parser {
                 // predicate over the current bindings, no projection.
                 self.eat_kw("WHERE");
                 plan = plan.filter(self.bool_pred()?);
+            } else if self.at_page_statement() {
+                plan = self.page_statement(plan)?;
             } else {
                 break;
             }
-        }
-        // Statement-position `ORDER BY [OFFSET n] [LIMIT n]` BEFORE `RETURN`: sort
-        // and page the bound rows, then the following RETURN projects. Core allows
-        // this as a standalone order-and-page clause, and allows it to REPEAT (`ORDER
-        // BY … LIMIT 2 ORDER BY … DESC LIMIT 1` — page then re-page), so this loops.
-        // `SKIP` is not a valid STARTER here (only ORDER/OFFSET/LIMIT), matching the TS engine.
-        while self.peek_kw("ORDER") || self.peek_kw("OFFSET") || self.peek_kw("LIMIT") {
-            let keys = if self.eat_kw("ORDER") {
-                if !self.eat_kw("BY") {
-                    return Err("expected BY after ORDER".into());
-                }
-                self.standalone_sort_keys()?
-            } else {
-                Vec::new()
-            };
-            let skip = if self.eat_kw("OFFSET") || self.eat_kw("SKIP") {
-                Some(self.usize_lit()?)
-            } else {
-                None
-            };
-            let limit = if self.eat_kw("LIMIT") {
-                Some(self.usize_lit()?)
-            } else {
-                None
-            };
-            plan = plan.order_page(keys, skip, limit);
         }
         // Write tail: MATCH … (SET … | REMOVE …)+  — updates the bound nodes and
         // returns no rows. Otherwise the read tail (RETURN …).
@@ -2377,9 +2417,7 @@ impl Parser {
 
     // sort keys := name [ASC|DESC] ( ',' name [ASC|DESC] )*
     // Each `name` is an OUTPUT column (by alias); it maps to that output slot.
-    /// ORDER BY over columns already in scope (the WITH boundary rebinds scope to the
-    /// projected outputs, so a key names an output column or an expression over them,
-    /// both evaluable on the post-projection batch — no hidden column needed).
+    /// The ORDER BY of a SELECT with GROUP BY / HAVING, whose rows are the output columns only.
     fn sort_keys(&mut self, out_names: &[String]) -> Result<Vec<crate::ir::SortKey>, String> {
         let mut keys = Vec::new();
         loop {
@@ -3102,12 +3140,15 @@ impl Parser {
 
     fn parse_captured_where(&mut self, range: (usize, usize)) -> Result<Expr, String> {
         let saved = self.pos;
+        // A subquery in the condition lowers its own patterns, in its own slot space.
+        let late = self.late_conds.take();
         self.pos = range.0;
         let e = self.expr()?;
         if self.pos != range.1 {
             return Err("unexpected tokens in inline WHERE predicate".into());
         }
         self.pos = saved;
+        self.late_conds = late;
         Ok(e)
     }
 
@@ -3195,19 +3236,52 @@ impl Parser {
         exprs: PropExprs,
         scope: &HashMap<String, usize>,
     ) -> Result<Plan, String> {
-        if exprs.is_empty() {
-            return Ok(plan);
-        }
-        self.scope = scope.clone();
-        for (k, range) in exprs {
-            let val = self.parse_captured_where(range)?;
-            plan = plan.filter(Expr::Compare {
-                op: CompareOp::Eq,
-                left: Box::new(Expr::Prop { slot, key: k }),
-                right: Box::new(val),
-            });
+        for (key, value) in exprs {
+            if self.reads_earlier_variable(value, scope) {
+                self.hold(LateCond::Prop { slot, key, value });
+                continue;
+            }
+            let val = self.in_scope_of(scope, |p| p.parse_captured_where(value))?;
+            plan = plan.filter(prop_eq(slot, key, val));
         }
         Ok(plan)
+    }
+
+    /// Apply an element's inline `WHERE`, with `scope` (every binding of the pattern so far) in scope.
+    fn apply_inline_where(
+        &mut self,
+        plan: Plan,
+        range: (usize, usize),
+        scope: &HashMap<String, usize>,
+    ) -> Result<Plan, String> {
+        if self.reads_earlier_variable(range, scope) {
+            self.hold(LateCond::Where(range));
+            return Ok(plan);
+        }
+        let pred = self.in_scope_of(scope, |p| p.parse_captured_pred(range))?;
+        Ok(plan.filter(pred))
+    }
+
+    /// Run `f` with `scope` as the parser's scope, then put the caller's back. Leaving the pattern's scope behind made
+    /// `match_continue` join the wrong slots (items 157 and 3778).
+    fn in_scope_of<T>(
+        &mut self,
+        scope: &HashMap<String, usize>,
+        f: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let saved = std::mem::replace(&mut self.scope, scope.clone());
+        let out = f(self);
+        self.scope = saved;
+        out
+    }
+
+    /// Must this inline condition wait for the join (see `late_conds`)?
+    fn reads_earlier_variable(&self, range: (usize, usize), own: &HashMap<String, usize>) -> bool {
+        self.late_conds.is_some() && self.captured_reads_outer(range, own)
+    }
+
+    fn hold(&mut self, cond: LateCond) {
+        self.late_conds.get_or_insert_with(Vec::new).push(cond);
     }
 
     // A literal property value: number, string, the keyword true/false/null, or a
@@ -3473,19 +3547,7 @@ impl Parser {
                     }
                     plan = node_prop_filters(plan, from, v2_props);
                     if let Some(r) = v2_where {
-                        // Resolve against the CHAIN's scope, then put the caller's back —
-                        // leaking it out joined the wrong slots (see `match_continue`, item 157).
-                        //
-                        // UNLIKE the three sites that fix a measured wrong answer, this one is
-                        // for CONSISTENCY: mutation could not reach it, so removing the restore
-                        // here leaves the whole suite green. It is kept because two of its
-                        // siblings are load-bearing and an inconsistent pattern is the thing
-                        // that produced this bug — not because a test proves it matters.
-                        let saved_scope = std::mem::replace(&mut self.scope, scope.clone());
-                        let pred = self.parse_captured_pred(r);
-
-                        self.scope = saved_scope;
-                        plan = plan.filter(pred?);
+                        plan = self.apply_inline_where(plan, r, scope)?;
                     }
                     continue;
                 }
@@ -3543,14 +3605,7 @@ impl Parser {
                 }
                 plan = node_prop_filters(plan, from, v2_props);
                 if let Some(r) = v2_where {
-                    // Same restore as above: an inline WHERE on a landing node must not leave
-                    // the chain's scope in `self.scope` for the caller to join on (item 157).
-                    // Also unreachable by mutation, and kept for the same consistency reason.
-                    let saved_scope = std::mem::replace(&mut self.scope, scope.clone());
-                    let pred = self.parse_captured_pred(r);
-
-                    self.scope = saved_scope;
-                    plan = plan.filter(pred?);
+                    plan = self.apply_inline_where(plan, r, scope)?;
                 }
                 continue;
             }
@@ -3716,14 +3771,7 @@ impl Parser {
                 // (and any variable bound so far), applied with both the edge and
                 // the landing node in scope.
                 if let Some(r) = rel.where_range {
-                    // Restore the caller's scope: see `match_continue` (item 157). Leaving the
-                    // chain's scope in `self.scope` made the caller's join key pair the chain's
-                    // own slots with themselves.
-                    let saved_scope = std::mem::replace(&mut self.scope, scope.clone());
-                    let pred = self.parse_captured_pred(r);
-
-                    self.scope = saved_scope;
-                    plan = plan.filter(pred?);
+                    plan = self.apply_inline_where(plan, r, scope)?;
                 }
                 from = node_slot;
                 if let Some(existing) = repeat_eq {
@@ -3774,15 +3822,7 @@ impl Parser {
             // Inline `WHERE` on the landing node — an arbitrary predicate, applied
             // with the node (and everything bound so far) in scope.
             if let Some(r) = v2_where {
-                // The LANDING node's inline WHERE — the site that made
-                // `MATCH (a:P)-[:E]->(q:P) MATCH (b:P)-[:E]->(z:P WHERE z.k = 9)` count 4
-                // instead of 16, by leaving the chain's scope behind for the caller's join
-                // key to match against itself (item 157).
-                let saved_scope = std::mem::replace(&mut self.scope, scope.clone());
-                let pred = self.parse_captured_pred(r);
-
-                self.scope = saved_scope;
-                plan = plan.filter(pred?);
+                plan = self.apply_inline_where(plan, r, scope)?;
             }
         }
         Ok(plan)
@@ -4677,7 +4717,7 @@ impl Parser {
     /// than scanning afresh). A fresh/disconnected subsequent pattern — one whose
     /// first node is unbound — is not supported in this subset.
     fn match_continue(&mut self, plan: Plan) -> Result<Plan, String> {
-        let (var, label, props, start_where, label_expr) = self.node_plain()?;
+        let (var, label, props, start_where, label_expr, prop_exprs) = self.node()?;
         // A continuing MATCH whose first node is a FRESH (unbound) variable is a new
         // INDEPENDENT pattern, cross-joined with the working table (`MATCH (p:P) MATCH
         // (q:Q) …`) — parsed in its own slot space, then joined on any shared variable.
@@ -4692,44 +4732,21 @@ impl Parser {
             if let Some(le) = label_expr {
                 seed = seed.filter(lower_label_expr(&le, 0));
             }
-            // A predicate that also reads an OUTER variable spans two slot spaces — the
+            // An inline condition that also reads an OUTER variable spans two slot spaces — the
             // pattern's own (0-based, what `seed` is in) and the working table's — so it cannot
-            // filter the seed at all. It is deferred to after the join, where `self.scope`
-            // already holds the outer names at their own slots and this pattern's shifted past
-            // them, so it needs no manual remapping. Native used to raise `unknown variable a`
-            // for `MATCH (a:P)-[:E]->(q:P) MATCH (b:P WHERE b.k = a.k)-[:E]->(q)`, which the TS
-            // engine answers (audit item 158).
+            // filter inside the pattern. It is held (`late_conds`) until after the join, where
+            // `self.scope` has the outer names at their own slots and this pattern's shifted past
+            // them. Any element of the pattern may carry one (items 158 and 3778).
             //
-            // Keeping the own-variables-only case on the SEED is the point of the split: there
-            // the predicate prunes before the expansion, which is where it is worth most.
-            let deferred_where = match start_where {
-                Some(r) if self.captured_reads_outer(r, &sub_scope) => Some(r),
-                _ => None,
-            };
-
-            if let (Some(r), None) = (start_where, deferred_where) {
-                // The predicate is resolved in the SUB-pattern's slot space, because it is
-                // filtering that pattern's own seed — but the outer scope must be put BACK
-                // afterwards. Assigning `self.scope` and leaving it was a silent wrong answer:
-                // the join key three lines below looks each sub variable up in `self.scope`,
-                // so with the outer scope gone every sub slot matched ITSELF and the key came
-                // out as `[(0, 0), (1, 1)]` — joining `a` to `b` as well as `q` to `q`.
-                //
-                //   MATCH (a:P)-[:E]->(q:P) MATCH (b:P WHERE b.k > 1)-[:E]->(q) RETURN count(*)
-                //
-                // answered 1 instead of 3 (the pairs where `a` happened to equal `b`), and the
-                // enumerating spelling raised `unknown variable a` because the outer names were
-                // gone by the time RETURN was parsed. The comma spelling, the inline-props
-                // spelling and a predicate on the FIRST pattern were all unaffected, which is
-                // why it survived: only a continuing MATCH whose fresh start carries an inline
-                // WHERE reaches this line (audit item 157).
-                let saved_scope = std::mem::replace(&mut self.scope, sub_scope.clone());
-                let pred = self.parse_captured_pred(r);
-
-                self.scope = saved_scope;
-                seed = seed.filter(pred?);
+            // A condition on the pattern's own variables stays INSIDE: there it prunes before the
+            // expansion, which is where it is worth most.
+            let outer_late = self.late_conds.replace(Vec::new());
+            seed = self.apply_prop_exprs(seed, 0, prop_exprs, &sub_scope)?;
+            if let Some(r) = start_where {
+                seed = self.apply_inline_where(seed, r, &sub_scope)?;
             }
             let p2 = self.extend_chain(seed, &mut sub_scope, &mut sub_slots, 0)?;
+            let late = std::mem::replace(&mut self.late_conds, outer_late).unwrap_or_default();
             let width = self.slots;
             let on: Vec<(usize, usize)> = sub_scope
                 .iter()
@@ -4741,10 +4758,16 @@ impl Parser {
             }
             self.slots = width + sub_slots;
 
-            // The correlated predicate, now that both slot spaces are in one scope. Applied
-            // BEFORE any trailing clause `WHERE`, which is the order the two were written in.
-            if let Some(r) = deferred_where {
-                plan = plan.filter(self.parse_captured_pred(r)?);
+            // Both slot spaces are in one scope now. Applied BEFORE any trailing clause `WHERE`,
+            // which is the order they were written in.
+            for cond in late {
+                let pred = match cond {
+                    LateCond::Prop { slot, key, value } => {
+                        prop_eq(width + slot, key, self.parse_captured_where(value)?)
+                    }
+                    LateCond::Where(range) => self.parse_captured_pred(range)?,
+                };
+                plan = plan.filter(pred);
             }
 
             if self.eat_kw("WHERE") {
@@ -4760,7 +4783,7 @@ impl Parser {
                 "bound variable `{v}` cannot be re-labeled in a continuing MATCH"
             ));
         }
-        if !props.is_empty() {
+        if !props.is_empty() || !prop_exprs.is_empty() {
             return Err(format!(
                 "bound variable `{v}` cannot be re-constrained with inline properties in a \
                  continuing MATCH; use WHERE"
@@ -4922,7 +4945,8 @@ impl Parser {
             if !self.eat_kw("BY") {
                 return Err("expected BY after ORDER".into());
             }
-            self.sort_keys(&out_names)?
+            // The scope is the projected columns now, so a key is any expression over them (`WITH n ORDER BY n.age`).
+            self.standalone_sort_keys()?
         } else {
             Vec::new()
         };
@@ -5198,9 +5222,9 @@ impl Parser {
     /// `CALL () { <subquery> }` — an UNCORRELATED (empty-scope) inline subquery. The
     /// body is an INDEPENDENT query (a fresh MATCH … RETURN, aggregates allowed) run
     /// once; its rows CROSS-JOIN the outer working table, appending the yielded
-    /// columns. The `()` scope imports nothing, so a reference to an outer variable is
-    /// ISOLATED — resolved to NULL (matching the TS engine's scope isolation), which lets a
-    /// body like `WHERE c = a` compile and simply match nothing. The `CALL (` and
+    /// columns. The `()` scope imports nothing, so an outer variable is UNKNOWN in the body, as in the
+    /// TS engine, and the body may bind the same name itself. (It used to read as NULL there, even where the body did
+    /// bind it: `MATCH (a) CALL { MATCH (a:P) RETURN a.k AS k }` answered NULL for every row, item 3778.) The `CALL (` and
     /// `)` are already consumed; the outer scope is intact in `self`.
     fn call_inline_uncorrelated(
         &mut self,
@@ -5209,14 +5233,11 @@ impl Parser {
         optional: bool,
     ) -> Result<Plan, String> {
         self.expect(&Tok::LBrace)?;
-        // Parse the body in a FRESH slot space, with outer variables isolated to NULL
-        // (a LET-style local shadowing any outer binding). A parse error discards the
+        // Parse the body in a FRESH slot space with no outer name in scope. A parse error discards the
         // whole parser, so the saved state need not be restored on the error paths.
         let outer_scope = std::mem::take(&mut self.scope);
-        let let_base = self.lets.len();
-        for name in outer_scope.keys() {
-            self.lets.push((name.clone(), Expr::Lit(Value::Null)));
-        }
+        let outer_lets = std::mem::take(&mut self.lets);
+        let outer_paths = std::mem::take(&mut self.path_vars);
         self.slots = 0;
         // The `<simple linear query statement>` (the MATCH part) is OPTIONAL in ISO GQL —
         // `<ambient linear query statement> ::= [ … ] <primitive result statement>` — so a
@@ -5276,7 +5297,8 @@ impl Parser {
 
         // Restore the outer scope; the yields append as its new trailing columns
         // (cross-join layout: right slot `j` lands at `outer_width + j`).
-        self.lets.truncate(let_base);
+        self.lets = outer_lets;
+        self.path_vars = outer_paths;
         self.scope = outer_scope;
         for (i, name) in out_names.iter().enumerate() {
             self.scope.insert(name.clone(), outer_width + i);
@@ -6484,17 +6506,20 @@ impl Parser {
         // A path variable resolves to the current row's path (lineage),
         // not a slot — there is exactly one path per row.
         if self.path_vars.contains(&s) {
-            return Ok(Expr::Path);
+            return self.field_chain(Expr::Path);
         }
         // A `LET`-bound local name inlines its bound expression (innermost
-        // binding wins), before any graph-variable resolution.
-        if let Some((_, e)) = self.lets.iter().rev().find(|(n, _)| n == &s) {
-            return Ok(e.clone());
-        }
-        let slot = *self
-            .scope
-            .get(&s)
-            .ok_or_else(|| format!("unknown variable `{s}`"))?;
+        // binding wins), before any graph-variable resolution. One that only renames a
+        // variable reads like that variable; any other may be a record or a list (`LET q = {…}, r = q.a`).
+        let local = self.lets.iter().rev().find(|(n, _)| n == &s);
+        let slot = match local.map(|(_, e)| e.clone()) {
+            Some(Expr::Slot(slot)) => slot,
+            Some(e) => return self.field_chain(e),
+            None => *self
+                .scope
+                .get(&s)
+                .ok_or_else(|| format!("unknown variable `{s}`"))?,
+        };
         // `x:LabelExpr` — a boolean label predicate in expression position
         // (`WHERE x:Person`, `WHERE x:Person|Software`, `x:A&B`, `x:!A`).
         // Lowered via the shared label-expression lowering to a predicate

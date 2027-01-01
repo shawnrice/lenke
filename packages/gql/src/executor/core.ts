@@ -16,7 +16,6 @@ import type {
   Projection,
   PropertyConstraint,
   Quantifier,
-  ReturnItem,
   RelPattern,
   Segment,
   RemoveItem,
@@ -25,6 +24,7 @@ import type {
   TypeTest,
 } from '../ast.js';
 import { labelsMatch, matchesLabel } from '../graph-queries.js';
+import { readsAcrossPattern } from '../pattern-conditions.js';
 import { soleLabelIndex } from './seek/labels-index.js';
 
 /**
@@ -534,11 +534,7 @@ export const compileExpr = (expr: Expr): CompiledExpr => {
       const baseF = compileExpr(expr.base);
       const { key } = expr;
 
-      return (env) => {
-        const base = baseF(env);
-
-        return base instanceof LenkeRecord ? recordGet(base, key) : propOf(base, key);
-      };
+      return (env) => propOf(baseF(env), key);
     }
     case 'func':
       return compileFunc(expr);
@@ -3165,6 +3161,8 @@ export type CPath = {
    */
   binds: ReadonlySet<string>;
   reads: ReadonlySet<string>;
+  /** A condition here reads an element matched BEFORE its own, so the walk must keep the written direction (item 3778). */
+  inOrder: boolean;
   /**
    * A fault-swallowing SEED filter: skip a start vertex this predicate cleanly rejects,
    * so the walk never expands it. `var` is the start variable the predicate was lifted
@@ -4423,6 +4421,7 @@ export const compilePath = (pattern: PathPattern): CPath => {
   return {
     binds,
     reads,
+    inOrder: readsAcrossPattern(pattern),
     start: compileNode(pattern.start),
     segments: pattern.segments.map((seg) => {
       const crel = compileRel(seg.rel);
@@ -5089,7 +5088,7 @@ export const patternVars = (patterns: readonly PathPattern[]): string[] => {
  *  (`((x)-[e]->(y)){n}` → x, e, y), and a nested subpath recurses one list level deeper.
  *  Without this, `size(x)` / `x[i].prop` over a group variable failed the scope check
  *  ("variable not defined") even though the executor binds them (`bindGroupVars`). */
-const collectSegmentVars = (seg: Segment, vars: string[]): void => {
+export const collectSegmentVars = (seg: Segment, vars: string[]): void => {
   if (seg.rel.variable) {
     vars.push(seg.rel.variable);
   }
@@ -5115,383 +5114,6 @@ const collectSegmentVars = (seg: Segment, vars: string[]): void => {
   // A nested parenthesized subpath exposes its inner variables as lists-of-lists.
   if (seg.nested) {
     collectSegmentVars(seg.nested, vars);
-  }
-};
-
-// --- compile-time scope validation ------------------------------------------
-// A reference to a variable that no clause has bound (in the scope at that point) is an
-// ERROR, matching the native engine (which rejects it while parsing) and ISO GQL / Cypher
-// ("variable not defined") — NOT a silent null (which would hide a typo'd name). Runs over
-// the AST at compile time, so `compile(parse(q))` / `query(...)` faults identically
-// regardless of row count.
-
-const scopeError = (name: string): never => {
-  throw new LenkeError(`variable \`${name}\` is not defined`, { code: ErrorCode.Syntax });
-};
-
-// The name a projection item publishes: its explicit alias, or — for a bare variable /
-// property access — that variable / key; a complex unaliased item names nothing here.
-const itemOutputName = (item: ReturnItem): string | undefined => {
-  if (item.alias !== undefined) {
-    return item.alias;
-  }
-
-  if (item.expr.kind === 'var') {
-    return item.expr.name;
-  }
-
-  if (item.expr.kind === 'prop') {
-    return item.expr.key;
-  }
-
-  return undefined;
-};
-
-// The output column names a projection publishes (the scope AFTER a `WITH`): `*` carries
-// the incoming scope forward, plus each item's published name.
-const projectionNames = (proj: Projection, incoming: ReadonlySet<string>): Set<string> => {
-  const out = new Set<string>(proj.star ? incoming : []);
-
-  for (const item of proj.items) {
-    const name = itemOutputName(item);
-
-    if (name !== undefined) {
-      out.add(name);
-    }
-  }
-
-  return out;
-};
-
-// A copy of `scope` with `extra` added.
-const extendedScope = (scope: ReadonlySet<string>, extra: Iterable<string>): Set<string> => {
-  const out = new Set(scope);
-
-  for (const v of extra) {
-    out.add(v);
-  }
-
-  return out;
-};
-
-// The direct sub-expressions of `expr` — the generic recursion for kinds that only
-// CONTAIN expressions. The reference kinds (`var`/`prop`/…) and the scope-introducing
-// kinds (subqueries, `letIn`) are handled explicitly in `checkExprScope`.
-const childExprs = (expr: Expr): readonly Expr[] => {
-  switch (expr.kind) {
-    case 'list':
-    case 'concat':
-    case 'and':
-    case 'or':
-    case 'xor':
-      return expr.items;
-    case 'record':
-      return expr.fields.map((f) => f.value);
-    case 'func':
-    case 'graphPred':
-      return expr.args;
-    case 'index':
-      return [expr.base, expr.index];
-    case 'field':
-      return [expr.base];
-    case 'neg':
-    case 'not':
-    case 'isNull':
-    case 'isTruth':
-    case 'isLabeled':
-    case 'isTyped':
-      return [expr.expr];
-    case 'compare':
-      return [expr.left, expr.right];
-    case 'arith':
-      return [expr.head, ...expr.tail.map(([, e]) => e)];
-    case 'in':
-      return [expr.expr, expr.list];
-    case 'case':
-      return [
-        ...(expr.subject ? [expr.subject] : []),
-        ...expr.whens.flatMap((w) => [w.when, w.then]),
-        ...(expr.elseExpr ? [expr.elseExpr] : []),
-      ];
-    default:
-      return [];
-  }
-};
-
-// Throw on any variable / property reference in `expr` whose base name is not in `scope`.
-// Sub-queries (`EXISTS`/`COUNT`/`VALUE {…}`) are correlated — the outer scope stays visible
-// and their own pattern variables are added; `letIn` binds its locals for the body.
-/**
- * Mark a subquery that reads any name bound AROUND it.
- *
- * Every name the body mentions is needed, not just its free ones: `freePredicateVars` counts a
- * body's own pattern variables as bound, so the correlated `COUNT { (u)-[:T]->(x) }` has no free
- * variables by that reckoning — `u` is a pattern variable there exactly as `x` is. Using the
- * free set alone treated correlated subqueries as constant and broke 90 tests at once.
- */
-const markIfCorrelated = (
-  expr: Extract<Expr, { kind: 'exists' | 'countSubquery' | 'valueSubquery' }>,
-  scope: ReadonlySet<string>,
-): void => {
-  const mentioned = freePredicateVars(expr);
-
-  for (const p of expr.patterns) {
-    patternBoundVars(p, mentioned);
-  }
-
-  // Item 3296: record exactly which outer names this subquery reads, for `freePredicateVars`.
-  const outer = new Set([...mentioned].filter((name) => scope.has(name)));
-
-  subqueryOuterReads.set(expr, outer);
-
-  if (outer.size > 0) {
-    correlatedSubqueries.add(expr);
-  }
-};
-
-const checkExprScope = (expr: Expr, scope: ReadonlySet<string>): void => {
-  switch (expr.kind) {
-    case 'var':
-      if (!scope.has(expr.name)) {
-        scopeError(expr.name);
-      }
-
-      return;
-    case 'prop':
-    case 'property_exists':
-      if (!scope.has(expr.variable)) {
-        scopeError(expr.variable);
-      }
-
-      return;
-    case 'exists':
-    case 'countSubquery': {
-      markIfCorrelated(expr, scope);
-
-      const inner = extendedScope(scope, patternVars(expr.patterns));
-
-      if (expr.where) {
-        checkExprScope(expr.where, inner);
-      }
-
-      return;
-    }
-    case 'valueSubquery': {
-      markIfCorrelated(expr, scope);
-
-      const inner = extendedScope(scope, patternVars(expr.patterns));
-
-      if (expr.where) {
-        checkExprScope(expr.where, inner);
-      }
-
-      checkExprScope(expr.ret, inner);
-
-      return;
-    }
-    case 'letIn': {
-      const inner = new Set(scope);
-
-      for (const b of expr.bindings) {
-        checkExprScope(b.expr, inner);
-        inner.add(b.var);
-      }
-
-      checkExprScope(expr.body, inner);
-
-      return;
-    }
-    default:
-      for (const child of childExprs(expr)) {
-        checkExprScope(child, scope);
-      }
-  }
-};
-
-// Validate a projection's expressions; its HAVING / ORDER BY may also reference the
-// projection's OUTPUT aliases (`RETURN a + b AS c ORDER BY c`), so those see `scope` plus
-// the published names.
-const checkProjection = (proj: Projection, scope: ReadonlySet<string>): void => {
-  for (const item of proj.items) {
-    checkExprScope(item.expr, scope);
-  }
-
-  if (proj.groupBy) {
-    for (const g of proj.groupBy) {
-      checkExprScope(g, scope);
-    }
-  }
-
-  const withOut = new Set(scope);
-
-  for (const n of projectionNames(proj, scope)) {
-    withOut.add(n);
-  }
-
-  if (proj.having) {
-    checkExprScope(proj.having, withOut);
-  }
-
-  if (proj.orderBy) {
-    for (const s of proj.orderBy) {
-      checkExprScope(s.expr, withOut);
-    }
-  }
-};
-
-// A write / call clause: validates its expressions and updates `scope` in place. Returns
-// 'stop' when the rest of the linear part must NOT be scope-enforced — a subquery / bare
-// CALL introduces output columns this pass cannot enumerate, so a later reference to one
-// must not be a false positive.
-const checkWriteClauseScope = (clause: Clause, scope: Set<string>): 'stop' | 'continue' => {
-  switch (clause.kind) {
-    case 'callInline':
-      for (const part of clause.body.parts) {
-        checkLinearScope(part.clauses, new Set(clause.scope));
-      }
-
-      return 'stop';
-    case 'callNamed':
-      for (const c of clause.config) {
-        checkExprScope(c.value, scope);
-      }
-
-      if (!clause.yields) {
-        return 'stop';
-      }
-
-      for (const y of clause.yields) {
-        scope.add(y.alias ?? y.name);
-      }
-
-      return 'continue';
-    case 'insert':
-    case 'merge': {
-      const pats = clause.kind === 'insert' ? clause.patterns : [clause.pattern];
-
-      for (const v of patternVars(pats)) {
-        scope.add(v);
-      }
-
-      return 'continue';
-    }
-    case 'set':
-      for (const item of clause.items) {
-        if (!scope.has(item.variable)) {
-          scopeError(item.variable);
-        }
-
-        if ('value' in item) {
-          checkExprScope(item.value, scope);
-        }
-      }
-
-      return 'continue';
-    case 'remove':
-      for (const item of clause.items) {
-        if (!scope.has(item.variable)) {
-          scopeError(item.variable);
-        }
-      }
-
-      return 'continue';
-    case 'delete':
-      for (const t of clause.targets) {
-        checkExprScope(t, scope);
-      }
-
-      return 'continue';
-    default:
-      return 'continue';
-  }
-};
-
-// Walk one linear query, evolving the bound-variable scope clause by clause, validating
-// each clause's expressions against the scope visible to it.
-export const checkLinearScope = (
-  clauses: readonly Clause[],
-  initial: ReadonlySet<string>,
-): void => {
-  const scope = new Set(initial);
-
-  for (const clause of clauses) {
-    switch (clause.kind) {
-      case 'match': {
-        // NO SCOPE COPY (item 909). This used to build `withPat = new Set(scope)`, add the
-        // pattern's variables to the COPY, check the clause `WHERE` against it, and then iterate
-        // the WHOLE copy back into `scope` — so a MATCH clause cost one `Set` allocation plus a
-        // full iteration of the entire visible scope, every compile.
-        //
-        // The copy bought nothing. `scope` ends up as `scope ∪ patternVars` either way (that is
-        // what the copy-back did), and the `WHERE` has to see exactly that set — so adding the
-        // pattern's variables to `scope` directly and checking against `scope` is the same two
-        // facts with neither the allocation nor the second pass.
-        //
-        // The one behavioural difference is unobservable: if `checkExprScope` THROWS, the old
-        // code left `scope` without the pattern's variables and this leaves them in. A throw here
-        // aborts the whole compile, so nothing reads `scope` afterwards.
-        for (const v of patternVars(clause.patterns)) {
-          scope.add(v);
-        }
-
-        if (clause.where) {
-          checkExprScope(clause.where, scope);
-        }
-
-        break;
-      }
-      case 'for':
-        checkExprScope(clause.list, scope);
-        scope.add(clause.alias);
-
-        if (clause.ordinality) {
-          scope.add(clause.ordinality.var);
-        }
-
-        break;
-      case 'let':
-        for (const item of clause.items) {
-          checkExprScope(item.expr, scope);
-          scope.add(item.var);
-        }
-
-        break;
-      case 'filter':
-        checkExprScope(clause.where, scope);
-        break;
-      case 'with': {
-        checkProjection(clause.projection, scope);
-        const next = projectionNames(clause.projection, scope);
-
-        if (clause.where) {
-          checkExprScope(clause.where, next);
-        }
-
-        scope.clear();
-
-        for (const v of next) {
-          scope.add(v);
-        }
-
-        break;
-      }
-      case 'return':
-        checkProjection(clause.projection, scope);
-        break;
-      case 'page':
-        if (clause.orderBy) {
-          for (const s of clause.orderBy) {
-            checkExprScope(s.expr, scope);
-          }
-        }
-
-        break;
-      default:
-        // Write / call clauses (and a subquery whose columns this pass can't enumerate).
-        if (checkWriteClauseScope(clause, scope) === 'stop') {
-          return;
-        }
-    }
   }
 };
 
@@ -6180,13 +5802,18 @@ export const patternNames = (p: PathPattern): Set<string> => {
  * for. Item 487 fixed the same class one rung at a time for a repeated REL variable; the
  * one-at-a-time fix is what left this.
  */
-export const repeatsNodeVariable = (clauses: readonly Clause[]): boolean => {
+export const noFastRoute = (clauses: readonly Clause[]): boolean => {
   for (const clause of clauses) {
     if (clause.kind !== 'match') {
       continue;
     }
 
     for (const p of clause.patterns) {
+      // Item 3778: the same rule for a pattern whose conditions read each other's elements. No route was written for it.
+      if (readsAcrossPattern(p)) {
+        return true;
+      }
+
       const seen = new Set<string>();
       const names = [p.start.variable, ...p.segments.map((seg) => seg.node.variable)];
 
@@ -6579,7 +6206,6 @@ import {
   liftTypedTest,
   membershipFromEqChain,
   patternBoundVars,
-  subqueryOuterReads,
   truthCannotRaise,
   uniformEqChain,
   uniformIdEqChain,

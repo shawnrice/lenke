@@ -90,14 +90,14 @@ describe('an inline MIDDLE-node WHERE under count(*) (item 3394)', () => {
     );
   });
 
-  test('the rung takes the inline spelling, and declines a raising or cross-variable predicate', () => {
+  test('the rung takes the inline spelling, and declines a raising predicate or one that reads back', () => {
     expect(
       linear('MATCH (a:Q)-[:E]->(b WHERE b.k = 3)-[:E]->(c) RETURN count(*) AS c').chainStarCount,
     ).not.toBeNull();
 
     for (const text of [
       'MATCH (a:Q)-[:E]->(b WHERE CAST(b.s AS INTEGER) > 1)-[:E]->(c) RETURN count(*) AS c',
-      'MATCH (a:Q)-[:E]->(b WHERE b.k > c.k)-[:E]->(c) RETURN count(*) AS c',
+      'MATCH (a:Q)-[:E]->(b WHERE b.k > a.k)-[:E]->(c) RETURN count(*) AS c',
     ]) {
       expect(`${text} ${linear(text).chainStarCount === null}`).toBe(`${text} true`);
     }

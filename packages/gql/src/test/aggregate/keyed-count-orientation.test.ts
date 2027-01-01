@@ -176,7 +176,7 @@ describe('the shared variable may be either end of both patterns', () => {
 
   /**
    * A SELF-LOOP PATTERN IS REFUSED, not answered. `(a)-[:E]->(a)` has the key at BOTH ends;
-   * `repeatsNodeVariable` records that every hop rung over-counted this shape. The answer must
+   * `noFastRoute` records that every hop rung over-counted this shape. The answer must
    * still be right, which means the general matcher has to get it.
    */
   test('a pattern whose own ends are both the key still answers correctly', () => {

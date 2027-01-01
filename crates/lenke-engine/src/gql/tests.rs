@@ -1088,8 +1088,8 @@ fn call_inline_correlated_count() {
 
 /// `CALL () { … }` — an UNCORRELATED empty-scope subquery — runs once and
 /// cross-joins the outer table. An aggregate body yields a single row (so each
-/// outer row survives); a body referencing an outer variable sees it as NULL
-/// (scope isolation), so `WHERE c = a` matches nothing.
+/// outer row survives). An outer variable is unknown in the body, which may bind the
+/// name itself (item 3778: it read as NULL there, bound by the body or not).
 #[test]
 fn call_inline_uncorrelated_empty_scope() {
     let store = social(); // 4 nodes: alice, bob, carol, graphdb
@@ -1103,17 +1103,22 @@ fn call_inline_uncorrelated_empty_scope() {
     );
     assert_eq!(total.rows.len(), 1);
     assert!(matches!(total.rows[0][0], crate::value::Value::Num(x) if x == 4.0));
-    // Isolated outer reference: `c = a` with `a` NULL inside `()` → no rows.
-    let iso = run(
+    let err = super::parse(
+        "MATCH (a:Person) WHERE a.name = 'alice' \
+             CALL () { MATCH (b:Person)-[:KNOWS]->(c) WHERE c = a RETURN c.name AS cn } \
+             RETURN cn",
+    )
+    .unwrap_err();
+    assert_eq!(err, "unknown variable `a`");
+    let own = run(
         &super::parse(
-            "MATCH (a:Person) WHERE a.name = 'alice' \
-                 CALL () { MATCH (b:Person)-[:KNOWS]->(c) WHERE c = a RETURN c.name AS cn } \
-                 RETURN cn",
+            "MATCH (a:Person) CALL () { MATCH (a:Person) RETURN a.name AS n } \
+                 RETURN count(n) AS c",
         )
         .unwrap(),
         &store,
     );
-    assert_eq!(iso.rows.len(), 0);
+    assert!(matches!(own.rows[0][0], crate::value::Value::Num(x) if x == 9.0));
 }
 
 /// The ISO `<variable scope clause>` — the `(scope)` — is OPTIONAL, so a bare
@@ -8539,4 +8544,138 @@ fn a_reserved_word_needs_quotes_as_a_name_but_not_as_a_property() {
         assert_ne!(quoted.map(|_| ()), Err(true), "{q}");
     }
     assert!(super::parse("MATCH (n {project: 1}) SET n.order = 2").is_ok());
+}
+
+/// The optimized answer of a read, as sorted one-column numbers.
+#[cfg(test)]
+fn numbers(st: &Store, sql: &str) -> Vec<f64> {
+    let p = crate::opt::optimize_indexed(super::parse(sql).unwrap(), st);
+    let mut out: Vec<f64> = run(&p, st)
+        .rows
+        .iter()
+        .map(|r| match r[0] {
+            Value::Num(x) => x,
+            ref other => panic!("{sql}: {other:?}"),
+        })
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// 1 -> 2 -> 3 -> 4, `k` 1 1 2 2, `w` 1 2 3.
+#[cfg(test)]
+fn path_of_four() -> Store {
+    let mut st = Builder::default().build();
+    exec_gql(
+        &mut st,
+        "INSERT (:P {id: 1, k: 1})-[:E {w: 1}]->(:P {id: 2, k: 1})-[:E {w: 2}]->(:P {id: 3, k: 2})\
+         -[:E {w: 3}]->(:P {id: 4, k: 2})",
+    );
+    st
+}
+
+/// ISO's `<simple query statement>`s in any order, and any of them first (item 3778). `FOR … MATCH … WHERE` panicked in
+/// the optimizer, which took the unit row for zero columns wide.
+#[test]
+fn any_statement_may_lead() {
+    let st = path_of_four();
+    for (sql, want) in [
+        ("LET y = 3 RETURN y + 1 AS x", vec![4.0]),
+        (
+            "LET y = 1 MATCH (n:P) WHERE n.k = y RETURN n.id AS x",
+            vec![1.0, 2.0],
+        ),
+        ("FILTER 1 = 2 RETURN 5 AS x", vec![]),
+        (
+            "FILTER 1 = 1 MATCH (n:P) WHERE n.k = 2 RETURN n.id AS x",
+            vec![3.0, 4.0],
+        ),
+        ("LIMIT 0 RETURN 5 AS x", vec![]),
+        ("OFFSET 0 LIMIT 1 RETURN 5 AS x", vec![5.0]),
+        ("ORDER BY 1 RETURN 5 AS x", vec![5.0]),
+        (
+            "FOR y IN [1, 2] MATCH (n:P) WHERE n.k = y RETURN n.id AS x",
+            vec![1.0, 2.0, 3.0, 4.0],
+        ),
+        (
+            "MATCH (n:P) ORDER BY n.id LIMIT 2 MATCH (n)-[:E]->(m) RETURN m.id AS x",
+            vec![2.0, 3.0],
+        ),
+        (
+            "MATCH (n:P) WITH n ORDER BY n.id * -1 LIMIT 1 RETURN n.id AS x",
+            vec![4.0],
+        ),
+    ] {
+        assert_eq!(numbers(&st, sql), want, "{sql}");
+    }
+}
+
+/// A condition inside a continuing MATCH's pattern may read a variable bound before it, on any of its elements, and the
+/// join must still pair the right slots (item 3778; the panic it caused was item 157's class).
+#[test]
+fn continuing_match_conditions_read_earlier_variables() {
+    let st = path_of_four();
+    for (sql, want) in [
+        (
+            "MATCH (a:P) MATCH (b:P {k: a.k}) RETURN count(*) AS x",
+            vec![8.0],
+        ),
+        (
+            "MATCH (a:P) MATCH (b:P)-[:E]->(c {k: b.k}) RETURN count(*) AS x",
+            vec![8.0],
+        ),
+        (
+            "MATCH (a:P) MATCH (b:P)-[:E]->(c {k: a.k}) RETURN count(*) AS x",
+            vec![6.0],
+        ),
+        (
+            "MATCH (a:P) MATCH (b:P)-[:E]->(c WHERE c.k = a.k AND c.id > b.id) RETURN count(*) AS x",
+            vec![6.0],
+        ),
+        (
+            "MATCH (a:P) MATCH (b:P)-[e:E WHERE e.w = a.id]->(c) RETURN count(*) AS x",
+            vec![3.0],
+        ),
+        (
+            "MATCH (a:P) MATCH (b:P)-[:E]->(a {k: b.k}) RETURN a.id AS x",
+            vec![2.0, 4.0],
+        ),
+    ] {
+        assert_eq!(numbers(&st, sql), want, "{sql}");
+    }
+}
+
+/// A path variable lives on across a `CALL { … }` that does not see it, a set operation in the body included.
+#[test]
+fn a_path_variable_survives_an_unscoped_call() {
+    let st = path_of_four();
+    for body in [
+        "MATCH (c:P {id: 1}) RETURN c.id AS n",
+        "RETURN 1 AS n UNION RETURN 1 AS n",
+    ] {
+        let sql = format!(
+            "MATCH p = (a:P {{id: 1}})-[:E]->{{1,3}}(b) CALL {{ {body} }} RETURN path_length(p) AS x"
+        );
+        assert_eq!(numbers(&st, &sql), vec![1.0, 2.0, 3.0], "{sql}");
+    }
+}
+
+/// A name set earlier in the same `LET` is read like any variable: its fields, subscripts, and an element's properties.
+#[test]
+fn a_let_name_has_fields() {
+    let st = path_of_four();
+    for (sql, want) in [
+        ("LET q = {a: {b: 3}}, r = q.a.b RETURN r AS x", vec![3.0]),
+        ("RETURN LET q = [4, 5] IN q[1] END AS x", vec![5.0]),
+        (
+            "MATCH (n:P) LET m = n, r = m.k RETURN r AS x",
+            vec![1.0, 1.0, 2.0, 2.0],
+        ),
+        (
+            "MATCH (n:P {id: 3}) RETURN {a: n.id} AS r NEXT RETURN r.a AS x",
+            vec![3.0],
+        ),
+    ] {
+        assert_eq!(numbers(&st, sql), want, "{sql}");
+    }
 }

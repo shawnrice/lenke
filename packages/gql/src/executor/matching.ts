@@ -698,6 +698,7 @@ export const reversePath = (path: CPath): CPath => {
     mode: path.mode,
     binds: path.binds,
     reads: path.reads,
+    inOrder: path.inOrder,
   };
 };
 
@@ -872,7 +873,8 @@ const reversibleQuantified = (pattern: CPath): boolean => {
 };
 
 export const orient = (graph: Graph, pattern: CPath, binding: Binding, params: Params): CPath => {
-  if (pattern.segments.length === 0) {
+  // A condition that reads an element matched before its own fixes the direction (item 3778).
+  if (pattern.segments.length === 0 || pattern.inOrder) {
     return pattern;
   }
 

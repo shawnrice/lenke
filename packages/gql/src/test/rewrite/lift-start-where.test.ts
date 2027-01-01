@@ -121,7 +121,7 @@ describe('a start node element WHERE lifts into the clause WHERE (item 3390)', (
     }
   });
 
-  test('the refusals keep their answers: a raising predicate still raises, a forward reference still reads 0', () => {
+  test('the refusals keep their answers: a raising predicate still raises, a forward reference answers as its WHERE spelling', () => {
     const f = new Graph();
     const x = f.addVertex({ id: 'x', labels: ['P'], properties: { st: '1' } });
     const y = f.addVertex({ id: 'y', labels: ['P'], properties: { st: '2' } });
@@ -132,12 +132,13 @@ describe('a start node element WHERE lifts into the clause WHERE (item 3390)', (
     expect(() =>
       query(f, 'MATCH (p:P WHERE CAST(p.st AS INTEGER) >= 1)-[:E]->(q) RETURN q.st AS n'),
     ).toThrow();
+
+    // It read 0 until item 3778.
+    const [{ c }] = query(g, 'MATCH (a:Q)-[:E]->(b) WHERE a.n >= b.n RETURN count(*) AS c');
+    expect(c).toBeGreaterThan(0);
     expect(query(g, 'MATCH (a:Q WHERE a.n >= b.n)-[:E]->(b) RETURN count(*) AS c')).toEqual([
-      { c: 0 },
+      { c },
     ]);
-    expect(
-      (query(g, 'MATCH (a:Q)-[:E]->(b) WHERE a.n >= b.n RETURN count(*) AS c')[0].c as number) > 0,
-    ).toBe(true);
   });
 
   test('it is wired after liftFarFilters', () => {

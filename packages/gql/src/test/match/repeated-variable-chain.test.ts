@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 /**
  * Item 3091: a chain that REPEATS a node variable — `(a)-->(b)-->(a)` — constrains the walk to close, and the chain
  * rungs' shared admission (`chainShapeOf`) carries no variable-distinctness check of its own. The protection is
- * UPSTREAM and whole-query: `rewrites.ts` hands the rungs NO clauses when `repeatsNodeVariable` (core.ts, the item
+ * UPSTREAM and whole-query: `rewrites.ts` hands the rungs NO clauses when `noFastRoute` (core.ts, the item
  * that found eight of ten such shapes diverging) holds, so the general matcher answers. Called DIRECTLY, a rung
  * without its own check answers wrong (item 3090's set rung, check removed: 30 against the true 4). These rows pin
  * the gate: removing it fails two of them.

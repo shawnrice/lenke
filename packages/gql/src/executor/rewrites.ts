@@ -37,6 +37,7 @@ import type {
   SortItem,
 } from '../ast.js';
 import { isSyntheticParam } from '../auto-param.js';
+import { patternConditions } from '../pattern-conditions.js';
 import { splitAggregateExpressions } from './aggregate/aggregate-expression-split.js';
 import {
   openClosedChainClauses,
@@ -123,7 +124,7 @@ import {
   patternVars,
   pinnableSegment,
   plainGroupNode,
-  repeatsNodeVariable,
+  noFastRoute,
   seedPrefilter,
   withPin,
 } from './core.js';
@@ -3555,27 +3556,20 @@ export const dropUnreadEdgeVar = (clauses: readonly Clause[]): readonly Clause[]
    */
   const nodeNames = new Set<string>();
   /*
-   * NODE-LEVEL `WHERE`S, WHICH `nameIsUnread` CANNOT SEE. A parenthesized subpath predicate is
-   * stored on a NODE, not on the clause and not on `seg.subpathWhere`:
+   * THE PATTERN'S OWN CONDITIONS, WHICH `nameIsUnread` CANNOT SEE: it is given only the CLAUSE `where` and the tail. A
+   * parenthesized subpath predicate is stored on a NODE:
    *
    *     MATCH ((x:Person)-[e:KNOWS]->(y:Person) WHERE e.weight > 0.7) RETURN y.name AS n
    *                                     parses to  segments[0].node.where  — referencing `e`
    *
-   * `nameIsUnread` is given only the CLAUSE `where` and the tail, so it reported `e` unread and the
-   * drop then left the predicate referencing an unbound name: the row count went to `[]` where
-   * native (correctly) answers `josh`. The quantifier requirement had been shielding this shape by
-   * accident. Each node `where` is run through `nameIsUnread` as well — it is conservative and
-   * refuses on any doubt, which is the behaviour wanted here (item 2498).
+   * and dropping `e` left that predicate reading an unbound name: no rows, where native answers `josh` (item 2498). A
+   * `{k: e.w}` on a LATER node reads it just the same (item 3778).
    */
-  const nodeWheres: Expr[] = [];
+  const conditions = patternConditions(pattern);
 
-  const noteNode = (node: { variable?: string; where?: Expr }): void => {
+  const noteNode = (node: NodePattern): void => {
     if (node.variable !== undefined) {
       nodeNames.add(node.variable);
-    }
-
-    if (node.where !== undefined) {
-      nodeWheres.push(node.where);
     }
   };
 
@@ -3608,7 +3602,7 @@ export const dropUnreadEdgeVar = (clauses: readonly Clause[]): readonly Clause[]
       nodeNames.has(rel.variable) ||
       (relUses.get(rel.variable) ?? 0) > 1 ||
       !nameIsUnread(rel.variable, m.where, tail) ||
-      nodeWheres.some((w) => !nameIsUnread(rel.variable as string, w, tail)) ||
+      conditions.some((w) => !nameIsUnread(rel.variable as string, w, tail)) ||
       hopFrom !== undefined ||
       nested !== undefined ||
       subpathWhere !== undefined ||
@@ -3657,6 +3651,7 @@ export const dropUnreadGroupBinds = (clauses: readonly Clause[]): readonly Claus
     ...(ret.projection.groupBy ?? []),
     ...(ret.projection.having === undefined ? [] : [ret.projection.having]),
     ...(m.where === undefined ? [] : [m.where]),
+    ...patternConditions(pattern),
   ];
 
   if (exprs.some(hasSubquery)) {
@@ -4728,7 +4723,7 @@ const countShortcutOf = (
 ): ReturnType<typeof detectCountShortcut> => {
   const spliced = detectCountShortcut(fast, clauses);
 
-  if (spliced !== null || repeatsNodeVariable(raw)) {
+  if (spliced !== null || noFastRoute(raw)) {
     return spliced;
   }
 
@@ -4776,7 +4771,7 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
   // A pattern repeating a node variable is a SELF-JOIN that the fast paths answer wrongly, so
   // they are not offered the clause list at all — every detector begins by checking its shape
   // and an empty list matches none of them.
-  const fast = repeatsNodeVariable(source) ? [] : source;
+  const fast = noFastRoute(source) ? [] : source;
   // EVERY detector RUNS — this is twenty-one independent compile-time probes, not a ladder, and
   // the field order below carries no precedence whatsoever. PRECEDENCE LIVES IN ONE PLACE:
   // `runLinear`'s `if (linear.…)` chain in `executor/clauses.ts`, which is lazy and therefore
