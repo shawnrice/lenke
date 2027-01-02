@@ -70,11 +70,11 @@ pub(super) fn render_cell(col: &Col, i: usize, store: &Store) -> Value {
         Col::Edges(eids) => edge_result_value(store, eids[i]),
         // A Gen cell may carry an UNBOXED element ref (Value::Node/Edge from a heterogeneous
         // branch/inject) — resolve it to its element map at egress, the same map a Nodes/Edges
-        // cell renders. (SPIKE: top-level only; a ref nested in a list/map is not yet resolved.)
+        // cell renders, in a list, map or record too.
         _ => match col.value_at(i) {
             Value::Node(id) => node_result_value(store, id),
             Value::Edge(id) => edge_result_value(store, id),
-            v => v,
+            v => super::resolve_elem(v, store),
         },
     }
 }
@@ -863,7 +863,7 @@ pub(super) fn empty_rows() -> Rows {
 /// The output column names a plan produces, seen through row-shape-preserving
 /// operators (`Distinct`, `OrderPage`, `Filter`) down to the naming one. `None` means no
 /// explicit projection — the row is the raw slot-0 frontier.
-pub(super) fn output_names(plan: &Plan) -> Option<Vec<String>> {
+pub(crate) fn output_names(plan: &Plan) -> Option<Vec<String>> {
     match plan {
         Plan::Project { items, .. } => Some(items.iter().map(|(n, _)| n.clone()).collect()),
         Plan::Aggregate { keys, aggs, .. } => {
@@ -971,7 +971,9 @@ fn scan_path(plan: &Plan, leaf: &dyn Fn(&Expr) -> bool) -> bool {
         | Plan::AddVertexStep { .. }
         | Plan::CallProcedure { .. }
         | Plan::TxControl { .. }
-        | Plan::InsertFrom { .. } => false,
+        | Plan::InsertFrom { .. }
+        // Each of its reads is run, and asked, by itself.
+        | Plan::Staged(_) => false,
         // otherV off a bare edge reads the lineage reference vertex.
         Plan::EdgeVertex { input, other, .. } => *other || scan_path(input, leaf),
         Plan::Sample { input, .. }
@@ -1035,6 +1037,8 @@ fn scan_path(plan: &Plan, leaf: &dyn Fn(&Expr) -> bool) -> bool {
         Plan::Join { left, right, .. } | Plan::Union { left, right, .. } => {
             scan_path(left, leaf) || scan_path(right, leaf)
         }
+        // Its body builds the paths it reads itself, as a `CallInline` body does.
+        Plan::EachRow { input, .. } => scan_path(input, leaf),
         // The subquery yields append columns; whether the OUTER plan needs a path
         // depends on its input (a path read inside the subquery is not surfaced).
         Plan::CallInline { input, yields, .. } => {

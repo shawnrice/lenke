@@ -254,13 +254,11 @@ export const compile = <R extends Row = Row>(query: Query): Plan<R> => {
   // The `memo` flag: a WRITE anywhere in the query can change an uncorrelated subquery's answer
   // between rows, so the whole query opts out rather than trying to reason about clause order.
   const armNames = query.ops.length === 0 ? [] : query.parts.map(returnedNames);
-  const compiled: CQuery = withCompileScope(
-    referenced,
-    unknownFns,
-    countParams,
-    !queryHasWrite(query),
-    () => ({ parts: pushDistinctIntoSetArms(query).map(compileLinear), ops: query.ops }),
-  );
+  const writes = queryHasWrite(query);
+  const compiled: CQuery = withCompileScope(referenced, unknownFns, countParams, !writes, () => ({
+    parts: pushDistinctIntoSetArms(query).map(compileLinear),
+    ops: query.ops,
+  }));
 
   // Eager unknown-function rejection: a name the query references that resolves
   // to no scalar (or aggregate) function is never valid — throw NOW, at compile
@@ -347,16 +345,21 @@ export const compile = <R extends Row = Row>(query: Query): Plan<R> => {
       }
     }
 
-    let rows = runLinear(compiled.parts[0], graph, params);
-    compiled.ops.forEach((op, i) => {
-      rows = combineRows(
-        op,
-        rows,
-        renameToFirstArm(runLinear(compiled.parts[i + 1], graph, params), armNames, i + 1),
-      );
-    });
+    const run = (): Row[] => {
+      let rows = runLinear(compiled.parts[0], graph, params);
+      compiled.ops.forEach((op, i) => {
+        rows = combineRows(
+          op,
+          rows,
+          renameToFirstArm(runLinear(compiled.parts[i + 1], graph, params), armNames, i + 1),
+        );
+      });
 
-    return rows;
+      return rows;
+    };
+
+    // The sides of a set operator are one statement: when the second fails, what the first wrote goes too.
+    return compiled.ops.length > 0 && writes ? graph.transaction(run) : run();
   };
 
   return plan as Plan<R>;

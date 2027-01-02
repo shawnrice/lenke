@@ -1057,13 +1057,9 @@ const subqueryBody = (r: () => number, inner = 'b'): string => {
   // Item 506's note says why neither was reachable: "the differential fuzzer does not generate
   // a one-hop pattern that repeats its endpoint." This closes that (item 526).
   //
-  // A bound variable may not be RE-LABELLED inside a subquery body (native rejects it, and the
-  // rejection is correct), so the self arm skips the label. The `WHERE` still generates — it
-  // then reads the outer `n` rather than a separate endpoint, which is a shape worth having
-  // too.
   const self = r() < 0.2;
   const end = self ? 'n' : inner;
-  const label = !self && r() < 0.4 ? `${end}:T` : end;
+  const label = r() < 0.4 ? `${end}:T` : end;
   const where = r() < 0.4 ? ` WHERE ${end}.n ${pick(r, CMP)} ${pick(r, ['2', '5', '0'])}` : '';
 
   return `MATCH (n)${dir}(${label})${where}`;
@@ -1084,39 +1080,16 @@ const genSubquery = (r: () => number, inner: string): string => {
   // A scalar subquery must deliver at most one row, so its body is bounded — otherwise the
   // generator would spend most of its sample on the cardinality error rather than on the value.
   //
-  // `count(*)` and a bare property are the two bodies BOTH engines support. A NAMED aggregate is
-  // deliberately not generated, and that is a FEATURE GAP in native rather than a divergence to
-  // excuse — found by this generator on its very first seed:
-  //
-  //     MATCH (n:T) RETURN VALUE { MATCH (n)-[:E]->(x) RETURN max(x.n) } AS v
-  //       ts      [{v:2},{v:null}]
-  //       native  E_UNKNOWN_FUNCTION: unknown function `max`
-  //
-  // Native resolves `max` at the TOP level and `count(*)` inside a `VALUE` body, but a named
-  // aggregate inside one falls through to the scalar-function table in `gql.rs` and is rejected —
-  // so the body is not being lowered as an aggregating projection. The divergence registry cannot
-  // cover this and must not: it has no `value` axis, and `accept` refuses a value difference
-  // whatever an entry says, which is right — one engine answering and the other raising on a
-  // determinate question is a bug in one of them. Generating it every run would make the gate red
-  // for a missing feature rather than for a regression, so the shape waits for the feature
-  // (audit item 214).
-  return r() < 0.5 ? `VALUE { ${body} RETURN count(*) }` : `VALUE { ${body} RETURN ${inner}.n }`;
+  const value = pick(r, ['count(*)', `max(${inner}.n)`, `${inner}.n`, `${inner}.n`]);
+
+  return `VALUE { ${body} RETURN ${value} }`;
 };
 
 /**
  * `allowSub` gates the SUBQUERY arm, and defaults to false so that with it unset this function is
  * byte-for-byte what it was before item 214 — every existing seed keeps its meaning.
  *
- * It is set only for a clause `WHERE` and a `FILTER`. An INLINE node predicate must not carry one:
- * native rejects a subquery there, which this generator found immediately —
- *
- *     MATCH p = ANY SHORTEST (a:T)-[:E]->*(n:T WHERE (n.n >= 4 AND EXISTS { MATCH (n)-[:E|F]->(b) }))
- *       ts      9 rows
- *       native  E_INVALID_VALUE
- *
- * — a second native FEATURE GAP beside the `VALUE { … RETURN max(…) }` one above, and recorded the
- * same way rather than excused: generating it would make the gate red for a missing feature instead
- * of a regression.
+ * It is set for a clause `WHERE` and a `FILTER`. `statement-fuzz.test.ts` puts subqueries everywhere else.
  */
 const genPred = (r: () => number, depth: number, allowSub = false): string => {
   const p = r();
@@ -1974,15 +1947,9 @@ const genQuery = (r: () => number): string => {
       `MATCH (a:T WHERE a.n = ${pick(r, ['3', '5'])})-[:${t}]->(b) RETURN count(*) AS x`,
       // …and with the far side ALSO constrained, which must send it off the per-vertex walk.
       `MATCH (a:T {n: 3})-[:${t}]->(b {n: ${pick(r, ['5', '7'])}}) RETURN count(*) AS x`,
-      // DELIBERATELY NOT GENERATED: a tail whose INLINE predicate reads another pattern's
-      // variable — `(b:T {n: a.n})` or `(b:T WHERE b.n = a.n)`. TS accepts both; native
-      // rejects both with E_SYNTAX while accepting the clause-level `WHERE b.n = a.n`. That
-      // is a pre-existing capability gap (no Rust changed when it was found), so generating
-      // it would make this suite red on a question about the engines rather than about any
-      // change. Written up in audit item 122. CONSEQUENCE: the `reads` half of
-      // `tailIsUncorrelated` has NO fuzzer coverage — there is no spelling of pattern-level
-      // correlation native will parse — so its only guard is
-      // `packages/gql/src/test/match/multi-pattern.test.ts`.
+      // A later pattern whose inline predicate reads an earlier one's variable.
+      `MATCH (a:T), (b:T {n: a.n}) RETURN count(*) AS x`,
+      `MATCH (a:T), (b:T WHERE b.n = a.n)-[:${t}]->(c) RETURN count(*) AS x`,
       // DELIBERATELY NOT GENERATED: a non-boolean predicate over an edge type carrying no
       // edges (`MATCH (a:T)-[:ABSENT]->(b) WHERE a.n RETURN count(*)`). It is the only shape
       // that could catch a shortcut evaluating a predicate for an element the general path

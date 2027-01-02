@@ -209,16 +209,11 @@ suite('an unread group binding is a plain quantified hop (item 569)', () => {
 
     // Item 444's trap exactly, and the observable the guard exists for: the inner pattern
     // REBINDS `e`, so `freePredicateVars` reports it BOUND and `mentioned` does not hold it.
-    // TS correlates it against the outer per-rep LIST and answers 0; dropping the outer binding
-    // would make the inner `e` a fresh binding over all three T edges and answer 3.
-    //
-    // Pinned on the TS side alone because native REJECTS this spelling with E_SYNTAX — an
-    // eighth cross-engine divergence, recorded in CLOSED.md. The guard is a TS-side guard, so
-    // a TS-side pin is the right strength for it.
-    const trap =
-      'MATCH (a:P)((x)-[e:T]->(y)){1,1} RETURN count(*) AS c, COUNT { MATCH (p:P)-[e:T]->(q) } AS d';
-
-    expect(JSON.stringify(tsQuery(tsGraph, trap))).toBe('[{"c":3,"d":0}]');
-    expect(() => nativeGraph.query(trap)).toThrow();
+    // It is matched against the outer list, which is no edge, so the answer is 0. Without the outer
+    // binding the inner `e` would be a fresh one over all three T edges: 3.
+    agree(
+      'MATCH (a:P)((x)-[e:T]->(y)){1,1} RETURN count(*) AS c, COUNT { MATCH (p:P)-[e:T]->(q) } AS d',
+      '[{"c":3,"d":0}]',
+    );
   });
 });

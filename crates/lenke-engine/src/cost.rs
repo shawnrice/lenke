@@ -276,7 +276,7 @@ pub fn estimate(plan: &Plan, store: &Store) -> Card {
             Card::approx(a.rows * b.rows / denom)
         }
         Plan::CallProcedure { .. } => Card::approx(store.live_node_count() as f64),
-        Plan::CallInline { input, .. } => {
+        Plan::CallInline { input, .. } | Plan::EachRow { input, .. } => {
             // A correlated lateral subquery: one row expands to ~fan-out rows.
             estimate(input, store).scale(avg_degree(store).max(1.0), false)
         }
@@ -289,7 +289,8 @@ pub fn estimate(plan: &Plan, store: &Store) -> Card {
         | Plan::AddEdgeStep { .. }
             | Plan::AddVertexStep { .. }
         | Plan::Merge { .. }
-        | Plan::MergeEdge { .. } => Card::approx(1.0),
+        | Plan::MergeEdge { .. }
+        | Plan::Staged(_) => Card::approx(1.0),
     }
 }
 

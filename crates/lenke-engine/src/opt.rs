@@ -936,6 +936,39 @@ fn rewrite(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
     (plan, child_changed || local_changed)
 }
 
+/// The stages that are queries of their own: the first of the statement, and of a `CALL` body that sees nothing of the
+/// row. A later one starts from rows, like a subquery body, and is left as written.
+fn rewrite_stages(
+    mut stages: Vec<crate::ir::Stage>,
+    idx: &dyn IndexOracle,
+) -> (Vec<crate::ir::Stage>, bool) {
+    use crate::ir::Stage;
+    let mut changed = false;
+    let alone = |stages: &mut Vec<Stage>| {
+        let (new, c) = rewrite_stages(std::mem::take(stages), idx);
+        *stages = new;
+        c
+    };
+    for (i, stage) in stages.iter_mut().enumerate() {
+        match stage {
+            Stage::Read(plan) if i == 0 => {
+                let (new, c) = rewrite(std::mem::replace(plan, Plan::Row), idx);
+                *plan = new;
+                changed |= c;
+            }
+            Stage::Combine { left, right, .. } if i == 0 => {
+                changed |= alone(left);
+                changed |= alone(right);
+            }
+            Stage::Call {
+                body, fresh: true, ..
+            } => changed |= alone(body),
+            _ => {}
+        }
+    }
+    (stages, changed)
+}
+
 /// Rebuild a node with its children individually rewritten.
 fn map_children(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
     match plan {
@@ -959,6 +992,8 @@ fn map_children(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
         | Plan::AddEdgeStep { .. }
         | Plan::AddVertexStep { .. }
         | Plan::CallProcedure { .. }
+        // Only in a subquery body, which the optimizer leaves as written.
+        | Plan::EachRow { .. }
         | Plan::TxControl { .. }) => (p, false),
         Plan::GroupToMap { input } => {
             let (i, c) = rewrite(*input, idx);
@@ -1684,6 +1719,10 @@ fn map_children(plan: Plan, idx: &dyn IndexOracle) -> (Plan, bool) {
                 },
                 c,
             )
+        }
+        Plan::Staged(stages) => {
+            let (stages, c) = rewrite_stages(stages, idx);
+            (Plan::Staged(stages), c)
         }
         // Rewrite the MATCH `input` (index seeds / pushdown apply to it); the tail is
         // a Row-seeded projection, a leaf like InsertReturn's.
@@ -4881,6 +4920,7 @@ pub(crate) fn width(plan: &Plan) -> usize {
         | Plan::AddEdge { .. }
         | Plan::AddEdgeStep { .. }
         | Plan::AddVertexStep { .. }
+        | Plan::Staged(_)
         | Plan::TxControl { .. } => 0,
 
         // A bind_edge Expand appends TWO slots (edge then node).
@@ -4943,6 +4983,9 @@ pub(crate) fn width(plan: &Plan) -> usize {
             yields,
             ..
         } => outer_width + yields.len(),
+        Plan::EachRow {
+            input, width: w, ..
+        } => width(input) + w,
     }
 }
 

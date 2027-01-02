@@ -12,11 +12,8 @@
 //
 // Native answers all of them in 4.7-5.8 ms, so the gap was TS-only.
 //
-// FOUR NAMES ARE REFUSED ON PURPOSE, and probing this enum is what found out why: native REJECTS
-// `collect`, `collect_list`, the two stddevs AND `count(<arg>)` inside a subquery body ("RETURN
-// CollectList(…) is not supported in …") while TS answers all of them. Those are open divergences
-// recorded in CLOSED.md; making the divergent answer arrive faster is not an improvement, so the
-// rung declines them and they keep the general path.
+// The rung declines `collect`, `collect_list`, the two stddevs and `count(<arg>)`, which keep the general path. The
+// native engine refused them in a subquery until item 3779.
 import { describe, expect, test } from 'bun:test';
 
 import { Graph } from '@lenke/core';
@@ -136,25 +133,12 @@ suite('a one-hop VALUE subquery aggregate (item 557)', () => {
     agree(body('RETURN max(x.n)'), '[{"m":5},{"m":null},{"m":5},{"m":null}]');
   });
 
-  test('the FOUR names native refuses in a subquery body — an open divergence', () => {
-    // Found by probing this enum. TS answers; native rejects. The rung declines all four, so TS's
-    // answer is the general path's and this test pins the divergence rather than hiding it.
-    for (const tail of [
-      'RETURN collect(x.n)',
-      'RETURN collect_list(x.n)',
-      'RETURN stddev_pop(x.n)',
-      'RETURN count(x.n)',
-    ]) {
-      expect(() => nativeGraph.query(body(tail))).toThrow();
-      expect(Array.isArray(tsQuery(tsGraph, body(tail)))).toBe(true);
-    }
+  test('the four that the rung declines', () => {
+    const lists = '[{"m":[2,5]},{"m":[]},{"m":[5]},{"m":[]}]';
 
-    // The TS answers themselves, so a change to either side is visible here.
-    expect(JSON.stringify(tsQuery(tsGraph, body('RETURN collect(x.n)')))).toBe(
-      '[{"m":[2,5]},{"m":[]},{"m":[5]},{"m":[]}]',
-    );
-    expect(JSON.stringify(tsQuery(tsGraph, body('RETURN count(x.n)')))).toBe(
-      '[{"m":2},{"m":0},{"m":1},{"m":0}]',
-    );
+    agree(body('RETURN collect(x.n)'), lists);
+    agree(body('RETURN collect_list(x.n)'), lists);
+    agree(body('RETURN stddev_pop(x.n)'), '[{"m":1.5},{"m":null},{"m":0},{"m":null}]');
+    agree(body('RETURN count(x.n)'), '[{"m":2},{"m":0},{"m":1},{"m":0}]');
   });
 });

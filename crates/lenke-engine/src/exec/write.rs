@@ -25,10 +25,70 @@ pub(super) fn run_update(
     // frontier batch owns its columns (no store borrow), so it survives the mutation
     // and seeds an `UpdateReturn` tail.
     let frontier = pull(input, store, track)?;
+    let frontier = hold_elements(frontier, store);
+    apply_ops(store, &frontier, ops)?;
+    Ok(frontier)
+}
+
+/// Elements that a column holds as values (in a path, a collected list) as the elements they are, so that what reads
+/// them after a write sees what it wrote.
+pub(super) fn hold_elements(mut batch: Batch, store: &Store) -> Batch {
+    for col in &mut batch.slots {
+        if let Col::Gen(cells) = col {
+            for cell in cells {
+                if matches!(cell, Value::List(_) | Value::Map(_) | Value::Record(_)) {
+                    let held = std::mem::replace(cell, Value::Null);
+                    *cell = super::evaluator::element_ref(held, store);
+                }
+            }
+        }
+    }
+    batch
+}
+
+/// The elements a write names in a column, as `(row, id)`: its nodes, then its edges. A null (an `OPTIONAL MATCH` that
+/// found nothing) is nothing to write to, in a column of any kind.
+#[allow(clippy::type_complexity)]
+fn targets(col: &Col, store: &Store) -> (Vec<(usize, u32)>, Vec<(usize, u32)>) {
+    let (mut nodes, mut edges) = (Vec::new(), Vec::new());
+    for i in 0..col.len() {
+        match super::evaluator::element_ref(col.value_at(i), store) {
+            Value::Node(id) => nodes.push((i, id)),
+            Value::Edge(id) => edges.push((i, id)),
+            _ => {}
+        }
+    }
+    (nodes, edges)
+}
+
+/// A column of elements without a null in it: the plain case, which the loops below read directly.
+fn plain_elements(col: &Col) -> bool {
+    matches!(col, Col::Nodes(ids) | Col::Edges(ids) if !ids.contains(&u32::MAX))
+}
+
+/// Apply `ops` to the rows of `batch`: every value is read first, then everything is written, as one statement (ISO's
+/// `SET` assigns all its items at once).
+pub(super) fn apply_ops(
+    store: &mut Store,
+    batch: &Batch,
+    ops: &[crate::ir::SetOp],
+) -> Result<(), String> {
     let mut applied: Vec<Applied> = Vec::new();
     {
-        let batch = &frontier;
         for op in ops {
+            if let (
+                Col::Edges(ids),
+                crate::ir::SetOp::AddLabel { .. } | crate::ir::SetOp::RemoveLabel { .. },
+            ) = (batch.slot(op.slot()), op)
+            {
+                if ids.iter().any(|&id| id != u32::MAX) {
+                    return Err(EDGE_LABEL_ERR.into());
+                }
+            }
+            if !plain_elements(batch.slot(op.slot())) {
+                general_op(store, batch, op, &mut applied)?;
+                continue;
+            }
             match op {
                 crate::ir::SetOp::Set { slot, key, value } => {
                     let vals = eval(value, store, batch)?;
@@ -193,7 +253,73 @@ pub(super) fn run_update(
         return Err(e);
     }
     stmt_commit(store, scope);
-    Ok(frontier)
+    Ok(())
+}
+
+/// It used to do nothing and say nothing (item 3779).
+const EDGE_LABEL_ERR: &str = "E_NOT_IMPLEMENTED: this engine cannot change an edge's labels yet; \
+     delete the edge and insert one with the label instead";
+
+/// One op over a column that is not plain elements: nulls, or elements held as values.
+fn general_op<'a>(
+    store: &Store,
+    batch: &Batch,
+    op: &'a crate::ir::SetOp,
+    applied: &mut Vec<Applied<'a>>,
+) -> Result<(), String> {
+    use crate::ir::SetOp;
+    let col = batch.slot(op.slot());
+    let (nodes, edges) = match col {
+        // A column of nodes or edges holds bare ids, which say nothing of which of the two they are.
+        Col::Nodes(ids) | Col::Edges(ids) => {
+            let live = ids
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, id)| id != u32::MAX)
+                .collect();
+            if matches!(col, Col::Nodes(_)) {
+                (live, Vec::new())
+            } else {
+                (Vec::new(), live)
+            }
+        }
+        _ => targets(col, store),
+    };
+    let ids = |of: &[(usize, u32)]| of.iter().map(|&(_, id)| id).collect::<Vec<u32>>();
+    match op {
+        SetOp::Set { key, value, .. } => {
+            let vals = eval(value, store, batch)?;
+            if key == "id"
+                && (nodes.iter().any(|&(_, n)| node_id_is_identity(store, n))
+                    || edges.iter().any(|&(_, e)| edge_id_is_identity(store, e)))
+            {
+                return Err(ID_IMMUTABLE_ERR.into());
+            }
+            let run = |of: Vec<(usize, u32)>| {
+                of.into_iter()
+                    .map(|(i, id)| (id, vals.value_at(i)))
+                    .collect()
+            };
+            applied.push(Applied::SetRun(key, run(nodes)));
+            applied.push(Applied::SetEdgeRun(key, run(edges)));
+        }
+        SetOp::Remove { key, .. } => {
+            applied.push(Applied::RemoveRun(key, ids(&nodes)));
+            applied.push(Applied::RemoveEdgeRun(key, ids(&edges)));
+        }
+        SetOp::AddLabel { label, .. } => {
+            applied.extend(nodes.iter().map(|&(_, n)| Applied::AddLabel(n, label)));
+        }
+        SetOp::RemoveLabel { label, .. } => {
+            applied.extend(nodes.iter().map(|&(_, n)| Applied::RemoveLabel(n, label)));
+        }
+        SetOp::Delete { detach, .. } => {
+            applied.extend(edges.iter().map(|&(_, e)| Applied::DeleteEdge(e)));
+            applied.extend(nodes.iter().map(|&(_, n)| Applied::DeleteNode(n, *detach)));
+        }
+    }
+    Ok(())
 }
 
 /// Execute a `_MERGE`: infer the key from a unique constraint, find the existing
@@ -505,7 +631,7 @@ fn edge_id_is_identity(store: &Store, e: u32) -> bool {
 /// node's external id — unique across the graph, a duplicate is a constraint violation
 /// — AND is still stored as an ordinary property (`RETURN n.id` works). A non-string
 /// or absent `id` mints a synthetic external id. (Numeric `id` stays a plain property.)
-fn insert_node_with_identity(
+pub(super) fn insert_node_with_identity(
     store: &mut Store,
     labels: &[&str],
     props: &[(&str, Value)],
@@ -526,7 +652,7 @@ fn insert_node_with_identity(
 /// external id — unique among edges, a duplicate is a constraint violation — and is
 /// still stored as a property. A non-string / absent `id` mints a synthetic edge id.
 /// Sets the edge's properties in either case.
-fn insert_edge_with_identity(
+pub(super) fn insert_edge_with_identity(
     store: &mut Store,
     from: u32,
     to: u32,
@@ -609,6 +735,9 @@ pub(super) fn run_insert(
     }
 }
 
+const NULL_END_ERR: &str =
+    "E_INVALID_GRAPH_OP: an end of the edge that INSERT creates is not a node";
+
 /// `Plan::InsertFrom` — a row-driven INSERT (`FOR … INSERT`, `MATCH … INSERT`).
 /// Evaluate the templates' property expressions over the input rows (read phase,
 /// immutable borrow), then create each row's nodes/edges (write phase). The whole
@@ -670,6 +799,9 @@ pub(super) fn run_insert_from(
             for (t, n) in nodes.iter().enumerate() {
                 // A bound reference reuses the matched node's id; otherwise create one.
                 if let Some(ids) = &bound_ids[t] {
+                    if ids[i] == u32::MAX {
+                        return Err(NULL_END_ERR.into());
+                    }
                     row_ids.push(ids[i]);
                     continue;
                 }
@@ -720,7 +852,8 @@ pub(crate) fn is_write(plan: &Plan) -> bool {
         | Plan::MergeEdge { .. }
         | Plan::AddEdge { .. }
         | Plan::AddEdgeStep { .. }
-        | Plan::AddVertexStep { .. } => true,
+        | Plan::AddVertexStep { .. }
+        | Plan::Staged(_) => true,
         // A `union(<writes>)` (Gremlin `union(addV(...), addV(...))`, or a write `choose`
         // lowered to `union(<write>, <passthrough>)`) is a write if EITHER arm is — the
         // passthrough read arm rides along in `write_frontier`.

@@ -37,7 +37,7 @@ import type {
   SortItem,
 } from '../ast.js';
 import { isSyntheticParam } from '../auto-param.js';
-import { patternConditions } from '../pattern-conditions.js';
+import { patternConditions, readsAcrossPattern } from '../pattern-conditions.js';
 import { splitAggregateExpressions } from './aggregate/aggregate-expression-split.js';
 import {
   openClosedChainClauses,
@@ -617,9 +617,16 @@ export const compileClause = (rawClause: Clause): CClause => {
       // All set-op parts share the same output columns, so the first is
       // authoritative for the OPTIONAL null-fill column names.
       const ret = clause.body.parts[0].clauses.find((c) => c.kind === 'return');
+      // An imported name returned as itself is still the outer row's value, as it is under `RETURN *`.
+      const imported = (item: ReturnItem): boolean =>
+        item.expr.kind === 'var' &&
+        (item.alias ?? item.expr.name) === item.expr.name &&
+        clause.scope.includes(item.expr.name);
       const returnColumns =
         ret && !ret.projection.star
-          ? ret.projection.items.map((i) => i.alias ?? columnName(i.expr))
+          ? ret.projection.items
+              .filter((i) => !imported(i))
+              .map((i) => i.alias ?? columnName(i.expr))
           : [];
 
       return {
@@ -2667,7 +2674,8 @@ const REVERSED: Record<string, 'out' | 'in' | 'both'> = { out: 'in', in: 'out' }
 
 /** The left leg of a fork, reversed, so `(a)-[:E]->(b)` becomes the head of `(b)<-[:E]-(a)…`. */
 const reversedLeg = (left: PathPattern): PathPattern | null => {
-  if (left.segments.length !== 1) {
+  // Turned around, a condition would read a node that the walk has not reached (item 3779). So too in `reversedTail`.
+  if (left.segments.length !== 1 || readsAcrossPattern(left)) {
     return null;
   }
 
@@ -2751,6 +2759,7 @@ const reversedTail = (
 ): PathPattern | null => {
   if (
     right.segments.length !== 1 ||
+    readsAcrossPattern(right) ||
     (right.start.variable !== undefined && patternVars([left]).includes(right.start.variable))
   ) {
     return null;
@@ -3640,7 +3649,8 @@ export const dropUnreadGroupBinds = (clauses: readonly Clause[]): readonly Claus
 
   const [pattern] = m.patterns;
 
-  if (pattern.pathVar !== undefined) {
+  // `RETURN *` reads every name.
+  if (pattern.pathVar !== undefined || ret.projection.star) {
     return clauses;
   }
 
@@ -5094,7 +5104,11 @@ export const compileLinear = (linear: LinearQuery): CLinear => {
     multiNodeAggregate: detectMultiNodeAggregate(fast, clauses),
     groupedNodeAggregate: groupedNodeRung(fast, clauses),
     groupedHopAggregate,
-    writes: clauses.some((clause) => WRITE_CLAUSES.has(clause.kind)),
+    writes: clauses.some((clause) =>
+      clause.kind === 'callInline'
+        ? clause.body.writes || clause.bodyMore.some((m) => m.part.writes)
+        : WRITE_CLAUSES.has(clause.kind),
+    ),
     withPrefix: withPrefixOf(linear, source),
     withSuffix: withSuffixOf(linear, source),
   };

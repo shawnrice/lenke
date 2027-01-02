@@ -84,23 +84,14 @@ suite('VALUE { … RETURN <agg>(…) }: the TS and native engines agree', () => 
     agree('MATCH (u:P) RETURN u.age AS a, VALUE { MATCH (u)-[:T]->(x) RETURN x.age } AS m');
   });
 
-  // The three forms native REFUSES. Each one PANICKED before item 498 (the hoisted aggregate
-  // indexed a slot the outer batch does not have), so a refusal is already the improvement; this
-  // records which of them the TS engine still answers, because that is an OPEN divergence and
-  // not a thing to discover twice.
-  test('the refused forms are refused, and the remaining divergence is recorded', () => {
-    const refused = [
+  // Native panicked on these before item 498, and refused them until item 3779.
+  test('DISTINCT, an expression over the aggregate, and a list', () => {
+    for (const q of [
       'MATCH (u:P) RETURN VALUE { MATCH (u)-[:T]->(x) RETURN max(DISTINCT x.age) } AS m',
       'MATCH (u:P) RETURN VALUE { MATCH (u)-[:T]->(x) RETURN max(x.age) + 1 } AS m',
       'MATCH (u:P) RETURN VALUE { MATCH (u)-[:T]->(x) RETURN collect(x.age) } AS m',
-    ];
-
-    for (const q of refused) {
-      expect(outcome('native', q)).toStartWith('ERR');
+    ]) {
+      agree(q);
     }
-
-    // What TS does with each, verbatim. When native grows `DISTINCT` in a subquery aggregate
-    // (it needs a field on `Expr::AggSubquery`), this is the line that should start agreeing.
-    expect(refused.map((q) => outcome('ts', q).slice(0, 2))).toEqual(['ok', 'ok', 'ok']);
   });
 });

@@ -29,7 +29,15 @@
 import { DEFAULT_CONFIG } from '@lenke/core';
 import { ErrorCode, LenkeError } from '@lenke/errors';
 
-import type { CompareOp, Expr, LabelExpr, NodePattern, PathPattern, TypeTest } from '../ast.js';
+import type {
+  CompareOp,
+  Expr,
+  LabelExpr,
+  NodePattern,
+  PathPattern,
+  Segment,
+  TypeTest,
+} from '../ast.js';
 import type { CLabelTest, CNullProp, CTruthTestProp, CTypedTestProp } from './core.js';
 import { callScalar } from './scalars.js';
 
@@ -147,6 +155,16 @@ export const isKnownScalarFn = (name: string): boolean => {
     return !(error instanceof LenkeError && error.code === ErrorCode.UnknownFunction);
   }
 };
+/** Every condition of a segment: of its edge and its nodes, and, for a repeated sub-path, everything inside. */
+export const segmentConditions = (seg: Segment): readonly Expr[] => [
+  ...[seg.hopFrom, seg.rel, seg.hopTo, seg.node].flatMap((el) => [
+    ...(el?.properties ?? []).map((p) => p.value),
+    ...(el?.where === undefined ? [] : [el.where]),
+  ]),
+  ...(seg.nested === undefined ? [] : segmentConditions(seg.nested)),
+  ...(seg.unitRest ?? []).flatMap(segmentConditions),
+  ...(seg.subpathWhere === undefined ? [] : [seg.subpathWhere]),
+];
 /** Collect the variables a sub-pattern introduces (start node, each hop's rel + node). */
 export const patternBoundVars = (p: PathPattern, into: Set<string>): void => {
   const addNode = (n: NodePattern): void => {
@@ -161,7 +179,11 @@ export const patternBoundVars = (p: PathPattern, into: Set<string>): void => {
 
   addNode(p.start);
 
-  for (const seg of p.segments) {
+  const addSegment = (seg: Segment): void => {
+    if (seg.nested !== undefined) {
+      addSegment(seg.nested);
+    }
+
     // The inner source `(x)` and target `(y)` group variables of a subpath, plus any
     // intermediate nodes / edges of a MULTI-element repetition unit.
     if (seg.hopFrom !== undefined) {
@@ -185,7 +207,9 @@ export const patternBoundVars = (p: PathPattern, into: Set<string>): void => {
     }
 
     addNode(seg.node);
-  }
+  };
+
+  p.segments.forEach(addSegment);
 };
 /**
  * Replace every occurrence of a bound NAME with its expression, anywhere inside a scalar
@@ -337,15 +361,9 @@ export const freePredicateVars = (expr: Expr): Set<string> => {
     walkNode(p.start);
 
     for (const seg of p.segments) {
-      for (const c of seg.rel.properties ?? []) {
-        walk(c.value, bound);
+      for (const e of segmentConditions(seg)) {
+        walk(e, bound);
       }
-
-      if (seg.rel.where) {
-        walk(seg.rel.where, bound);
-      }
-
-      walkNode(seg.node);
     }
   };
 

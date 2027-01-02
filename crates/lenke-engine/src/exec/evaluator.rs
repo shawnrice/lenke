@@ -1116,7 +1116,10 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             } else {
                 let l = eval(left, store, batch)?;
                 let r = eval(right, store, batch)?;
-                compare(*op, &l, &r)
+                match element_operands(&l, &r, store) {
+                    Some((l, r)) => compare(*op, &l, &r),
+                    None => compare(*op, &l, &r),
+                }
             }
         }
         Expr::In { needle, haystack } => {
@@ -1197,6 +1200,7 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             }
 
             let hs = eval(haystack, store, batch)?;
+            let (nd, hs) = element_operands(&nd, &hs, store).unwrap_or((nd, hs));
             // BORROWING THE HAYSTACK INSTEAD OF `value_at` WAS TRIED AND REFUTED (item 645),
             // and it is the SECOND site to refute it the same way (item 641 was `Expr::Index`).
             //
@@ -1329,6 +1333,13 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             // arg, not a Prop, so `sole_prop_ref` rejects them — no conflict below.)
             if let Some(col) = try_eval_dict_scalar(expr, store, batch) {
                 return Ok(col);
+            }
+            // A group variable's list holds bare ids (`gql::group_elements`); `_path_elements` walks a path's value.
+            if matches!(
+                name.as_str(),
+                "_group_nodes" | "_group_edges" | "_path_elements"
+            ) {
+                return element_list(name, &eval(&args[0], store, batch)?, batch.rows());
             }
             // `element_id(node|edge)` → the element's PRESERVED external id string.
             //
@@ -3143,7 +3154,7 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
         Expr::UncorrelatedExists { body } => {
             // The body references no outer variable — run it ONCE (a self-contained
             // scan/join/filter plan) and broadcast whether it produced any row.
-            let exists = pull(body, store, false)?.rows() > 0;
+            let exists = pull_alone(body, store)?.rows() > 0;
             Col::Bool(vec![exists; batch.rows()])
         }
         Expr::UncorrelatedCount { body } => {
@@ -3154,7 +3165,7 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
             // is what lets the `count(*)` degree products answer it without walking a path at
             // all (item 501). A body that is NOT a single-row count still answers correctly
             // through the row tally, which is what every other producer of this node emits.
-            let out = pull(body, store, false)?;
+            let out = pull_alone(body, store)?;
             // The count is READ as a value, not matched on `Col::Num`: an `Aggregate`'s output
             // column is whatever the fold produced, and for `count(*)` that arrives as a
             // general column, not a numeric one. Matching the representation instead of the
@@ -3174,7 +3185,7 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
         Expr::UncorrelatedScalar { body } => {
             // Run the self-contained body (its own RETURN) once; the VALUE is its
             // single value (NULL if empty, an error if more than one row).
-            let b = pull(body, store, false)?;
+            let b = pull_alone(body, store)?;
             let v = match b.rows() {
                 0 => Value::Null,
                 1 => b.slot(0).value_at(0),
@@ -3204,8 +3215,7 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
                     let r: Option<bool> = match op {
                         GraphPredOp::IsDirected => match idents[0] {
                             Some((1, _)) => Some(true), // an edge is directed
-                            Some(_) => Some(false),     // a node is not
-                            None => None,
+                            _ => None,                  // the question is about edges only
                         },
                         GraphPredOp::IsSourceOf | GraphPredOp::IsDestinationOf => {
                             match (idents[0], idents[1]) {
@@ -3218,23 +3228,30 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
                                         }
                                     })
                                 }
-                                (None, _) | (_, None) => None,
-                                _ => Some(false), // wrong kinds (e.g. edge IS SOURCE OF)
+                                _ => None, // it asks about a node and an edge
                             }
                         }
                         GraphPredOp::AllDifferent | GraphPredOp::Same => {
-                            if idents.iter().any(Option::is_none) {
-                                None
-                            } else {
-                                let all_same = idents.windows(2).all(|w| w[0] == w[1]);
-                                let all_diff = (0..idents.len())
-                                    .all(|a| (a + 1..idents.len()).all(|b| idents[a] != idents[b]));
-                                Some(if matches!(op, GraphPredOp::Same) {
-                                    all_same
-                                } else {
-                                    all_diff
+                            let vals: Vec<Value> = cols
+                                .iter()
+                                .zip(&idents)
+                                .map(|(c, ident)| match ident {
+                                    Some((0, id)) => Value::Node(*id),
+                                    Some((_, id)) => Value::Edge(*id),
+                                    None => element_ref(c.value_at(i), store),
                                 })
-                            }
+                                .collect();
+                            let same = matches!(op, GraphPredOp::Same);
+                            (!vals.iter().any(Value::is_null)).then(|| {
+                                if same {
+                                    vals.windows(2).all(|w| value::equals(&w[0], &w[1]))
+                                } else {
+                                    (0..vals.len()).all(|a| {
+                                        (a + 1..vals.len())
+                                            .all(|b| !value::equals(&vals[a], &vals[b]))
+                                    })
+                                }
+                            })
                         }
                     };
                     match r.map(|b| b ^ *negated) {
@@ -3252,6 +3269,123 @@ pub(super) fn eval(expr: &Expr, store: &Store, batch: &Batch) -> Result<Col, Str
 thread_local! {
     /// How many correlated `COUNT { .. }` evaluations ran BLOCKED (item 2692), for the tests.
     pub(crate) static COUNT_SUB_BLOCKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Two operands of which one is a column of elements and the other holds values, or elements of the other kind: both as
+/// values that say which element they are. A column of elements holds bare ids, which equal no value an element has
+/// elsewhere (`b = nodes(p)[1]`, `b IN collected`), and do equal the same id of the other kind. `None` for any other pair.
+#[inline(never)]
+fn element_operands(l: &Col, r: &Col, store: &Store) -> Option<(Col, Col)> {
+    let elements = |c: &Col| matches!(c, Col::Nodes(_) | Col::Edges(_));
+    let differ = matches!(
+        (l, r),
+        (Col::Nodes(_), Col::Edges(_)) | (Col::Edges(_), Col::Nodes(_))
+    );
+    if !(differ
+        || (elements(l) && matches!(r, Col::Gen(_)))
+        || (elements(r) && matches!(l, Col::Gen(_))))
+    {
+        return None;
+    }
+    let refs = |c: &Col| -> Col {
+        let to = match c {
+            Col::Nodes(_) => Value::Node,
+            Col::Edges(_) => Value::Edge,
+            other => {
+                let n = other.len();
+                return Col::Gen(
+                    (0..n)
+                        .map(|i| element_ref(other.value_at(i), store))
+                        .collect(),
+                );
+            }
+        };
+        let (Col::Nodes(ids) | Col::Edges(ids)) = c else {
+            unreachable!("only the two element columns are left")
+        };
+        Col::Gen(
+            ids.iter()
+                .map(|&id| if id == u32::MAX { Value::Null } else { to(id) })
+                .collect(),
+        )
+    };
+    Some((refs(l), refs(r)))
+}
+
+/// An element held as its rendered value (`{id, labels, properties}`), as the element it is, in a list, a record or a path
+/// too.
+pub(super) fn element_ref(v: Value, store: &Store) -> Value {
+    match v {
+        Value::List(xs) => Value::List(xs.into_iter().map(|x| element_ref(x, store)).collect()),
+        Value::Record(fs) => Value::Record(
+            fs.iter()
+                .map(|(k, v)| (k.clone(), element_ref(v.clone(), store)))
+                .collect(),
+        ),
+        Value::Map(ref pairs) => {
+            let get = |key: &str| {
+                pairs.iter().find_map(|(k, v)| match (k, v) {
+                    (Value::Str(k), v) if &**k == key => Some(v),
+                    _ => None,
+                })
+            };
+            if let (Some(Value::List(_)), Some(Value::List(_)), Some(_)) =
+                (get("vertices"), get("edges"), get("length"))
+            {
+                // A path.
+                return Value::Map(std::sync::Arc::new(
+                    pairs
+                        .iter()
+                        .map(|(k, v)| (k.clone(), element_ref(v.clone(), store)))
+                        .collect(),
+                ));
+            }
+            let found = match (get("id"), get("labels"), get("from")) {
+                (Some(Value::Str(id)), Some(_), None) => store.node_by_ext(id).map(Value::Node),
+                (Some(Value::Str(id)), Some(_), Some(_)) => store.edge_by_ext(id).map(Value::Edge),
+                _ => None,
+            };
+            found.unwrap_or(v)
+        }
+        other => other,
+    }
+}
+
+/// The elements of a group variable's list, or of a path that is a value in the order the path visits them.
+#[inline(never)]
+fn element_list(of: &str, list: &Col, rows: usize) -> Result<Col, String> {
+    fn refs(v: Value, to: fn(u32) -> Value) -> Value {
+        match v {
+            Value::Num(id) => to(id as u32),
+            Value::List(xs) => Value::List(xs.into_iter().map(|x| refs(x, to)).collect()),
+            other => other,
+        }
+    }
+    let part = |path: &[(Value, Value)], key: &str| match path
+        .iter()
+        .find(|(k, _)| matches!(k, Value::Str(k) if &**k == key))
+    {
+        Some((_, Value::List(xs))) => xs.clone(),
+        _ => Vec::new(),
+    };
+    Ok(Col::Gen(
+        (0..rows)
+            .map(|i| match (of, list.value_at(i)) {
+                ("_group_nodes", v) => refs(v, Value::Node),
+                ("_group_edges", v) => refs(v, Value::Edge),
+                (_, Value::Map(path)) => {
+                    let mut edges = part(&path, "edges").into_iter();
+                    let nodes = part(&path, "vertices").into_iter();
+                    Value::List(
+                        nodes
+                            .flat_map(|n| std::iter::once(n).chain(edges.next()))
+                            .collect(),
+                    )
+                }
+                _ => Value::Null,
+            })
+            .collect(),
+    ))
 }
 
 /// Item 2692: a correlated `COUNT { body }` over a ROW-LOCAL body, run one BLOCK of outer rows at a

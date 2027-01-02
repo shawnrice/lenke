@@ -527,6 +527,8 @@ fn plan_contains_filter(p: &Plan) -> bool {
         | Plan::MergeEdge { .. }
         | Plan::AddEdge { .. }
         | Plan::CallProcedure { .. }
+        | Plan::EachRow { .. }
+        | Plan::Staged(_)
         | Plan::TxControl { .. } => false,
     }
 }

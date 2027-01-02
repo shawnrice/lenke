@@ -702,7 +702,7 @@ pub(super) fn chain_frontier(chain: &Plan, store: &Store, endpoint: usize) -> Op
     match frontier_ids(chain, store) {
         Some(f) => Some(f),
         None => {
-            let b = pull(chain, store, false).ok()?;
+            let b = pull_alone(chain, store).ok()?;
             match b.slot(endpoint) {
                 Col::Nodes(f) => Some(f.clone()),
                 _ => None,

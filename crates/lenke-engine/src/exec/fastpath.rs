@@ -3685,7 +3685,7 @@ pub(super) fn try_group_count(
             per_rep_pred,
             ..
         } => {
-            let batch = pull(inner, store, false).ok()?;
+            let batch = pull_alone(inner, store).ok()?;
             // ITEM 572: the per-repetition predicate folds into the DEGREE ALGEBRA as a
             // TRAVERSAL mask, when it is a function of one traversal. At `k = 1` the mini-scope
             // `rep_pred_ok` builds is node `2p` / edge `2p+1`, so slots 0, 1 and 2 are the rep's
@@ -3776,7 +3776,7 @@ pub(super) fn try_group_count(
             per_rep_pred,
             ..
         } => {
-            let batch = pull(inner, store, false).ok()?;
+            let batch = pull_alone(inner, store).ok()?;
             crate::exec::nested::nested_group_count(
                 &batch,
                 store,
@@ -3877,7 +3877,7 @@ pub(super) fn try_varlen_count(
         // is the idiom the agg twin and `var_length` itself already use.
         Err(()) => vec![u32::MAX],
     };
-    let batch = pull(inner, store, false).ok()?;
+    let batch = pull_alone(inner, store).ok()?;
     let Col::Nodes(src) = batch.slot(*from) else {
         return None;
     };
@@ -4244,7 +4244,7 @@ pub(super) fn try_varlen_distinct_count(
         // is the idiom the agg twin and `var_length` itself already use.
         Err(()) => vec![u32::MAX],
     };
-    let batch = pull(inner, store, false).ok()?;
+    let batch = pull_alone(inner, store).ok()?;
     // The endpoint the VarLength appends lands at the slot just past the inner width;
     // the DISTINCT arg must be exactly that endpoint (not, say, the source slot).
     if *want_slot != batch.slots.len() {
@@ -4335,7 +4335,7 @@ pub(super) fn try_varlen_distinctby_count(
         // The sentinel, not an early 0 — see the note in `try_varlen_count`.
         Err(()) => vec![u32::MAX],
     };
-    let batch = pull(src_plan, store, false).ok()?;
+    let batch = pull_alone(src_plan, store).ok()?;
     // The dedup key must be exactly the endpoint the hop appends (slot == inner width).
     if *dedup_slot != batch.slots.len() {
         return None;
@@ -4604,7 +4604,7 @@ pub(super) fn try_varlen_agg(
         // empty-aggregate value without a special-cased early return here.
         Err(()) => vec![u32::MAX],
     };
-    let batch = pull(inner, store, false).ok()?;
+    let batch = pull_alone(inner, store).ok()?;
     if *slot != batch.slots.len() {
         return None; // arg is not the endpoint
     }
@@ -5334,6 +5334,8 @@ fn typed_hop_count_from_size(input: &Plan, agg: &Agg, store: &Store) -> Option<u
         // can pin it, and item 1137 is the precedent for extracting such a decision as a pure
         // predicate when it is standalone — this one is a `continue` inside the sum loop, where
         // extraction would cost more clarity than the pin is worth.
+        // `-[:!T]->`: the list names what is left OUT (see `want_etypes`), so its sizes are not the answer.
+        [not, ..] if not == "!" => None,
         tys => {
             let mut seen: Vec<u32> = Vec::with_capacity(tys.len());
             let mut total = 0usize;
@@ -9364,7 +9366,7 @@ pub(super) fn try_fused_count(
             return None;
         }
 
-        let rows = pull(input, store, false).ok()?;
+        let rows = pull_alone(input, store).ok()?;
         let n = rows.rows();
         let len_of = |v: Value| match v {
             Value::List(items) => items.len() as f64,
@@ -10454,7 +10456,7 @@ fn product_of_counts(
         Plan::Expand { .. } => count_in_batch(try_fused_count(plan, keys, aggs, store)?),
         // ANY other side: materialize just this one and take its row count. See the
         // raise-parity argument on `try_join_product_count`.
-        other => Some(pull(other, store, false).ok()?.rows() as u64),
+        other => Some(pull_alone(other, store).ok()?.rows() as u64),
     }
 }
 

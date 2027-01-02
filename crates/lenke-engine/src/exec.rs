@@ -67,6 +67,10 @@ use subquery_kind::holds_subquery;
 mod distinct;
 use self::distinct::*;
 
+mod rowwise;
+mod stages;
+use self::rowwise::*;
+
 mod order;
 use self::order::*;
 
@@ -79,6 +83,7 @@ pub(crate) use self::aggregation::{
 };
 
 mod write;
+pub(crate) use self::write::is_write;
 use self::write::*;
 
 mod ddl;
@@ -89,6 +94,7 @@ pub use self::ddl::apply_schema_op;
 pub(crate) use self::ddl::{declare_invariant, declare_validator};
 
 pub(crate) mod render;
+pub(crate) use self::render::output_names;
 use self::render::*;
 
 mod json_out;
@@ -282,6 +288,7 @@ fn plan_has_varlen(plan: &Plan) -> bool {
         | Plan::AddEdge { .. }
         | Plan::AddEdgeStep { .. }
         | Plan::AddVertexStep { .. }
+        | Plan::Staged(_)
         | Plan::CallProcedure { .. } => false,
         Plan::Filter { input, .. }
         | Plan::Project { input, .. }
@@ -386,7 +393,7 @@ fn try_run_inner(plan: &Plan, store: &Store) -> Result<Rows, String> {
 
 /// The nodes in the first column of a read plan that has no projection, as slots. `None` when it holds something else.
 pub(crate) fn node_slots(plan: &Plan, store: &Store) -> Result<Option<Vec<u32>>, String> {
-    let batch = pull(plan, store, false)?;
+    let batch = pull_alone(plan, store)?;
     Ok(match batch.slots.into_iter().next() {
         Some(Col::Nodes(nodes)) => Some(nodes),
         _ => None,
@@ -725,6 +732,24 @@ const ID_IMMUTABLE_ERR: &str = "E_INVALID_GRAPH_OP: cannot SET `id`: a string `i
      element's identity and is fixed at creation — insert a new element with the new id instead";
 
 pub fn execute(plan: &Plan, store: &mut Store) -> Result<Rows, String> {
+    // A statement is whole or not at all: when its `RETURN` fails, what it wrote goes too (item 3779).
+    if matches!(
+        plan,
+        Plan::InsertReturn { .. } | Plan::UpdateReturn { .. } | Plan::Merge { tail: Some(_), .. }
+    ) {
+        let scope = stmt_begin(store);
+        let out = execute_write(plan, store)
+            .and_then(|rows| check_deferred_if_standalone(store, scope).map(|()| rows));
+        match out {
+            Ok(_) => stmt_commit(store, scope),
+            Err(_) => stmt_rollback(store, scope),
+        }
+        return out;
+    }
+    execute_write(plan, store)
+}
+
+fn execute_write(plan: &Plan, store: &mut Store) -> Result<Rows, String> {
     match plan {
         Plan::Insert { nodes, edges } => {
             run_insert(store, nodes, edges)?;
@@ -772,6 +797,7 @@ pub fn execute(plan: &Plan, store: &mut Store) -> Result<Rows, String> {
             let batch = pull_body(tail, store_ref, &frontier)?;
             Ok(rows_from_batch(tail, &batch, store_ref))
         }
+        Plan::Staged(stages) => stages::run_staged(store, stages),
         Plan::Merge {
             label,
             props,
@@ -959,7 +985,7 @@ fn write_frontier(plan: &Plan, store: &mut Store) -> Result<Batch, String> {
             Ok(Batch::single(merged))
         }
         // A read input: pull it (immutable reborrow).
-        _ => pull(plan, &*store, false),
+        _ => pull_alone(plan, &*store),
     }
 }
 
@@ -967,8 +993,12 @@ fn write_frontier(plan: &Plan, store: &mut Store) -> Result<Batch, String> {
 /// write-then-return paths (`InsertReturn` / `UpdateReturn`). Uses the tail's output
 /// names when it is a projection, else a single `_` column over slot 0.
 fn rows_from_batch(tail: &Plan, batch: &Batch, store: &Store) -> Rows {
+    rows_named(output_names(tail), batch, store)
+}
+
+fn rows_named(names: Option<Vec<String>>, batch: &Batch, store: &Store) -> Rows {
     let n = batch.rows();
-    match output_names(tail) {
+    match names {
         Some(names) => {
             let ncols = names.len();
             let mut rows = Flat::with_capacity(n, ncols);
@@ -1121,6 +1151,9 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
         | Plan::AddEdge { .. }
         | Plan::AddEdgeStep { .. }
         | Plan::AddVertexStep { .. }
+        | Plan::Staged(_)
+        // `EachRow` stands only in a subquery body, which `pull_body` runs.
+        | Plan::EachRow { .. }
         | Plan::TxControl { .. } => Batch::of(Vec::new()),
         Plan::PathRecord { input, value, tag } => {
             let mut batch = pull(input, store, track)?;
@@ -2480,7 +2513,7 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             // sentinel reads back as NULL for any property/element access.
             let batch = pull(input, store, track)?;
             if batch.rows() == 0 {
-                Batch::of((0..*width).map(|_| Col::Nodes(vec![u32::MAX])).collect())
+                rowwise::null_row(&batch, *width)
             } else {
                 batch
             }
@@ -2491,40 +2524,7 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             filters,
             node_slot: _,
         } => {
-            // A correlated left-outer node lookup: for each input row, the `label` nodes
-            // whose prop `k` equals `expr` over that row; else one NULL-node row. The
-            // filter exprs are evaluated over the whole input batch (column-at-a-time).
-            let batch = pull(input, store, track)?;
-            let candidates: Vec<u32> = match label {
-                Some(l) => store.nodes_with_label(l).to_vec(),
-                None => (0..store.node_count() as u32).collect(),
-            };
-            let fcols: Vec<Col> = filters
-                .iter()
-                .map(|(_, e)| eval(e, store, &batch))
-                .collect::<Result<_, _>>()?;
-            let mut keep: Vec<usize> = Vec::new();
-            let mut nodes: Vec<u32> = Vec::new();
-            for row in 0..batch.rows() {
-                let mut matched = false;
-                for &c in &candidates {
-                    let ok = filters.iter().zip(&fcols).all(|((key, _), col)| {
-                        value::equals(&store.prop(c, key), &col.value_at(row))
-                    });
-                    if ok {
-                        keep.push(row);
-                        nodes.push(c);
-                        matched = true;
-                    }
-                }
-                if !matched {
-                    keep.push(row);
-                    nodes.push(u32::MAX); // left-outer: no match → NULL node
-                }
-            }
-            let mut slots: Vec<Col> = batch.slots.iter().map(|c| c.gather(&keep)).collect();
-            slots.push(Col::Nodes(nodes));
-            Batch::of(slots)
+            rowwise::optional_scan(&pull(input, store, track)?, store, label.as_deref(), filters)?
         }
         // REJECTED lever — hoisting this 93-line COLD arm out of `pull` into an
         // `#[inline(never)] fn`, on item 89's finding that added code in one of these 45 arms
@@ -2551,98 +2551,30 @@ fn pull(plan: &Plan, store: &Store, track: bool) -> Result<Batch, String> {
             // Slot `ow` seeds a PROVENANCE id (the outer row index) the body carries
             // through; OPTIONAL reads it to find which outer rows produced no sub-row.
             // The body's own variables land at `ow + 1…`.
-            let outer = pull(input, store, track)?;
-            let ow = *outer_width;
-            let n = outer.rows();
-            let mut seed_slots = outer.slots.clone();
-            seed_slots.push(Col::Num((0..n).map(|i| i as f64).collect()));
-            let seed = Batch::of(seed_slots);
-            if !parts.is_empty() {
-                return call_inline_setop(
-                    store, &outer, &seed, ow, n, body, yields, parts, *optional,
-                );
-            }
-            let sub = pull_body(body, store, &seed)?;
-            let mut out_slots: Vec<Col> = (0..ow).map(|i| sub.slot(i).clone()).collect();
-            for (_, e) in yields {
-                out_slots.push(eval(e, store, &sub)?);
-            }
-            let mut matched = Batch::of(out_slots);
-            // Carry any path the sub-rows accumulated (present only under lineage).
-            matched.lineage = sub.lineage.clone();
-            if *optional {
-                // LEFT-outer: an outer row that produced no sub-row survives once,
-                // with every yield column NULL. The prov column (slot `ow` of `sub`)
-                // records which outer row each sub-row came from.
-                let prov = sub.slot(ow);
-                let mut seen = vec![false; n];
-                for r in 0..sub.rows() {
-                    if let Value::Num(p) = prov.value_at(r) {
-                        let i = p as usize;
-                        if i < n {
-                            seen[i] = true;
-                        }
-                    }
-                }
-                let missing: Vec<usize> = (0..n).filter(|&i| !seen[i]).collect();
-                if !missing.is_empty() {
-                    // Build a fill SEED shaped like the body's row: the imported
-                    // scope vars (slots < ow) keep their outer value; every body slot
-                    // (prov and the subquery's own variables, >= ow) is NULL. Evaluate
-                    // the yields over it — so a `RETURN *` that re-yields an imported
-                    // var keeps it, while a fresh body var yields NULL (ISO: the outer
-                    // row survives with the imported binding intact, the new one unbound).
-                    let sub_width = sub.slots.len();
-                    let k = missing.len();
-                    let fill_seed = Batch::of(
-                        (0..sub_width)
-                            .map(|j| {
-                                if j < ow {
-                                    outer.slot(j).gather(&missing)
-                                } else {
-                                    // NULL of the body slot's own variant, so a node/edge
-                                    // yield stays a node/edge column (u32::MAX sentinel → NULL)
-                                    // rather than downgrading to Gen — which keeps `f.name`
-                                    // (property access on a node column) resolving to NULL.
-                                    match sub.slot(j) {
-                                        Col::Nodes(_) => Col::Nodes(vec![u32::MAX; k]),
-                                        Col::Edges(_) => Col::Edges(vec![u32::MAX; k]),
-                                        _ => Col::Gen(vec![Value::Null; k]),
-                                    }
-                                }
-                            })
-                            .collect(),
-                    );
-                    let mut fill_slots: Vec<Col> =
-                        (0..ow).map(|j| fill_seed.slot(j).clone()).collect();
-                    for (_, e) in yields {
-                        fill_slots.push(eval(e, store, &fill_seed)?);
-                    }
-                    let fill = Batch::of(fill_slots);
-                    // The null-fill rows carry no path; drop lineage rather than
-                    // desync it (OPTIONAL CALL over a path binding is niche).
-                    matched.lineage = None;
-                    matched = concat_batches(&[matched, fill], store);
-                }
-            }
-            matched
+            call_inline_on(pull(input, store, track)?, store, body, yields, *outer_width, *optional, parts)?
         }
         Plan::CallProcedure { name, config } => {
-            // A bad config (unknown key / wrong-type value) is a data exception — not
-            // silently ignored — matching the TS engine.
-            crate::algo::validate_config(config)?;
-            // Run the named graph algorithm over the whole store into a two-slot
-            // batch: node ids, then the per-node result. The parser validates the
-            // name, so an unknown one here is defensive.
-            let results = crate::algo::run_procedure(store, name, config)
-                .ok_or_else(|| format!("unknown procedure `{name}`"))?;
-            let ids: Vec<u32> = results.iter().map(|(v, _)| *v).collect();
-            // The result column carries per-node Values (a scalar Num for most
-            // procedures, a List for neighbor_aggregate's feature vectors).
-            let vals: Vec<Value> = results.into_iter().map(|(_, r)| r).collect();
+            let (ids, vals) = procedure(store, name, config)?;
             Batch::of(vec![Col::Nodes(ids), Col::Gen(vals)])
         }
     })
+}
+
+/// A named graph algorithm over the whole store: the nodes, and what it found for each.
+fn procedure(
+    store: &Store,
+    name: &str,
+    config: &[(String, Value)],
+) -> Result<(Vec<u32>, Vec<Value>), String> {
+    // A bad config (unknown key / wrong-type value) is a data exception — not
+    // silently ignored — matching the TS engine.
+    crate::algo::validate_config(config)?;
+    // The parser validates the name, so an unknown one here is defensive. The result
+    // is a scalar Num for most procedures, a List for neighbor_aggregate's feature vectors.
+    Ok(crate::algo::run_procedure(store, name, config)
+        .ok_or_else(|| format!("unknown procedure `{name}`"))?
+        .into_iter()
+        .unzip())
 }
 
 /// Hash-join two batches on `(left_slot, right_slot)` key equalities. Output is
@@ -3991,7 +3923,7 @@ fn try_optional_grouped_count(
     {
         return Ok(None);
     }
-    let batch = pull(oin, store, false)?;
+    let batch = pull_alone(oin, store)?;
     if batch.slots.len() != w {
         return Ok(None);
     }
@@ -5738,7 +5670,7 @@ impl<'a> FrontierStream<'a> {
         {
             return None;
         }
-        let mut b = pull(chain, store, false).ok()?;
+        let mut b = pull_alone(chain, store).ok()?;
         // MOVE the slot's column out of the batch rather than cloning it.
         let Some(Col::Nodes(ids)) = b
             .slots
@@ -7870,19 +7802,7 @@ fn pull_body(plan: &Plan, store: &Store, seed: &Batch) -> Result<Batch, String> 
             let start = rows.saturating_sub(*n);
             b.gather(&(start..rows).collect::<Vec<usize>>())
         }
-        other => {
-            // Name the operator; do NOT print it. `{other:?}` here dumped the whole
-            // subtree — slots, predicates, the lot — at a user who wrote a traversal,
-            // which reads as a crash rather than as "that shape isn't supported here".
-            return Err(format!(
-                "E_UNSUPPORTED: this traversal is not supported inside a filter body \
-                 (Gremlin `where(…)` / `filter(…)`, GQL `EXISTS {{ … }}`): the \
-                 `{}` operator cannot run there. A filter body walks and tests; lift a \
-                 branching or reordering step (union/choose/order/local) out of it, or \
-                 end the body in count()/fold().",
-                other.op_name()
-            ));
-        }
+        other => pull_body_more(other, store, seed)?,
     })
 }
 
@@ -7919,7 +7839,7 @@ fn reducer_input_holds_no_value(input: &Plan, aggs: &[Agg], store: &Store) -> Re
         }),
         _ => input.clone(),
     };
-    Ok(pull(&probe.order_page(Vec::new(), None, Some(1)), store, false)?.rows() == 0)
+    Ok(pull_alone(&probe.order_page(Vec::new(), None, Some(1)), store)?.rows() == 0)
 }
 
 /// Per-row presence mask for a Gremlin `project()` map entry under `omit_absent`.
@@ -9931,7 +9851,13 @@ fn narrow_to_slots(batch: &Batch, keep: &[usize], read: &[usize]) -> Batch {
             }
         })
         .collect();
-    Batch::of(slots)
+    let mut out = Batch::of(slots);
+    // An operand that reads the path reads every slot here (`slots_read` cannot name what it reads), so only that case
+    // pays for the path. Without it `… AND path_length(p) > 1` was unknown on every row (item 3779).
+    if (0..batch.slots.len()).all(|i| read.contains(&i)) {
+        out.lineage = batch.lineage.as_ref().map(|l| l.gather(keep));
+    }
+    out
 }
 
 /// Fold the second operand of an `AND`/`OR` into `a`, IN PLACE, evaluating it over only the rows

@@ -99,42 +99,17 @@ suite('one-column grouped count: TS vs native', () => {
     });
   }
 
-  // A WRONG ANSWER IN THE RUST ENGINE, found by this file and PRE-EXISTING — item 1582 did
-  // not cause it and does not fix it.
-  //
-  //     SELECT count(*) AS c FROM MATCH (n:P) GROUP BY n.k
-  //         ts   [{"c":2},{"c":1},{"c":1}]     3 groups, correct
-  //         nat  [{"c":4}]                     ONE group: the GROUP BY is dropped
-  //
-  // Native drops the grouping exactly when the form is SELECT, the grouping key is NOT in the
-  // select list, and there is no HAVING. Each of those matters: the `RETURN` spelling of the same
-  // question agrees, adding `HAVING count(*) >= 1` makes native correct, and the two-column
-  // SELECT agrees. Per ISO a select list holding only an aggregate still yields one row per
-  // group, so TS is right and native is wrong.
-  //
-  // THAT IT PREDATES THIS CHANGE IS MEASURED, not assumed: `ORDER BY` declines item 1582's rung,
-  // so `… GROUP BY n.k ORDER BY c` runs the TS GENERAL path — the code that answered this shape
-  // before the change — and it diverges identically. (`select-group-probe-1582.mjs` prints the
-  // five-way comparison.)
-  //
-  // NOT REGISTERED, deliberately. `divergence-registry` refuses a `value` axis on purpose: "if
-  // the engines disagree about the answer to a determinate question, that is a bug in one of
-  // them, and no entry may excuse it." So it is encoded as an EXPECTED FAILURE instead, which
-  // documents it and turns red the moment native is fixed — rather than a skip, which would go
-  // quiet and stay quiet. Fixing it is Rust-side work and out of this item's scope.
-  test.failing('native drops GROUP BY on an unprojected SELECT aggregate (pre-existing)', () => {
+  // One row per group, though the key is not in the select list. The native engine gave one row in all until item 3779.
+  test('SELECT of an aggregate alone, grouped by a key it does not select', () => {
     const q = 'SELECT count(*) AS c FROM MATCH (n:P) GROUP BY n.k';
-    const ts = tsQuery(tsGraph, q) as Array<Record<string, unknown>>;
-    const nat = nativeGraph.query(q) as Array<Record<string, unknown>>;
+    const counts = (rows: unknown): unknown[] =>
+      (rows as { c: number }[]).map((r) => r.c).sort((a, b) => a - b);
 
-    expect([...ts].map((r) => JSON.stringify(r)).sort()).toEqual(
-      [...nat].map((r) => JSON.stringify(r)).sort(),
-    );
+    expect(counts(tsQuery(tsGraph, q))).toEqual([1, 2, 2, 3]);
+    expect(counts(nativeGraph.query(q))).toEqual([1, 2, 2, 3]);
   });
 
-  // The same shape with HAVING, which native answers CORRECTLY — the pair that localizes the bug
-  // above to "no HAVING" rather than to the SELECT form in general.
-  test('the same SELECT shape WITH having agrees, which localizes the bug', () => {
+  test('the same with a HAVING', () => {
     const q = 'SELECT count(*) AS c FROM MATCH (n:P) GROUP BY n.k HAVING count(*) >= 1';
     const ts = tsQuery(tsGraph, q) as Array<Record<string, unknown>>;
     const nat = nativeGraph.query(q) as Array<Record<string, unknown>>;

@@ -312,12 +312,11 @@ describe('the exclusions: shapes where a pattern label is NOT the same question'
     expect(c(g, 'MATCH (a)-[r]->(b) WHERE r IS LABELED T RETURN count(*) AS c')).toBe(5);
   });
 
-  it('declines a COLLIDING name, where the variable binds the relationship', () => {
+  it('declines a COLLIDING name, which matches nothing', () => {
     const g = build();
 
-    // `a` is both the node and the edge here, and the EDGE binding is the one the engine keeps.
-    // Folding onto the node would turn the first question into the second.
-    expect(c(g, 'MATCH (a)-[a]->(b) WHERE a IS LABELED T RETURN count(*) AS c')).toBe(5);
+    // No element is both the node and the edge (item 3779: this kept the edge and answered 5).
+    expect(c(g, 'MATCH (a)-[a]->(b) WHERE a IS LABELED T RETURN count(*) AS c')).toBe(0);
     expect(c(g, 'MATCH (a)-[a]->(b) WHERE a IS LABELED P RETURN count(*) AS c')).toBe(0);
   });
 

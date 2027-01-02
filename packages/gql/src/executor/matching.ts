@@ -41,6 +41,7 @@ import type {
 import { effectiveLabel } from './labels.js';
 import { rejectedByElementDirect, satisfies } from './predicates.js';
 import { asTruth } from './scalars.js';
+import { isVertex } from './values.js';
 
 // --- matching ----------------------------------------------------------------
 
@@ -698,7 +699,10 @@ export const reversePath = (path: CPath): CPath => {
     mode: path.mode,
     binds: path.binds,
     reads: path.reads,
+    needs: path.needs,
+    groups: path.groups,
     inOrder: path.inOrder,
+    endReadsWalk: path.endReadsWalk,
   };
 };
 
@@ -1096,7 +1100,7 @@ export const shortestWalk = function* (
       continue;
     }
 
-    if (pattern.pathVar === undefined) {
+    if (pattern.pathVar === undefined && !exposesGroups(pattern)) {
       yield matched;
 
       continue;
@@ -1119,7 +1123,7 @@ export const shortestWalk = function* (
       steps.push({ edge: seedCycle!.edge, vertex: seed });
     }
 
-    yield withBinding(matched, pattern.pathVar, Path.fromSteps(seed, steps));
+    yield withWalk(matched, pattern, Path.fromSteps(seed, steps));
   }
 };
 
@@ -1279,11 +1283,66 @@ export const allShortestWalk = function* (
     }
 
     for (const steps of paths) {
-      yield pattern.pathVar === undefined
+      yield pattern.pathVar === undefined && !exposesGroups(pattern)
         ? matched
-        : withBinding(matched, pattern.pathVar, Path.fromSteps(seed, steps));
+        : withWalk(matched, pattern, Path.fromSteps(seed, steps));
     }
   }
+};
+
+/** Is a repetition of `unit` one hop and no condition of its own? Then the walk of `rel` alone is the unit's walk. */
+const isOneHop = (unit: CUnit | undefined): boolean =>
+  unit === undefined || (unitIsFlat(unit) && unit.elems.length === 1 && unit.where === undefined);
+
+/** Does the one segment of a pattern under a selector bind group variables? */
+const exposesGroups = ({ segments: [{ unit }] }: CPath): boolean =>
+  unit !== undefined && unitExposes(unit);
+
+/** Does the walk of `rel` alone give what a selector chooses from? */
+const testsEndOnly = (pattern: CPath): boolean =>
+  isOneHop(pattern.segments[0]?.unit) && !pattern.endReadsWalk;
+
+/** The names that a walk of a one-hop repetition gives: its groups, and the path. */
+const withWalk = (matched: Binding, pattern: CPath, path: Path): Binding => {
+  const [{ unit }] = pattern.segments;
+  const row =
+    unit !== undefined && unitExposes(unit)
+      ? bindGroupVarsFlat(matched, unit, path.vertices, path.edges)
+      : matched;
+
+  return pattern.pathVar === undefined ? row : withBinding(row, pattern.pathVar, path);
+};
+
+/**
+ * Every walk of the one segment of a pattern under `ANY` or `SHORTEST k`. They walked `rel`, the repetition's first
+ * hop, whatever the repetition was: its own `WHERE` was ignored, a second hop was never taken, and its variables were
+ * null (item 3779).
+ */
+const selectorWalks = (
+  graph: Graph,
+  pattern: CPath,
+  seed: Vertex,
+  opts: { binding: Binding; params: Params; wantPath: boolean },
+): Iterable<TrailEnd> => {
+  const [{ rel, unit }] = pattern.segments;
+  const mode = pattern.mode ?? 'trail';
+
+  return unit === undefined || isOneHop(unit)
+    ? trailEnds(graph, seed, rel, rel.quantifier!, { ...opts, mode })
+    : trailEndsUnit(graph, seed, unit, rel.quantifier!, { ...opts, mode });
+};
+
+/** `binding` with the group variables of one of those walks. */
+const withSelectedGroups = (binding: Binding, pattern: CPath, walk: TrailEnd): Binding => {
+  const [{ unit }] = pattern.segments;
+
+  if (unit === undefined || !unitExposes(unit)) {
+    return binding;
+  }
+
+  return unitIsFlat(unit)
+    ? bindGroupVarsFlat(binding, unit, walk.verts, walk.edges)
+    : bindGroupVars(binding, unit, walk.steps);
 };
 
 /** A start-seeded path driver: yields each binding extending `binding` from `seed`. */
@@ -1308,7 +1367,7 @@ export const bfsReducible = (pattern: CPath): boolean => {
   const seg = pattern.segments.length === 1 ? pattern.segments[0] : undefined;
   const q = seg?.rel.quantifier;
 
-  return q !== undefined && q.min <= 1 && !hasPredicate(seg!.rel.pred);
+  return q !== undefined && q.min <= 1 && !hasPredicate(seg!.rel.pred) && testsEndOnly(pattern);
 };
 
 /** Pick the start-seeded driver for a selector, or null for the walk / path-var
@@ -1317,12 +1376,17 @@ export const bfsReducible = (pattern: CPath): boolean => {
  * 1-shortest path); otherwise they enumerate trails. Both engines route
  * identically, so the result stays byte-identical. */
 export const pickSeedDriver = (pattern: CPath, selector: PathSelector): SeedDriver | null => {
-  if (selector === 'anyShortest') {
-    return shortestWalk;
-  }
+  if (selector === 'anyShortest' || selector === 'allShortest') {
+    const all = selector === 'allShortest';
 
-  if (selector === 'allShortest') {
-    return allShortestWalk;
+    if (!testsEndOnly(pattern)) {
+      const sel = { k: 1, group: all };
+
+      return (graph, pat, seed, binding, params) =>
+        shortestKWalk(graph, pat, seed, binding, params, sel);
+    }
+
+    return all ? allShortestWalk : shortestWalk;
   }
 
   if (selector === 'any') {
@@ -1472,7 +1536,7 @@ export const matchPattern = function* (
         : pattern;
     const seeds: Iterable<Vertex> =
       path.start.variable && binding.has(path.start.variable)
-        ? [binding.get(path.start.variable) as Vertex]
+        ? boundStart(binding, path.start.variable)
         : seedVertices(graph, path.start, binding, params);
 
     const gate = seedGate(pattern, path, params, graph);
@@ -1513,7 +1577,7 @@ export const matchPattern = function* (
   // seed from an indexed constraint or a label-narrowed scan.
   const seeds: Iterable<Vertex> =
     path.start.variable && binding.has(path.start.variable)
-      ? [binding.get(path.start.variable) as Vertex]
+      ? boundStart(binding, path.start.variable)
       : seedVertices(graph, path.start, binding, params);
 
   const gate = seedGate(pattern, path, params, graph);
@@ -1563,7 +1627,8 @@ export const matchPattern = function* (
       // below, and was measured at 1.19x on `MATCH p = ((x)-[:KNOWS]->(m)){1,2} RETURN
       // path_length(p)` — a shape whose answer was ALREADY CORRECT. So the binding is fixed
       // inside `allWalk` instead, which costs nothing.
-      const singleHopUnit = unit === undefined || (unitIsFlat(unit) && unit.elems.length === 1);
+      // Nor does `allWalk` test a repetition's own `WHERE`, which was ignored in a named path (item 3779).
+      const singleHopUnit = isOneHop(unit);
       const singleVarlen =
         path.segments.length === 1 && seg?.rel.quantifier !== undefined && singleHopUnit;
 
@@ -1658,25 +1723,30 @@ export const anyWalk = function* (
   binding: Binding,
   params: Params,
 ): Iterable<Binding> {
-  const [{ rel }] = pattern.segments;
   const seen = new Set<Vertex>();
+  const wantPath = pattern.pathVar !== undefined || exposesGroups(pattern);
 
-  for (const walk of trailEnds(graph, seed, rel, rel.quantifier!, {
-    mode: pattern.mode ?? 'trail',
-    binding,
-    params,
-    wantPath: pattern.pathVar !== undefined,
-  })) {
-    // First witness per endpoint only (the endpoint match is per-vertex).
+  for (const walk of selectorWalks(graph, pattern, seed, { binding, params, wantPath })) {
+    // First witness per endpoint only (the endpoint match is per-vertex, but for `endReadsWalk`).
     if (seen.has(walk.end)) {
       continue;
     }
 
-    seen.add(walk.end);
+    if (!pattern.endReadsWalk) {
+      seen.add(walk.end);
+    }
 
-    const row = bindEndAndPath(graph, pattern, walk, binding, params);
+    const row = bindEndAndPath(
+      graph,
+      pattern,
+      walk,
+      withSelectedGroups(binding, pattern, walk),
+      params,
+    );
 
     if (row) {
+      seen.add(walk.end);
+
       yield row;
     }
   }
@@ -1695,7 +1765,6 @@ export const shortestKWalk = function* (
   sel: { k: number; group: boolean },
 ): Iterable<Binding> {
   const { k, group } = sel;
-  const [{ rel }] = pattern.segments;
 
   // endpoint -> its trails as { walk, len }, in discovery order.
   const perEnd = new Map<Vertex, { walk: TrailEnd; len: number }[]>();
@@ -1705,12 +1774,7 @@ export const shortestKWalk = function* (
   let held = 0;
   const cap = graph.limits.trailRows;
 
-  for (const walk of trailEnds(graph, seed, rel, rel.quantifier!, {
-    mode: pattern.mode ?? 'trail',
-    binding,
-    params,
-    wantPath: true,
-  })) {
+  for (const walk of selectorWalks(graph, pattern, seed, { binding, params, wantPath: true })) {
     held += 1;
 
     if (held > cap) {
@@ -1718,6 +1782,13 @@ export const shortestKWalk = function* (
         'Shortest-path trail enumeration exceeded the trail row limit; add a tighter bound',
         { code: ErrorCode.ResourceExhausted },
       );
+    }
+
+    if (
+      pattern.endReadsWalk &&
+      !bindEndAndPath(graph, pattern, walk, withSelectedGroups(binding, pattern, walk), params)
+    ) {
+      continue;
     }
 
     const bucket = perEnd.get(walk.end);
@@ -1767,7 +1838,8 @@ export const shortestKWalk = function* (
     }
 
     for (const { walk } of selected) {
-      const row = bindEndAndPath(graph, pattern, walk, binding, params);
+      const groups = withSelectedGroups(binding, pattern, walk);
+      const row = bindEndAndPath(graph, pattern, walk, groups, params);
 
       if (row) {
         yield row;
@@ -1925,6 +1997,13 @@ export const bindUnit = (
       bindUnit(next, el.sub.unit, [...treePath, e], keyStart, steps);
     }
   });
+};
+
+/** The vertex a pattern starts at when its name is bound already: none when an `OPTIONAL MATCH` left it null. */
+const boundStart = (binding: Binding, name: string): readonly Vertex[] => {
+  const start = binding.get(name);
+
+  return isVertex(start) ? [start] : [];
 };
 
 /** The HOT-path binder for a FLAT (all-hop) unit: the walk is `r` reps of a fixed `k`-hop

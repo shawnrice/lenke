@@ -1165,6 +1165,19 @@ pub enum Plan {
         /// is provenance-tagged at slot `outer_width` exactly like `body`.
         parts: Vec<CallPart>,
     },
+    /// Inside a subquery body: for each row of `input`, run `body` on that row ALONE (`Plan::Row` in it is the one
+    /// row) and append the `width` columns it returns, once per row it returns. A body that looks at more than one of
+    /// its own rows (an aggregate, `DISTINCT`, `ORDER BY`, `LIMIT`, a set operator) means something different over all
+    /// outer rows at once, so it is wrapped in this (item 3779).
+    ///
+    /// `reads` are values of the one row that a condition INSIDE a walk of `body` needs, where no slot reaches: each is
+    /// evaluated on the row and bound to the parameter of that name, which no query can write.
+    EachRow {
+        input: Box<Plan>,
+        body: Box<Plan>,
+        width: usize,
+        reads: Vec<(String, Expr)>,
+    },
     /// `CALL name(config)` — a named built-in procedure (a graph algorithm). A leaf
     /// that runs the algorithm over the whole store and produces a two-slot batch:
     /// slot 0 the node ids (`Col::Nodes`), slot 1 the per-node result (`Col::Num`).
@@ -1300,6 +1313,114 @@ pub enum Plan {
         nodes: Vec<InsertNodeExpr>,
         edges: Vec<InsertEdgeExpr>,
     },
+    /// A GQL statement with a write anywhere but at its end: `MATCH … SET … WITH …`, `INSERT … MATCH …`,
+    /// `CALL (n) { INSERT … }` (item 3779). Each stage takes the rows the one before it left, and the whole is one atomic
+    /// statement. A write, run through `exec::execute`. The shapes the plans above cover are still written as those.
+    Staged(Vec<Stage>),
+}
+
+/// One step of a [`Plan::Staged`].
+#[derive(Debug, Clone)]
+pub enum Stage {
+    /// A read over the rows so far, which are its `Plan::Row`. The first one of a statement is a query of its own.
+    Read(Plan),
+    /// `SET` / `REMOVE` / `DELETE`. Every value is read before anything is written.
+    Update(Vec<SetOp>),
+    /// `INSERT`, once per row. Item `i` becomes the row's column `base + i`, and a later item may read it.
+    Insert { base: usize, items: Vec<InsertItem> },
+    /// `_MERGE`, once per row: the node in column `base`, or the two ends and the edge in `base`, `base + 1`, `base + 2`.
+    Merge { base: usize, merge: Box<Merge> },
+    /// `CALL { … }` with a write in it, once per row; its `width` columns go after the row's own `base`. `fresh`: the
+    /// body sees nothing of the row.
+    Call {
+        base: usize,
+        body: Vec<Stage>,
+        width: usize,
+        optional: bool,
+        fresh: bool,
+    },
+    /// `CALL name({writeProperty: key, …})`: run once, its result stored on every node as `key`, and its rows joined to
+    /// each row from column `base` on: for each of `columns`, the result if true and the node if not.
+    Procedure {
+        base: usize,
+        name: String,
+        config: Vec<(String, Value)>,
+        key: String,
+        columns: Vec<bool>,
+        optional: bool,
+    },
+    /// `UNION` / `EXCEPT` / `INTERSECT` with a write on either side; both sides get the same rows.
+    Combine {
+        left: Vec<Stage>,
+        right: Vec<Stage>,
+        all: bool,
+        op: CombineOp,
+    },
+}
+
+/// What a [`Stage::Insert`] creates.
+#[derive(Debug, Clone)]
+pub enum InsertItem {
+    Node {
+        labels: Vec<String>,
+        props: Vec<(String, Expr)>,
+    },
+    /// Between the nodes in columns `from` and `to`.
+    Edge {
+        from: usize,
+        to: usize,
+        etype: String,
+        props: Vec<(String, Expr)>,
+    },
+}
+
+/// What a [`Stage::Merge`] looks for, and creates when it is not there.
+#[derive(Debug, Clone)]
+pub struct Merge {
+    pub start: MergeEnd,
+    pub edge: Option<(MergeEdge, MergeEnd)>,
+    pub on_create: Vec<SetOp>,
+    pub on_update: MergeFound,
+}
+
+/// A node of a `_MERGE`.
+#[derive(Debug, Clone)]
+pub enum MergeEnd {
+    /// Already bound, in this column.
+    Bound(usize),
+    Keyed {
+        label: String,
+        props: Vec<(String, Expr)>,
+    },
+}
+
+/// The edge of a `_MERGE`.
+#[derive(Debug, Clone)]
+pub struct MergeEdge {
+    pub dir: Dir,
+    pub etype: String,
+    pub props: Vec<(String, Expr)>,
+}
+
+/// What a [`Stage::Merge`] does to an element that is there already (see [`MergeUpdate`]).
+#[derive(Debug, Clone)]
+pub enum MergeFound {
+    Clobber,
+    Set {
+        ops: Vec<SetOp>,
+        filter: Option<Expr>,
+    },
+    Nothing,
+}
+
+/// The columns a run of stages returns, if it ends in a `RETURN`.
+#[must_use]
+pub fn stage_names(stages: &[Stage]) -> Option<Vec<String>> {
+    match stages.last()? {
+        Stage::Read(plan) => crate::exec::output_names(plan),
+        Stage::Combine { left, .. } => stage_names(left),
+        _ => None,
+    }
 }
 
 /// Which transaction-control command a [`Plan::TxControl`] carries.
@@ -1376,6 +1497,19 @@ pub enum SetOp {
         slot: usize,
         detach: bool,
     },
+}
+
+impl SetOp {
+    /// The column of the element it writes to.
+    #[must_use]
+    pub fn slot(&self) -> usize {
+        let (Self::Set { slot, .. }
+        | Self::Remove { slot, .. }
+        | Self::AddLabel { slot, .. }
+        | Self::RemoveLabel { slot, .. }
+        | Self::Delete { slot, .. }) = self;
+        *slot
+    }
 }
 
 /// A node to create in an `Insert`: its labels and inline `(key, value)`

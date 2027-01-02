@@ -207,12 +207,18 @@ describe('a condition that reads another element of its pattern (item 3778)', ()
     expect(JSON.stringify(parse(q))).not.toContain('properties');
   });
 
-  test('under a shortest-path selector the condition stays with its element', () => {
-    for (const q of [
-      'MATCH p = ANY SHORTEST (a)-[:E]->+(b WHERE b.k = a.k) RETURN b',
-      'MATCH p = ANY SHORTEST (a WHERE a.k = b.k)-[:E]->+(b) RETURN b',
+  // `ANY SHORTEST` picks among the paths that pass the conditions. One on the two ends holds for every path between them
+  // or for none, so it may move.
+  test('under a shortest-path selector a condition on the two ends moves', () => {
+    for (const inline of [
+      'ANY SHORTEST (a)-[:E]->+(b WHERE b.k = a.k)',
+      'ANY SHORTEST (a WHERE a.k = b.k)-[:E]->+(b)',
     ]) {
-      expect(inlineParts(q)).toContain('where');
+      const ret = 'RETURN a.id AS x, b.id AS y';
+      const expected = rows(plain, `MATCH ANY SHORTEST (a)-[:E]->+(b) WHERE a.k = b.k ${ret}`);
+      expect(expected.length).toBeGreaterThan(1);
+      expect(rows(plain, `MATCH ${inline} ${ret}`)).toEqual(expected);
+      expect(rows(indexed, `MATCH ${inline} ${ret}`)).toEqual(expected);
     }
   });
 

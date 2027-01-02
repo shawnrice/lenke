@@ -134162,6 +134162,46 @@ side is safe by construction (rule lxiii).
 GATES. `cargo fmt` 0; clippy 0 for lenke-engine in both configurations; engine **1379** (was 1377) + 4 + 13 + 725,
 core 54, codec 57; `bun run fmt`/`check`/`fmt:check` 0; `bun run fuzz` 57.
 
+## Item 3779: FIXED — what Rust refused and TypeScript answered, and the wrong answers the comparison found in both
+
+Rust refused 1,265 of the 34,529 queries that the TypeScript engine's own suite parses. Nothing said so: that suite never loads the native engine, and the fuzzer skipped the shapes that Rust was known to refuse.
+
+**New in Rust**
+
+- **Writes anywhere in a statement** (`MATCH ... SET ... MATCH ... INSERT ... RETURN`), in `CALL` bodies and in the sides of a set operator, and `FINISH`. `Plan::Staged` (`exec/stages.rs`). It is one statement: if a later part fails, nothing stays.
+- **Subquery and `CALL` bodies of any statements.** They are lowered by the same code as the rest, from `Plan::Row` (`gql/bodies.rs`, `exec/rowwise.rs`).
+- **A condition inside a repeated part may read names from outside it**: `(a), (b)-[e:E WHERE e.w > a.n]->{1,3}(c)`. Each is read once per outer row, before the walk, and bound as a parameter (`Plan::EachRow`). The start of the walk is read as before.
+- Any aggregate in a subquery (`collect`, `DISTINCT`, several at once), patterns that read each other, `RETURN *` with paths, a path read in a subquery, procedures with `writeProperty` in the middle of a statement.
+
+**Wrong answers, Rust**
+
+- **Counts and sums over `MATCH p = ..., (c) WHERE path_length(p) = 1`** were 0 or null. 42 of 754 shapes. The fast routes ran the part that holds the path without recording the walk (`pull_alone`).
+- **A parameter in a doubly repeated group** was never bound, so a prepared query read it as null.
+- `count(x.k)` in a `CALL` body counted rows; `OPTIONAL CALL { ... RETURN 5 }` gave 5 for a row that found nothing; a null node matched a pattern; null equalled null in `OPTIONAL MATCH`; a group did not have to return to its start; a path mode held for the next comma pattern too; `ANY` over a repeated group gave a pair of ends twice; `RETURN DISTINCT count(*) GROUP BY k`; `SELECT count(*) ... GROUP BY k` gave one row.
+
+**Wrong answers, TypeScript**
+
+- **`SET a.x = b.x, b.x = a.x`** went item by item, and a row read what another had just written. All is read first now.
+- **`MATCH (n) INSERT (:New)`** matched its own new nodes and never ended.
+- **What a `CALL` body or a side of `UNION` had written stayed** when the statement failed later. And such a body ran lazily, so a later statement saw half of it.
+- **A repeated group's own `WHERE` was ignored in a named path**, and under `ANY` / `SHORTEST` its variables were null and only its first hop was taken. A condition of an end on the walk (`ANY SHORTEST (a)-[e:E]->{1,3}(z WHERE size(e) = 2)`) was tested after the choice and found nothing.
+- `EXISTS` / `COUNT` ignored a label on the bound start and took `(a)-[:E]->(a)` for any edge; `:E|E` counted edges twice; a label or property on a bound variable in an `INSERT` was ignored; errors on null starts; `RETURN *` missed group names and showed internal ones; a repeated list's name that was bound already was replaced.
+
+**How it stays so** (`packages/native`)
+
+- `gql-suite-both-engines.test.ts` runs every query of the TypeScript suite through both engines. An exception needs a line with a reason, and a line that is no longer met fails too.
+- `bun run fuzz statements` is new: random sequences of statements, reads and writes, comparing rows and the graph afterwards. It found most of the above. The last 190,000 had no difference.
+- `outer-names-in-walks`, `path-read-after-match`, `write-statements`, `bound-start-subqueries`, with values. 68 mutants; those left alive changed no answer, and the code that two of them showed to be useless is gone.
+- `pattern-order.test.ts`: which comma pattern runs first changes no answer, so nothing failed when a fix in this item made it always the written one.
+
+Speed against item 3778, 40,000 nodes and 160,000 edges: 20 queries in Rust unchanged but one comma pattern 2.3 ms to 1.0; TS unchanged. A text not seen before costs 10% more in Rust (8.9 to 9.8 µs) and 4% in TS (104 to 108).
+
+Left, a clear error in Rust where TS answers: a shortest path over a repeated group, or one whose edge variable is read; a subquery in a walk's condition that matches FROM an outside name; two comma patterns that each read the other, one of them in a repeated part. Rust edges have one type, so `SET e:Label` is `E_NOT_IMPLEMENTED`.
+
+Left, TS answers what it should refuse: non-key reads after grouping, `FILTER count(*)`, `max()` of nodes, `nodes(a)` of a node, `CALL (m)` with `m` unbound. The list is `KNOWN` in the suite test.
+
+Left, they differ: `INSERT (x:New {c: COUNT { MATCH (y:New) }})` over three rows gives 0, 1, 2 in TS and 0, 0, 0 in Rust. Unverified, since the ISO prose is paywalled: a `CALL` whose body has no `RETURN` leaves no rows, in both.
+
 ## Item 3778: FIXED — silent wrong answers from records in variables and from conditions inside a pattern; any statement may come first
 
 Started from two lines of item 3777: `FOR r IN [{a: 4}] RETURN r.a` was `null` in TS, and Rust refused a leading `LET`. The comparisons written to chase them found the rest.
@@ -134186,7 +134226,7 @@ Speed, TS, 40,000 nodes and 160,000 edges, old against new: eight queries unchan
 
 Tests: `records-statements-pattern-conditions.test.ts` (both engines), `cross-element-conditions.test.ts`, `gql/tests.rs`. 32,000 random patterns, inline against `WHERE`, agree. 500,000 seeds of `rewrite_fuzz`. Two guards are backstops, since every route declines such a pattern by itself today: `noFastRoute` and the conditions in `dropUnreadGroupBinds`. They are tested directly.
 
-Left, all clear errors in Rust where TS answers: `FINISH`; a `CALL` body with anything but `[MATCH ...] RETURN`; an inline `WHERE` on the first node of an `EXISTS` and `{k: a.k}` inside one; `MATCH (a), (b {k: a.k})`; a condition that reads a later element.
+~~Left, all clear errors in Rust where TS answers: `FINISH`; a `CALL` body with anything but `[MATCH ...] RETURN`; an inline `WHERE` on the first node of an `EXISTS` and `{k: a.k}` inside one; `MATCH (a), (b {k: a.k})`; a condition that reads a later element.~~ All built in item 3779.
 
 ## Item 3777: BUILT — quoted names and text as ISO writes them, the same in both engines
 

@@ -18,6 +18,11 @@ use std::collections::{HashMap, HashSet};
 use crate::ir::{AggFn, CastTarget, CompareOp, Dir, Expr, PathMode, PathPart, Plan, TxKind};
 use crate::value::Value;
 
+mod bodies;
+mod projection;
+mod writes;
+use projection::apply_items;
+
 /// Whether `e`'s type is STATICALLY known to be non-boolean — a value that can never be
 /// a truth value, decided from the expression shape alone (no row data). A non-bool /
 /// non-null literal, arithmetic, a list / record / map constructor, a non-boolean CAST,
@@ -137,6 +142,7 @@ type ParsedNode = (
 type PropExprs = Vec<(String, (usize, usize))>;
 
 /// An inline pattern condition not lowered yet, as its token span (see `Parser::late_conds`).
+#[derive(Clone)]
 enum LateCond {
     /// `{key: <expr>}` on the element in this slot of the pattern's own slot space.
     Prop {
@@ -180,6 +186,27 @@ impl LabelExpr {
             _ => None,
         }
     }
+    /// As an edge's type list (see `Rel::etypes`): `A|B|C`, `!(A|B|C)` with its `"!"` mark, or any type. `None` for an
+    /// expression a list cannot say.
+    fn edge_types(&self) -> Option<Vec<String>> {
+        fn any_of(le: &LabelExpr, out: &mut Vec<String>) -> bool {
+            match le {
+                LabelExpr::Label(l) => {
+                    out.push(l.clone());
+                    true
+                }
+                LabelExpr::Or(a, b) => any_of(a, out) && any_of(b, out),
+                _ => false,
+            }
+        }
+        let (mut out, positive) = match self {
+            LabelExpr::Any => return Some(Vec::new()),
+            LabelExpr::Not(x) => (vec!["!".to_string()], &**x),
+            other => (Vec::new(), other),
+        };
+        any_of(positive, &mut out).then_some(out)
+    }
+
     /// `Some(self)` when a residual per-slot filter is needed — every compound form.
     /// A bare label is covered by the seed `Scan`; `%` scans everything.
     fn needs_filter(self) -> Option<LabelExpr> {
@@ -391,27 +418,27 @@ fn landing_label_filter(
     }
 }
 
-/// Lower a label expression to a boolean predicate over the node in `slot`: a label
+/// Lower a label expression to a boolean predicate over the element in `slot`: a label
 /// `L` → `'L' IN labels(slot)`, `%` → TRUE, with the boolean operators.
 fn lower_label_expr(le: &LabelExpr, slot: usize) -> Expr {
+    lower_label_of(le, &Expr::Slot(slot))
+}
+
+/// [`lower_label_expr`] over the element an expression yields.
+fn lower_label_of(le: &LabelExpr, element: &Expr) -> Expr {
+    let go = |x: &LabelExpr| Box::new(lower_label_of(x, element));
     match le {
         LabelExpr::Any => Expr::Lit(Value::Bool(true)),
         LabelExpr::Label(l) => Expr::In {
             needle: Box::new(Expr::Lit(Value::Str(l.clone().into()))),
             haystack: Box::new(Expr::Call {
                 name: "labels".into(),
-                args: vec![Expr::Slot(slot)],
+                args: vec![element.clone()],
             }),
         },
-        LabelExpr::Not(x) => Expr::Not(Box::new(lower_label_expr(x, slot))),
-        LabelExpr::And(a, b) => Expr::And(
-            Box::new(lower_label_expr(a, slot)),
-            Box::new(lower_label_expr(b, slot)),
-        ),
-        LabelExpr::Or(a, b) => Expr::Or(
-            Box::new(lower_label_expr(a, slot)),
-            Box::new(lower_label_expr(b, slot)),
-        ),
+        LabelExpr::Not(x) => Expr::Not(go(x)),
+        LabelExpr::And(a, b) => Expr::And(go(a), go(b)),
+        LabelExpr::Or(a, b) => Expr::Or(go(a), go(b)),
     }
 }
 
@@ -453,6 +480,28 @@ fn reserved_error(word: &str, what: &str) -> String {
         "`{word}` is a reserved word and can't be used bare as {what}; \
          quote it as a delimited identifier with backticks: `{word}`"
     )
+}
+
+/// Bind `name` to `slot`, or, where it is bound already, say which two slots must hold the same element.
+fn bind_or_repeat(
+    scope: &mut HashMap<String, usize>,
+    name: &str,
+    slot: usize,
+) -> Option<(usize, usize)> {
+    if let Some(&before) = scope.get(name) {
+        return Some((slot, before));
+    }
+    scope.insert(name.to_string(), slot);
+    None
+}
+
+/// `slot a = slot b`: a variable a pattern names twice is one element.
+fn same_element(a: usize, b: usize) -> Expr {
+    Expr::Compare {
+        op: CompareOp::Eq,
+        left: Box::new(Expr::Slot(a)),
+        right: Box::new(Expr::Slot(b)),
+    }
 }
 
 /// `<element in slot>.key = value`.
@@ -538,6 +587,125 @@ fn starts_rel(t: Option<&Tok>) -> bool {
     )
 }
 
+/// An accessor over a path that is a VALUE (`Expr::Path` evaluated: `{vertices, edges, length}`).
+fn path_value_part(part: PathPart, path: &Expr) -> Expr {
+    let field = |key: &str| Expr::Field {
+        base: Box::new(path.clone()),
+        key: key.into(),
+    };
+    let arith = |op, left, right| Expr::Arith {
+        op,
+        left: Box::new(left),
+        right: Box::new(right),
+    };
+    match part {
+        PathPart::Nodes => field("vertices"),
+        PathPart::Relationships => field("edges"),
+        PathPart::Length => field("length"),
+        PathPart::Cardinality => arith(
+            crate::ir::ArithOp::Add,
+            arith(
+                crate::ir::ArithOp::Mul,
+                field("length"),
+                Expr::Lit(Value::Num(2.0)),
+            ),
+            Expr::Lit(Value::Num(1.0)),
+        ),
+        PathPart::Elements => Expr::Call {
+            name: "_path_elements".into(),
+            args: vec![path.clone()],
+        },
+    }
+}
+
+/// An `OPTIONAL MATCH` that is one step of the plan (see `Parser::optional_step`).
+enum OptionalStep {
+    Scan {
+        label: Option<String>,
+        filters: Vec<(String, Expr)>,
+        node_slot: usize,
+    },
+    Hop {
+        from: usize,
+        dir: Dir,
+        edge_label: Vec<String>,
+        bind_edge: bool,
+        landing_pred: Option<Box<Expr>>,
+    },
+}
+
+impl OptionalStep {
+    fn over(self, plan: Plan) -> Plan {
+        let input = Box::new(plan);
+        match self {
+            Self::Scan {
+                label,
+                filters,
+                node_slot,
+            } => Plan::OptionalScan {
+                input,
+                label,
+                filters,
+                node_slot,
+            },
+            Self::Hop {
+                from,
+                dir,
+                edge_label,
+                bind_edge,
+                landing_pred,
+            } => Plan::OptionalExpand {
+                input,
+                from,
+                dir,
+                edge_label,
+                // GQL OPTIONAL MATCH lands NULL for a node with no match.
+                keep_source: false,
+                bind_edge,
+                landing_pred,
+            },
+        }
+    }
+}
+
+/// A group variable's list read whole: its elements, where the slot holds their bare ids. What reads only its
+/// length, or passes it on with its kind, takes the slot back (`group_slot`).
+fn group_elements(kind: crate::ir::ElemKind, list: Expr) -> Expr {
+    let name = match kind {
+        crate::ir::ElemKind::Node => "_group_nodes",
+        crate::ir::ElemKind::Edge => "_group_edges",
+        crate::ir::ElemKind::Plain => return list,
+    };
+    Expr::Call {
+        name: name.into(),
+        args: vec![list],
+    }
+}
+
+/// Items a statement passes on to the next: a group variable stays the list it is.
+fn carried(items: Vec<RetItem>) -> Vec<RetItem> {
+    items
+        .into_iter()
+        .map(|it| match it {
+            RetItem::Key(name, e) => {
+                let slot = group_slot(&e).cloned();
+                RetItem::Key(name, slot.unwrap_or(e))
+            }
+            it => it,
+        })
+        .collect()
+}
+
+/// The slot `group_elements` was made from.
+fn group_slot(e: &Expr) -> Option<&Expr> {
+    match e {
+        Expr::Call { name, args } if name == "_group_nodes" || name == "_group_edges" => {
+            args.first().filter(|a| matches!(a, Expr::Slot(_)))
+        }
+        _ => None,
+    }
+}
+
 /// A parsed relationship pattern `-[var:Type {props}]->`: direction, edge type,
 /// an optional bound variable, and inline properties (a match filter in a
 /// pattern, edge properties to write in an INSERT).
@@ -550,12 +718,25 @@ struct Rel {
     var: Option<String>,
     props: Vec<(String, Value)>,
     /// Inline edge property EXPRESSIONS (`-[:R {w: date('…'), n: a.n}]->`), populated
-    /// only in an INSERT context (`rel(insert_ctx = true)`); a MATCH edge rejects them
-    /// (use an inline WHERE). Empty otherwise.
+    /// only in an INSERT context (`rel(insert_ctx = true)`). Empty otherwise.
     prop_exprs: Vec<(String, Expr)>,
+    /// The same in a MATCH, where they are conditions on the edge: their token spans, as a node's.
+    prop_ranges: PropExprs,
+    /// A label expression `etypes` cannot say (`-[:R&S]->`): a condition on the edge.
+    label_expr: Option<LabelExpr>,
     /// Token span of an inline `WHERE pred` on the edge (`-[e:T WHERE pred]->`),
     /// re-parsed once the edge is bound to a slot; `None` when absent.
     where_range: Option<(usize, usize)>,
+}
+
+impl Rel {
+    /// Does it ask more of an edge than one of its types?
+    fn has_condition(&self) -> bool {
+        !self.props.is_empty()
+            || !self.prop_ranges.is_empty()
+            || self.label_expr.is_some()
+            || self.where_range.is_some()
+    }
 }
 
 /// Aggregate outputs referenced inside a projection expression use a slot at this
@@ -747,10 +928,20 @@ fn parse_internal(
         scope: HashMap::new(),
         slots: 0,
         path_vars: HashSet::new(),
+        path_values: HashSet::new(),
+        correlated: false,
+        late_from: None,
         group_node_slots: HashSet::new(),
         group_edge_slots: HashSet::new(),
         group_var_depth: HashMap::new(),
         late_conds: None,
+        walk: None,
+        walk_reads: Vec::new(),
+        table_reads: Vec::new(),
+        table_lists: None,
+        path_reads: HashSet::new(),
+        reads_made: 0,
+        named_path: false,
         lets: Vec::new(),
         suppress_in: false,
         path_mode: PathMode::Trail,
@@ -762,6 +953,7 @@ fn parse_internal(
         params: params.iter().cloned().collect(),
         prepared,
         no_next: false,
+        top: false,
         depth: 0,
         max_depth,
     };
@@ -775,37 +967,8 @@ fn parse_internal(
         }
         return Ok(plan);
     }
-    let mut plan = p.query()?;
-    // `<query> UNION [ALL] <query> …`: each arm is an independent query with a fresh
-    // binding scope. Left-associative.
-    loop {
-        let op = if p.eat_kw("UNION") {
-            crate::ir::CombineOp::Union
-        } else if p.eat_kw("EXCEPT") {
-            crate::ir::CombineOp::Except
-        } else if p.eat_kw("INTERSECT") {
-            crate::ir::CombineOp::Intersect
-        } else {
-            break;
-        };
-        let all = p.eat_kw("ALL");
-        p.scope = HashMap::new();
-        p.slots = 0;
-        p.path_vars = HashSet::new();
-        p.group_node_slots = HashSet::new();
-        p.group_edge_slots = HashSet::new();
-        p.group_var_depth = HashMap::new();
-        // A set operator combined with NEXT is unsupported (both engines reject it);
-        // a UNION arm must not consume a trailing NEXT as its own pipeline boundary.
-        p.no_next = true;
-        let right = p.query()?;
-        plan = Plan::Union {
-            left: Box::new(plan),
-            right: Box::new(right),
-            all,
-            op,
-        };
-    }
+    p.top = !p.set_operator_ahead();
+    let plan = writes::settled(p.query_expression()?);
     if p.pos != p.toks.len() {
         return Err(format!("unexpected trailing input at token {}", p.pos));
     }
@@ -1170,6 +1333,16 @@ struct SubpathGroup {
     inner_quant: Option<(u32, u32)>,
 }
 
+/// What a walk's condition may read beside the walk's own step.
+struct WalkOuter {
+    /// The names of the row the walk starts from, in its slots.
+    scope: HashMap<String, usize>,
+    /// The names of the working table, where the pattern has slots of its own.
+    table: HashMap<String, usize>,
+    /// The `LET … IN` names around the pattern.
+    lets: Vec<(String, Expr)>,
+}
+
 struct Parser {
     toks: Vec<Tok>,
     /// Each token's `[start, end)` char span, parallel to `toks` (see `lex`).
@@ -1185,6 +1358,14 @@ struct Parser {
     /// resolve to `Expr::Path` rather than a slot, since the path is the lineage
     /// sidecar — one per row — not a batch column.
     path_vars: HashSet<String>,
+    /// Slots that hold a path as a VALUE: every path but the row's own walk, which is not in a column (see
+    /// `settle_path`).
+    path_values: HashSet<usize>,
+    /// Where to look for elements still to be bound, when it is not simply after a condition: a chain walked from its
+    /// middle binds the ones written before it last (see `walk_around`).
+    late_from: Option<usize>,
+    /// Inside a subquery body that reads the outer row (see `gql::bodies`).
+    correlated: bool,
     /// Slots holding a group-variable NODE list (`x`/`y` of a quantified subpath
     /// group) resp. EDGE list (`e`) — so `x[i]`/`e[i]` can tag the element kind and
     /// `x[i].prop` resolves the node/edge property. See `Plan::RepeatGroup`.
@@ -1197,6 +1378,20 @@ struct Parser {
     /// `Some` while a continuing MATCH's own pattern is lowered in its own slot space (see `match_continue`): the
     /// inline conditions that also read a variable bound BEFORE it, held until the join puts both in one scope.
     late_conds: Option<Vec<LateCond>>,
+    /// Set while a condition INSIDE a walk is lowered (see `walk_condition`).
+    walk: Option<WalkOuter>,
+    /// What the walk conditions lowered so far read of the row their pattern has matched, until the walk takes it.
+    walk_reads: Vec<(String, Expr)>,
+    /// The same, of the working table, while a pattern is lowered in its own slots (see `joined_pattern`).
+    table_reads: Vec<(String, Expr)>,
+    /// `Some` in such a pattern: the table's slots that hold group lists.
+    table_lists: Option<HashSet<usize>>,
+    /// Those of them that are a path.
+    path_reads: HashSet<String>,
+    /// Numbers the names of those reads.
+    reads_made: usize,
+    /// Does the pattern being lowered name its path?
+    named_path: bool,
     /// `LET name = expr IN …` local bindings (a stack for nesting). A reference to
     /// such a name in an expression inlines its bound `Expr` (substitution), so LET
     /// needs no runtime concept — the body is a plain expression once parsed.
@@ -1238,6 +1433,8 @@ struct Parser {
     /// operator is a documented limitation (both engines reject it), so `query_tail`
     /// refuses to consume `NEXT` here rather than silently re-associating the union.
     no_next: bool,
+    /// The query being read is the whole statement, not a side of a set operator or a body.
+    top: bool,
     /// Current expression-nesting depth, bounded by [`Parser::max_depth`] via
     /// [`Parser::nest`]/[`Parser::deepen`]. A recursive-descent parser recurses once per
     /// nested `(…)`/`[…]`/`NOT`/unary-`-`/`!`, and a flat operator chain deepens the
@@ -1425,11 +1622,14 @@ impl Parser {
     // query := MATCH pattern [WHERE expr]
     //          RETURN [DISTINCT] items [ORDER BY keys] [SKIP n] [LIMIT n]
     fn query(&mut self) -> Result<Plan, String> {
-        if self.eat_kw("_MERGE") {
-            return self.merge();
-        }
-        if self.eat_kw("INSERT") {
-            return self.insert();
+        if self.at_write() {
+            if self.top && (self.peek_kw("INSERT") || self.peek_kw("_MERGE")) {
+                if let Ok(plan) = self.attempt(Self::lone_write) {
+                    return Ok(plan);
+                }
+            }
+            self.slots = 1; // the unit row's one dummy column
+            return self.query_tail(Plan::Row);
         }
         // A top-level `CALL`. The inline subquery form `CALL [(scope)] { … }` may stand
         // alone as a statement (seeded from a single unit row — the ISO scope clause is
@@ -1444,7 +1644,12 @@ impl Parser {
                 let plan = self.call_inline(Plan::Row, false)?;
                 return self.query_tail(plan);
             }
-            return self.call_procedure();
+            let plan = self.call_procedure(None, false)?;
+            // A complete statement by itself.
+            if matches!(self.peek(), None | Some(Tok::RBrace)) {
+                return Ok(plan);
+            }
+            return self.query_tail(plan);
         }
         // A leading `FOR <var> IN <list>` — a list-unwind that seeds the query (no
         // prior MATCH), rooted at one unit row. `Plan::Row` materializes as a single
@@ -1462,7 +1667,7 @@ impl Parser {
             if !self.eat_kw("MATCH") {
                 return Err(self.optional_not_match_err());
             }
-            let plan = self.match_body()?;
+            let plan = self.match_step(None)?;
             let width = self.slots;
             let plan = Plan::NullPadIfEmpty {
                 input: Box::new(plan),
@@ -1480,7 +1685,7 @@ impl Parser {
         // A bare `RETURN <items>` with no MATCH — a "return statement" (ISO GQL primary
         // query). It projects its items over ONE unit row (`Plan::Row`), so literals,
         // arithmetic, function calls and `count(*)` (= 1) evaluate with no bindings.
-        if self.peek_kw("RETURN") {
+        if self.peek_kw("RETURN") || self.peek_kw("FINISH") {
             return self.query_tail(Plan::Row);
         }
         // `SELECT items [FROM MATCH …]` — the SQL-style projection, pure sugar for
@@ -1490,53 +1695,11 @@ impl Parser {
         }
         if !self.eat_kw("MATCH") {
             return Err(
-                "expected MATCH, LET, FOR, FILTER, ORDER BY, LIMIT, INSERT, CALL, or RETURN".into(),
+                "expected MATCH, LET, FOR, FILTER, ORDER BY, LIMIT, INSERT, CALL, RETURN, or FINISH"
+                    .into(),
             );
         }
-        // Named-path form: `MATCH p = <selector> (a)-[:R]->*(b)`. The path variable
-        // binds to the row's path (lineage); the rest (WHERE/WITH/RETURN) is shared.
-        if self.at_var() && self.toks.get(self.pos + 1) == Some(&Tok::Eq) {
-            let pname = self.var("a path variable")?;
-            self.expect(&Tok::Eq)?;
-            self.path_vars.insert(pname);
-            // With a shortest-path selector it is a shortest-path pattern; without
-            // one it is a plain named path (the ISO default WALK/TRAIL body), which
-            // binds the pattern's lineage exactly like an unnamed MATCH — the path
-            // variable just makes it readable via path_length(p)/nodes(p)/edges(p).
-            if let Some(selector) = self.parse_shortest_selector()? {
-                let (mut plan, scope, slots) = self.shortest_pattern(selector)?;
-                self.scope = scope;
-                self.slots = slots;
-                if self.eat_kw("WHERE") {
-                    plan = plan.filter(self.bool_pred()?);
-                }
-                return self.query_tail(plan);
-            }
-            let any = self.parse_bare_selector();
-            let mut plan = self.match_body()?;
-            if any == Some(true) {
-                plan = plan.distinct();
-            }
-            return self.query_tail(plan);
-        }
-        // Bare selector form: `MATCH ALL SHORTEST (a)-[:R]->*(x)` — no path variable,
-        // just the reached endpoints.
-        if let Some(selector) = self.parse_shortest_selector()? {
-            let (mut plan, scope, slots) = self.shortest_pattern(selector)?;
-            self.scope = scope;
-            self.slots = slots;
-            if self.eat_kw("WHERE") {
-                plan = plan.filter(self.bool_pred()?);
-            }
-            return self.query_tail(plan);
-        }
-        // Bare `ALL`/`ANY` selector (no SHORTEST): `ALL` is the default (every path);
-        // `ANY` keeps one arbitrary path per endpoint (dedup the pattern's bindings).
-        let any = self.parse_bare_selector();
-        let mut plan = self.match_body()?;
-        if any == Some(true) {
-            plan = plan.distinct();
-        }
+        let plan = self.match_step(None)?;
         self.query_tail(plan)
     }
 
@@ -1558,110 +1721,6 @@ impl Parser {
         } else {
             None
         }
-    }
-
-    /// Parse a MATCH pattern body — the `MATCH` keyword (and any named-path head)
-    /// already consumed: an optional leading path mode, the comma-joined pattern
-    /// list, publishing `scope`/`slots`, and an optional trailing `WHERE`. Returns
-    /// the plan. Shared by `query()` and `SELECT … FROM MATCH …`.
-    fn match_body(&mut self) -> Result<Plan, String> {
-        // Optional leading path mode: `MATCH WALK …` lets a variable-length hop
-        // reuse edges; `TRAIL` (the ISO default, and the engine's) forbids reusing
-        // an edge; `SIMPLE`/`ACYCLIC` forbid reusing a NODE (Simple permits the
-        // closing `start == end`). The keyword can only appear here — a pattern
-        // always begins with `(`, and the named-path form was handled above — so a
-        // bare Ident is unambiguously a mode word.
-        self.path_mode = PathMode::Trail;
-        self.explicit_mode = true;
-        self.explicit_mode_all = false;
-        if self.eat_kw("WALK") {
-            self.path_mode = PathMode::Walk;
-        } else if self.eat_kw("TRAIL") {
-            self.path_mode = PathMode::Trail;
-        } else if self.eat_kw("SIMPLE") {
-            self.path_mode = PathMode::Simple;
-        } else if self.eat_kw("ACYCLIC") {
-            self.path_mode = PathMode::Acyclic;
-        } else if self.eat_kw("REPEATABLE") {
-            // `REPEATABLE ELEMENTS` — the ISO match mode that allows reusing any
-            // element: a WALK.
-            self.eat_kw("ELEMENTS");
-            self.path_mode = PathMode::Walk;
-            self.explicit_mode_all = true;
-        } else if self.eat_kw("DIFFERENT") {
-            // `DIFFERENT EDGES` — no edge reused: the default TRAIL.
-            self.eat_kw("EDGES");
-            self.path_mode = PathMode::Trail;
-            self.explicit_mode_all = true;
-        } else {
-            self.explicit_mode = false;
-        }
-        // A comma-separated list of patterns, joined on shared variables. Each
-        // pattern parses in its OWN slot space; join maps a shared variable's
-        // left slot to its right slot, and the merged scope shifts the right
-        // pattern's slots by the left width (the Join operator's convention).
-        let (mut plan, mut scope, mut slots) = self.pattern()?;
-        while self.eat(&Tok::Comma) {
-            // Fold a shared-start LINEAR comma pattern into chained expansion. A
-            // pattern that begins at an already-bound variable and only introduces
-            // NEW variables (no cycle-closing) is exactly a continuing MATCH from
-            // that variable — index-nested-loop over its adjacency — rather than an
-            // independent Scan of the whole label + hash join. The join re-scans and
-            // materializes both sides (measured ~11x slower on a two-hop join,
-            // the `join/tri` fan-out pattern); the chained expand walks adjacency. Any
-            // non-foldable shape (first node unbound/relabeled, or a landing var that
-            // re-binds an existing one) rewinds and takes the correct hash join.
-            let saved = self.pos;
-            if matches!(self.peek(), Some(Tok::LParen)) {
-                let probe = self.node_plain()?;
-                let start = match &probe {
-                    (Some(v), None, props, None, None) if props.is_empty() => scope.get(v).copied(),
-                    _ => None,
-                };
-                if let Some(from) = start {
-                    let (mut sc, mut sl) = (scope.clone(), slots);
-                    let before = sl;
-                    let cand = self.extend_chain(plan.clone(), &mut sc, &mut sl, from)?;
-                    // A cycle-close silently rebinds a previously-bound variable into
-                    // the freshly-appended slot range (extend_chain only appends). If
-                    // no old binding moved, the pattern was a pure linear extension.
-                    let rebound = scope
-                        .iter()
-                        .any(|(k, &old)| old < before && sc.get(k) != Some(&old));
-                    if !rebound {
-                        plan = cand;
-                        scope = sc;
-                        slots = sl;
-                        continue;
-                    }
-                }
-                self.pos = saved;
-            }
-            let (p2, s2, k2) = self.pattern()?;
-            let on: Vec<(usize, usize)> = s2
-                .iter()
-                .filter_map(|(v, &rslot)| scope.get(v).map(|&lslot| (lslot, rslot)))
-                .collect();
-            plan = Plan::join(plan, p2, on);
-            for (v, &rslot) in &s2 {
-                // Shared vars keep their left slot; new vars land at slots+rslot.
-                scope.entry(v.clone()).or_insert(slots + rslot);
-            }
-            slots += k2;
-        }
-        // The mode applies only to this MATCH's own pattern hops; clear it so it
-        // never leaks into a var-length hop inside a later `EXISTS { … }` subquery.
-        self.path_mode = PathMode::Trail;
-        self.explicit_mode = false;
-        self.explicit_mode_all = false;
-        // Publish the merged scope for WHERE/RETURN/ORDER to resolve variables.
-        self.scope = scope;
-        self.slots = slots;
-        if self.eat_kw("WHERE") {
-            let pred = self.bool_pred()?;
-            plan = plan.filter(pred);
-        }
-        Ok(plan)
     }
 
     /// At ISO's `<order by and page statement>`? `SKIP` does not start one (only ORDER, OFFSET and LIMIT do), as in the
@@ -1702,8 +1761,26 @@ impl Parser {
         // Chained query parts: a `WITH` projection boundary (which rebinds scope
         // to its carried columns) or a continuing `MATCH` (which extends the
         // working table from a carried variable). Loops until the tail clause.
+        //
+        // A write in between ends the plan so far: it is a stage, the write is the next one, and what follows is read from
+        // the rows they leave (`Plan::Staged`).
+        let mut stages: Vec<crate::ir::Stage> = Vec::new();
         loop {
-            if self.eat_kw("WITH") {
+            if let Plan::Staged(more) = plan {
+                // A `CALL` whose body writes.
+                stages.extend(more);
+                plan = Plan::Row;
+            }
+            if self.at_write() {
+                plan = self.settle_path(plan);
+                if stages.is_empty() || !matches!(plan, Plan::Row) {
+                    stages.push(crate::ir::Stage::Read(plan));
+                }
+                self.write_statement(&mut stages)?;
+                plan = Plan::Row;
+                // From here on there are rows to start from, as in a subquery body.
+                self.correlated = true;
+            } else if self.eat_kw("WITH") {
                 plan = self.with_clause(plan)?;
             } else if self.peek_kw("RETURN") && !self.no_next && self.scan_for_next() {
                 // `RETURN … NEXT …` (ISO statement composition): the RETURN is a
@@ -1732,10 +1809,11 @@ impl Parser {
                     plan = self.optional_match(plan)?;
                 }
             } else if self.eat_kw("MATCH") {
-                plan = self.match_continue(plan)?;
+                plan = self.match_step(Some(plan))?;
             } else if self.eat_kw("CALL") {
                 plan = self.call_inline(plan, false)?;
             } else if self.eat_kw("FOR") {
+                plan = self.settle_path(plan);
                 plan = self.for_clause(plan)?;
             } else if self.eat_kw("FILTER") {
                 // `FILTER [WHERE] <cond>` — the ISO standalone filtering statement: a
@@ -1748,261 +1826,31 @@ impl Parser {
                 break;
             }
         }
-        // Write tail: MATCH … (SET … | REMOVE …)+  — updates the bound nodes and
-        // returns no rows. Otherwise the read tail (RETURN …).
-        if self.peek_kw("SET")
-            || self.peek_kw("REMOVE")
-            || self.peek_kw("DELETE")
-            || self.peek_kw("DETACH")
-        {
-            let ops = self.set_ops()?;
-            // `MATCH … SET … RETURN …`: read-after-write. The RETURN projects over the
-            // SAME frontier the writes touched, seeded from `Row` and read against the
-            // mutated store (see `Plan::UpdateReturn`). Without a RETURN it is a plain
-            // Update yielding no rows.
-            if self.eat_kw("RETURN") {
-                let distinct = self.eat_kw("DISTINCT");
-                let items = self.return_items()?;
-                let tail = self.project_and_page(Plan::Row, distinct, items)?;
-                return Ok(Plan::UpdateReturn {
-                    input: Box::new(plan),
-                    ops,
-                    tail: Box::new(tail),
-                });
-            }
-            return Ok(Plan::Update {
-                input: Box::new(plan),
-                ops,
+        if self.eat_kw("FINISH") {
+            // What the reads before it find is not asked for.
+            return Ok(if stages.is_empty() {
+                Plan::Row
+                    .project(Vec::new())
+                    .order_page(Vec::new(), None, Some(0))
+            } else {
+                Plan::Staged(stages)
             });
         }
-        // A row-driven INSERT tail: `FOR … INSERT (…)` (or `MATCH … INSERT (…)`) —
-        // create the templated nodes/edges once per input row, evaluating each
-        // property EXPRESSION against that row (so `FOR x IN […] INSERT (:N {v: x})`
-        // reads the unwound `x`). The bare top-level `INSERT` (constant literals, no
-        // input) stays on the `insert()` path in `query()`.
-        if self.eat_kw("INSERT") {
-            return self.insert_from(plan);
-        }
         if !self.eat_kw("RETURN") {
-            return Err("expected RETURN, SET, REMOVE, WITH, INSERT, or MATCH".into());
+            if !stages.is_empty() {
+                // A statement that writes may end without a RETURN.
+                return Ok(Plan::Staged(stages));
+            }
+            return Err("expected RETURN, SET, REMOVE, WITH, INSERT, MATCH, or FINISH".into());
         }
         let distinct = self.eat_kw("DISTINCT");
         let items = self.return_items()?;
-        self.project_and_page(plan, distinct, items)
-    }
-
-    /// Given an already-parsed projection `items` (a RETURN or SELECT list), build
-    /// the projection/aggregation over `plan`, then parse and apply an optional
-    /// trailing `ORDER BY` (over output aliases or binding expressions, via hidden
-    /// columns) and `OFFSET`/`SKIP`/`LIMIT` paging, plus `DISTINCT`. Shared by the
-    /// `RETURN` tail and `SELECT … FROM MATCH …`.
-    fn project_and_page(
-        &mut self,
-        plan: Plan,
-        distinct: bool,
-        mut items: Vec<RetItem>,
-    ) -> Result<Plan, String> {
-        // An explicit `GROUP BY <keys>` after the RETURN list (`RETURN u.n AS a,
-        // count(*) AS c GROUP BY u.n ORDER BY a`) names the grouping keys. The
-        // non-aggregate RETURN items already ARE the implicit grouping keys, so —
-        // matching the SELECT path, which consumes GROUP BY before calling here —
-        // parse it (for syntax + scope) and let the ordinary aggregate path group.
-        // (On the SELECT path GROUP BY is already gone, so this is a no-op there.)
-        let mut group_by_present = false;
-        let mut group_exprs: Vec<Expr> = Vec::new();
-        if self.eat_kw("GROUP") {
-            if !self.eat_kw("BY") {
-                return Err("expected BY after GROUP".into());
-            }
-            loop {
-                group_exprs.push(self.expr()?);
-                group_by_present = true;
-                if !self.eat(&Tok::Comma) {
-                    break;
-                }
-            }
+        let plan = self.project_and_page(plan, distinct, &items, false)?;
+        if stages.is_empty() {
+            return Ok(plan);
         }
-        let visible: Vec<String> = items.iter().map(RetItem::name).collect();
-        let has_agg = items.iter().any(|it| matches!(it, RetItem::Agg(_)));
-        let has_agg_expr = items.iter().any(|it| matches!(it, RetItem::AggExpr { .. }));
-        // A GROUP BY key that is NOT already a visible non-aggregate output item is a
-        // HIDDEN grouping key: it widens the grouping (`RETURN count(*) GROUP BY
-        // e.dept` = one row per dept) without appearing in the output. Appended as a
-        // hidden Key item so the aggregate groups on it, then dropped by a final
-        // schema-aware projection. (Only for the simple-aggregate shape; an
-        // aggregate-expression projection already re-projects in item order.)
-        let visible_key_exprs: Vec<Expr> = items
-            .iter()
-            .filter_map(|it| match it {
-                RetItem::Key(_, e) => Some(e.clone()),
-                _ => None,
-            })
-            .collect();
-        let mut extra_group: Vec<(String, Expr)> = Vec::new();
-        if has_agg && !has_agg_expr {
-            for ge in &group_exprs {
-                if !visible_key_exprs.iter().any(|k| expr_eq(k, ge)) {
-                    let name = format!("__gk{}", extra_group.len());
-                    extra_group.push((name, ge.clone()));
-                }
-            }
-        }
-        for (name, e) in &extra_group {
-            items.push(RetItem::Key(name.clone(), e.clone()));
-        }
-        // A simple aggregate's plan schema is `[keys… , aggs…]` (see `apply_items`), which
-        // is NOT the RETURN item order when an aggregate precedes a key (`RETURN count(*) AS
-        // c, n.k AS g`). It ALWAYS needs the final reorder-to-visible-order projection, not
-        // only when there are extra (hidden) group keys to drop.
-        let needs_schema_proj = (has_agg && !has_agg_expr) || !extra_group.is_empty();
-        // `GROUP BY <keys>` with NO aggregate is DISTINCT over the projection (the
-        // returned items ARE the keys), matching the TS engine.
-        let group_distinct = group_by_present && !has_agg;
-        // When grouping, the non-aggregate items are the group keys; they occupy the
-        // FIRST columns of the aggregate output (keys before aggregates), so an
-        // `ORDER BY` over a group-key EXPRESSION (`ORDER BY s.name`) maps to that
-        // column even though the bindings are gone.
-        let key_slots: Vec<(Expr, usize)> = items
-            .iter()
-            .filter_map(|it| match it {
-                RetItem::Key(_, e) => Some(e.clone()),
-                RetItem::Agg(_) | RetItem::AggExpr { .. } => None,
-            })
-            .enumerate()
-            .map(|(i, e)| (e, i))
-            .collect();
-
-        // The column each visible output name occupies in the plan's schema. For a
-        // simple aggregate the schema is `[keys… , aggs…]` in item order, NOT the
-        // RETURN order, so an ORDER-BY alias must resolve to the true column (an agg
-        // sits after every key). For non-aggregate / aggregate-expression plans the
-        // columns already match the visible order.
-        let visible_cols: Vec<usize> = if has_agg && !has_agg_expr {
-            let mut schema: Vec<String> = Vec::new();
-            for it in &items {
-                if let RetItem::Key(n, _) = it {
-                    schema.push(n.clone());
-                }
-            }
-            for it in &items {
-                if let RetItem::Agg(a) = it {
-                    schema.push(a.name.clone());
-                }
-            }
-            visible
-                .iter()
-                .map(|n| schema.iter().position(|s| s == n).unwrap_or(0))
-                .collect()
-        } else {
-            (0..visible.len()).collect()
-        };
-
-        // ORDER BY: a key that is a visible output alias sorts by that column; a key
-        // that is an EXPRESSION over the bindings (`ORDER BY n.age`, `a.x + a.y`) is
-        // projected as a HIDDEN column here, sorted on, then dropped by a final
-        // projection — so ORDER BY is not limited to the returned columns.
-        let mut hidden: Vec<(String, Expr)> = Vec::new();
-        let keys = if self.eat_kw("ORDER") {
-            if !self.eat_kw("BY") {
-                return Err("expected BY after ORDER".into());
-            }
-            // An ORDER-BY *expression* may reference an output alias by name inside a
-            // larger expression (`ORDER BY (LET x = a IN x END)`, where `a` is a
-            // RETURN alias). Expose the non-aggregate aliases' defining expressions as
-            // LET-style locals for the duration of the sort-key parse, so a bare alias
-            // name inlines to its definition (evaluated over the bindings), then remove
-            // them. (A bare top-level alias still takes the visible-column fast path.)
-            let let_base = self.lets.len();
-            if !has_agg {
-                for it in &items {
-                    if let RetItem::Key(name, e) = it {
-                        // Do NOT shadow a bound graph variable that is projected bare
-                        // (`RETURN a … ORDER BY a.name`): `a.name` must read the node's
-                        // property from the binding scope, and bare `ORDER BY a` already
-                        // takes the visible-column fast path in `order_keys`. Inlining `a`
-                        // here would resolve it to its output column and orphan the
-                        // trailing `.name`. Only inline aliases that are NOT graph vars
-                        // (computed expressions like `RETURN u.n AS a … ORDER BY a * 2`).
-                        if !self.scope.contains_key(name) {
-                            self.lets.push((name.clone(), e.clone()));
-                        }
-                    }
-                }
-            }
-            let ks = self.order_keys(&visible, &visible_cols, has_agg, &key_slots, &mut hidden)?;
-            self.lets.truncate(let_base);
-            ks
-        } else {
-            Vec::new()
-        };
-        for (name, e) in &hidden {
-            items.push(RetItem::Key(name.clone(), e.clone()));
-        }
-
-        let (mut plan, _all_names) = apply_items(plan, &items);
-        if distinct {
-            if !hidden.is_empty() {
-                return Err(
-                    "ORDER BY an expression together with DISTINCT is not supported; \
-                     project the sort key and ORDER BY its alias"
-                        .into(),
-                );
-            }
-            plan = plan.distinct();
-        } else if group_distinct && hidden.is_empty() {
-            plan = plan.distinct();
-        }
-        // `OFFSET` is the ISO spelling of `SKIP` — a synonym here (the TS engine accepts both).
-        let skip = if self.eat_kw("SKIP") || self.eat_kw("OFFSET") {
-            Some(self.usize_lit()?)
-        } else {
-            None
-        };
-        let limit = if self.eat_kw("LIMIT") {
-            Some(self.usize_lit()?)
-        } else {
-            None
-        };
-        if !keys.is_empty() || skip.is_some() || limit.is_some() {
-            plan = plan.order_page(keys, skip, limit);
-        }
-        // Drop the hidden columns (ORDER-BY sort keys and/or non-returned GROUP BY
-        // keys), restoring exactly the visible outputs. When extra group keys were
-        // added the aggregate schema is `[keys… , aggs…]` in item order — not the
-        // RETURN order — so map each visible name to its true column; otherwise the
-        // projection produced columns in visible order already.
-        if needs_schema_proj {
-            let mut schema: Vec<String> = Vec::new();
-            for it in &items {
-                if let RetItem::Key(n, _) = it {
-                    schema.push(n.clone());
-                }
-            }
-            for it in &items {
-                if let RetItem::Agg(a) = it {
-                    schema.push(a.name.clone());
-                }
-            }
-            let proj = visible
-                .iter()
-                .map(|n| {
-                    let col = schema
-                        .iter()
-                        .position(|s| s == n)
-                        .expect("a visible output name must exist in the aggregate schema");
-                    (n.clone(), Expr::Slot(col))
-                })
-                .collect();
-            plan = plan.project(proj);
-        } else if !hidden.is_empty() {
-            let proj = visible
-                .iter()
-                .enumerate()
-                .map(|(i, n)| (n.clone(), Expr::Slot(i)))
-                .collect();
-            plan = plan.project(proj);
-        }
-        Ok(plan)
+        stages.push(crate::ir::Stage::Read(plan));
+        Ok(Plan::Staged(stages))
     }
 
     /// Scan forward from the cursor for a bracket-depth-0 `FROM` — the boundary
@@ -2037,6 +1885,8 @@ impl Parser {
         while let Some(t) = self.toks.get(i) {
             match t {
                 Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                // The end of the body this RETURN is in.
+                Tok::RBrace if depth == 0 => return false,
                 Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
                 Tok::Ident(s) if depth == 0 && s.eq_ignore_ascii_case("NEXT") => return true,
                 Tok::Ident(s) if depth == 0 && s.eq_ignore_ascii_case("UNION") => return false,
@@ -2067,7 +1917,8 @@ impl Parser {
                 break;
             }
         }
-        let (plan, out_names) = apply_items(plan, &items);
+        self.move_kinds(&items);
+        let (plan, out_names) = apply_items(plan, &items)?;
         self.scope = out_names
             .iter()
             .enumerate()
@@ -2098,7 +1949,7 @@ impl Parser {
             if !self.eat_kw("MATCH") {
                 return Err("expected MATCH after FROM in a SELECT".into());
             }
-            let plan = self.match_body()?;
+            let plan = self.match_step(None)?;
             let after_match = self.pos;
             // Rewind to parse the items against the now-populated binding scope.
             self.pos = items_start;
@@ -2115,50 +1966,19 @@ impl Parser {
             let items = self.return_items()?;
             (Plan::Row, items)
         };
-        // GROUP BY keys (expressions over the input bindings).
-        let mut group_keys: Vec<Expr> = Vec::new();
-        if self.eat_kw("GROUP") {
-            if !self.eat_kw("BY") {
-                return Err("expected BY after GROUP".into());
-            }
-            loop {
-                group_keys.push(self.expr()?);
-                if !self.eat(&Tok::Comma) {
-                    break;
-                }
-            }
-        }
-        // A HAVING clause needs the explicit aggregate pipeline; without it the
-        // non-aggregated SELECT items are already the implicit grouping keys, so the
-        // ordinary projection path handles GROUP BY (which was consumed above).
-        if self.peek_kw("HAVING") {
-            return self.select_with_having(plan, distinct, items, group_keys);
-        }
-        self.project_and_page(plan, distinct, items)
+        self.project_and_page(plan, distinct, &items, true)
     }
 
     /// Parse and hoist an aggregate call encountered in a HAVING predicate: `func`
     /// is its `AggFn` (its name is already consumed; `(` is next). Records the `Agg`
     /// in `having_aggs` and returns a `Slot` into the post-aggregation schema.
     fn hoist_having_agg(&mut self, func: AggFn) -> Result<Expr, String> {
-        self.expect(&Tok::LParen)?;
-        let (arg, distinct, frac) = if self.eat(&Tok::Star) {
-            self.expect(&Tok::RParen)?;
-            (None, false, None)
-        } else {
-            let distinct = self.eat_kw("DISTINCT");
-            let a = self.expr()?;
-            let frac = if self.eat(&Tok::Comma) {
-                match self.expr()? {
-                    Expr::Lit(Value::Num(f)) => Some(f),
-                    _ => return Err("percentile fraction must be a numeric constant".into()),
-                }
-            } else {
-                None
-            };
-            self.expect(&Tok::RParen)?;
-            (Some(a), distinct, frac)
-        };
+        self.pos -= 1; // `aggregate_call` takes the name too
+                       // No aggregate inside an aggregate.
+        let outer = self.having_aggs.take();
+        let call = self.aggregate_call();
+        self.having_aggs = outer;
+        let (arg, distinct, frac) = call?;
         let aggs = self.having_aggs.as_mut().expect("in HAVING");
         let idx = aggs.len();
         aggs.push(crate::ir::Agg {
@@ -2171,116 +1991,8 @@ impl Parser {
             numeric_only: false,
             empty_no_row: false,
         });
-        Ok(Expr::Slot(self.having_base + idx))
-    }
-
-    /// `SELECT items FROM MATCH … GROUP BY g HAVING h [ORDER BY] [paging]` — the
-    /// grouped/HAVING form. Aggregates in the SELECT list and (hoisted) in HAVING
-    /// share one `Aggregate` over the group keys; HAVING then filters the grouped
-    /// rows (a group-key reference in HAVING is rewritten to its key column, an
-    /// aggregate to its output column), and the SELECT items project in item order —
-    /// dropping any HAVING-only aggregate column.
-    fn select_with_having(
-        &mut self,
-        plan: Plan,
-        distinct: bool,
-        items: Vec<RetItem>,
-        group_keys: Vec<Expr>,
-    ) -> Result<Plan, String> {
-        // Split the SELECT list into key (non-aggregate) items and aggregate items.
-        let select_keys: Vec<(String, Expr)> = items
-            .iter()
-            .filter_map(|it| match it {
-                RetItem::Key(n, e) => Some((n.clone(), e.clone())),
-                RetItem::Agg(_) | RetItem::AggExpr { .. } => None,
-            })
-            .collect();
-        let select_aggs: Vec<crate::ir::Agg> = items
-            .iter()
-            .filter_map(|it| match it {
-                RetItem::Agg(a) => Some(a.clone()),
-                RetItem::Key(..) | RetItem::AggExpr { .. } => None,
-            })
-            .collect();
-        // Grouping keys: the SELECT non-aggregate items, plus any GROUP BY expression
-        // not already among them (matched structurally).
-        let mut keys: Vec<(String, Expr)> = select_keys.clone();
-        for gk in &group_keys {
-            if !keys.iter().any(|(_, e)| expr_eq(e, gk)) {
-                keys.push((format!("__gk{}", keys.len()), gk.clone()));
-            }
-        }
-        // Parse HAVING with aggregate hoisting active. Aggregates land after the
-        // keys and the SELECT-list aggregates in the post-aggregation schema.
-        self.eat_kw("HAVING");
-        self.having_base = keys.len() + select_aggs.len();
-        self.having_aggs = Some(Vec::new());
-        let having_raw = self.bool_pred()?;
-        let having_aggs = self.having_aggs.take().expect("in HAVING");
-        // A group-key reference in HAVING (`n.age >= 35`) reads the key column, not
-        // the input property — rewrite it to the key's post-aggregation slot.
-        let having = rewrite_group_keys(having_raw, &keys);
-
-        let mut aggs = select_aggs.clone();
-        aggs.extend(having_aggs);
-        let mut p = plan.aggregate(keys.clone(), aggs).filter(having);
-
-        // Project the SELECT items in ITEM order onto the post-aggregation schema
-        // (`[keys…, select_aggs…, having_aggs…]`), dropping the HAVING-only columns.
-        let mut proj: Vec<(String, Expr)> = Vec::with_capacity(items.len());
-        for it in &items {
-            match it {
-                RetItem::Key(name, e) => {
-                    let ki = keys
-                        .iter()
-                        .position(|(_, ke)| expr_eq(ke, e))
-                        .ok_or("a SELECT item is neither an aggregate nor a group key")?;
-                    proj.push((name.clone(), Expr::Slot(ki)));
-                }
-                RetItem::Agg(a) => {
-                    let ai = select_aggs
-                        .iter()
-                        .position(|sa| sa.name == a.name)
-                        .expect("select agg");
-                    proj.push((a.name.clone(), Expr::Slot(keys.len() + ai)));
-                }
-                RetItem::AggExpr { .. } => {
-                    return Err(
-                        "an aggregate expression in a SELECT with GROUP BY/HAVING is not \
-                         supported"
-                            .into(),
-                    )
-                }
-            }
-        }
-        let out_names: Vec<String> = proj.iter().map(|(n, _)| n.clone()).collect();
-        p = p.project(proj);
-        if distinct {
-            p = p.distinct();
-        }
-        // ORDER BY (over the output aliases) and paging.
-        let sort_keys = if self.eat_kw("ORDER") {
-            if !self.eat_kw("BY") {
-                return Err("expected BY after ORDER".into());
-            }
-            self.sort_keys(&out_names)?
-        } else {
-            Vec::new()
-        };
-        let skip = if self.eat_kw("OFFSET") || self.eat_kw("SKIP") {
-            Some(self.usize_lit()?)
-        } else {
-            None
-        };
-        let limit = if self.eat_kw("LIMIT") {
-            Some(self.usize_lit()?)
-        } else {
-            None
-        };
-        if !sort_keys.is_empty() || skip.is_some() || limit.is_some() {
-            p = p.order_page(sort_keys, skip, limit);
-        }
-        Ok(p)
+        let hoisted = Expr::Slot(self.having_base + idx);
+        self.field_chain(hoisted)
     }
 
     /// Parse a shortest-path SELECTOR if one is present: `ANY SHORTEST` → Any,
@@ -2305,6 +2017,9 @@ impl Parser {
         }
         if self.eat_kw("SHORTEST") {
             let k = self.usize_lit()?;
+            if k == 0 {
+                return Err("SHORTEST k requires k >= 1".into());
+            }
             let group = self.eat_kw("GROUP") || self.eat_kw("GROUPS");
             return match k {
                 1 if group => Ok(Some(ShortestSelector::All)),
@@ -2326,9 +2041,14 @@ impl Parser {
         selector: crate::ir::ShortestSelector,
     ) -> Result<(Plan, HashMap<String, usize>, usize), String> {
         let mut scope: HashMap<String, usize> = HashMap::new();
-        let (va, la, va_props, va_where, _va_le) = self.node_plain()?;
+        let (va, la, va_props, va_where, va_le, va_exprs) = self.node()?;
         if let Some(v) = &va {
             scope.insert(v.clone(), 0);
+        }
+        if self.peek() == Some(&Tok::LParen) {
+            return Err(
+                "E_NOT_IMPLEMENTED: a shortest path over a repeated sub-path `((…)…){n,m}` is not supported yet".into(),
+            );
         }
         let rel = self.rel(false)?;
         // `*` → min 0 unbounded, `+` → min 1 unbounded, `{n,m}` → a bounded hop range.
@@ -2341,38 +2061,32 @@ impl Parser {
         } else {
             return Err("a shortest path requires a `*`, `+`, or `{n,m}` quantifier".into());
         };
-        let (vb, lb, vb_props, vb_where, vb_le) = self.node_plain()?;
-        // A per-hop edge `WHERE` (`-[e:R WHERE e.w > 5]->*`) filters which edges the
-        // path may traverse — parse it against a SCALAR mini-scope (the edge at slot
+        if rel.var.as_ref().is_some_and(|v| self.read_later(v)) {
+            return Err(
+                "E_NOT_IMPLEMENTED: reading the edge variable of a shortest path is not supported yet; name the path \
+                 and use `edges(p)`"
+                    .into(),
+            );
+        }
+        let (vb, lb, vb_props, vb_where, vb_le, vb_exprs) = self.node()?;
+        // A per-hop edge condition (`-[e:R WHERE e.w > 5]->*`) filters which edges the
+        // path may traverse — parsed against a SCALAR mini-scope (the edge at slot
         // 0), independent of the outer bindings, since it is evaluated per edge.
-        let edge_pred = if let Some(r) = rel.where_range {
-            let Some(evar) = rel.var.clone() else {
-                return Err(
-                    "a per-hop edge WHERE on a shortest path needs an edge variable".into(),
-                );
-            };
-            let saved_scope = std::mem::take(&mut self.scope);
-            let saved_slots = self.slots;
-            self.scope = HashMap::from([(evar, 0usize)]);
-            self.slots = 1;
-            let pred = self.parse_captured_pred(r)?;
-            self.scope = saved_scope;
-            self.slots = saved_slots;
-            Some(Box::new(pred))
-        } else {
-            None
-        };
+        let edge_pred = self.edge_pred_from_rel(&rel, &scope)?.map(Box::new);
         // Seed node: label + inline props + an inline `WHERE` seed the scan (slot 0). The
         // source predicate (ISO element-pattern predicate `(a WHERE …)`) is a plain filter
         // on the seed — resolved against the seed's scope (`a` at slot 0).
         let mut plan = node_prop_filters(Plan::Scan { label: la }, 0, va_props);
         if let Some(r) = va_where {
-            let saved = std::mem::replace(&mut self.scope, scope.clone());
-            let pred = self.parse_captured_pred(r)?;
-            self.scope = saved;
-            plan = plan.filter(pred);
+            plan = self.apply_inline_where(plan, r, &scope, 1)?;
         }
-        plan = plan.shortest_path(0, rel.dir, &rel.etypes, min, max, selector, edge_pred);
+        plan = self.apply_prop_exprs(plan, 0, va_exprs, &scope, 1)?;
+        if let Some(le) = va_le {
+            plan = plan.filter(lower_label_expr(&le, 0));
+        }
+        plan = self.walk_over(plan, 1, 1, |input| {
+            input.shortest_path(0, rel.dir, &rel.etypes, min, max, selector, edge_pred)
+        })?;
         // Endpoint node at slot 1: inline props AND its LABEL filter it. The label used to be
         // dropped here — the comment said "its label is ignored (as for any landing node in
         // this subset)" — which made `MATCH ANY SHORTEST (a:P)-[:E]->{1,3}(b:P)` return every
@@ -2407,42 +2121,10 @@ impl Parser {
         // An inline `WHERE` on the endpoint node — a plain filter on slot 1, resolved
         // against the scope now holding both `a` (0) and the endpoint var (1).
         if let Some(r) = vb_where {
-            let saved = std::mem::replace(&mut self.scope, scope.clone());
-            let pred = self.parse_captured_pred(r)?;
-            self.scope = saved;
-            plan = plan.filter(pred);
+            plan = self.apply_inline_where(plan, r, &scope, 2)?;
         }
+        plan = self.apply_prop_exprs(plan, 1, vb_exprs, &scope, 2)?;
         Ok((plan, scope, 2))
-    }
-
-    // sort keys := name [ASC|DESC] ( ',' name [ASC|DESC] )*
-    // Each `name` is an OUTPUT column (by alias); it maps to that output slot.
-    /// The ORDER BY of a SELECT with GROUP BY / HAVING, whose rows are the output columns only.
-    fn sort_keys(&mut self, out_names: &[String]) -> Result<Vec<crate::ir::SortKey>, String> {
-        let mut keys = Vec::new();
-        loop {
-            let name = self.var("a variable")?;
-            let slot = out_names
-                .iter()
-                .position(|n| n == &name)
-                .ok_or_else(|| format!("ORDER BY `{name}` is not an output column"))?;
-            let descending = if self.eat_kw("DESC") {
-                true
-            } else {
-                self.eat_kw("ASC");
-                false
-            };
-            let nulls_first = self.parse_nulls_order()?;
-            keys.push(crate::ir::SortKey {
-                expr: Expr::Slot(slot),
-                descending,
-                nulls_first,
-            });
-            if !self.eat(&Tok::Comma) {
-                break;
-            }
-        }
-        Ok(keys)
     }
 
     /// Parse an optional `NULLS FIRST|LAST` after a sort key's ASC/DESC. The default
@@ -2475,79 +2157,6 @@ impl Parser {
                 self.eat_kw("ASC");
                 false
             };
-            let nulls_first = self.parse_nulls_order()?;
-            keys.push(crate::ir::SortKey {
-                expr,
-                descending,
-                nulls_first,
-            });
-            if !self.eat(&Tok::Comma) {
-                break;
-            }
-        }
-        Ok(keys)
-    }
-
-    /// Parse the ORDER BY key list. Each key is either a bare VISIBLE output alias
-    /// (→ sort by that column) or an EXPRESSION over the bindings, which is appended
-    /// to `hidden` (projected as a temporary column) and sorted on. An expression key
-    /// is rejected when the projection aggregates (the bindings are gone by then).
-    fn order_keys(
-        &mut self,
-        visible: &[String],
-        visible_cols: &[usize],
-        has_agg: bool,
-        key_slots: &[(Expr, usize)],
-        hidden: &mut Vec<(String, Expr)>,
-    ) -> Result<Vec<crate::ir::SortKey>, String> {
-        // Is the next token a bare visible alias — an ident naming a visible column,
-        // followed by a sort TERMINATOR (comma / ASC / DESC / SKIP / LIMIT / end)?
-        // `n.age` is NOT (the `.` continues an expression), so it falls to `expr()`.
-        let terminator = |t: Option<&Tok>| {
-            matches!(t, None | Some(Tok::Comma))
-                || matches!(t, Some(Tok::Ident(s))
-                    if ["DESC", "ASC", "SKIP", "OFFSET", "LIMIT", "NULLS"].iter().any(|k| s.eq_ignore_ascii_case(k)))
-        };
-        let mut keys = Vec::new();
-        loop {
-            let alias = match self.peek() {
-                Some(Tok::Ident(name) | Tok::Quoted(name)) => visible
-                    .iter()
-                    .position(|n| n == name)
-                    .filter(|_| terminator(self.toks.get(self.pos + 1)))
-                    .map(|i| visible_cols[i]),
-                _ => None,
-            };
-            let expr = if let Some(slot) = alias {
-                self.bump();
-                Expr::Slot(slot)
-            } else {
-                let e = self.expr()?;
-                // ORDER BY an expression that IS a projected item's expression
-                // (`RETURN u.n AS a … ORDER BY u.n`) sorts by that OUTPUT column, not
-                // a hidden one — so it composes with DISTINCT (a hidden sort column
-                // would change the DISTINCT row) and, under aggregation, references a
-                // group key. Falls through to a hidden column only for a genuinely
-                // new expression, which DISTINCT then rejects below.
-                if let Some((_, slot)) = key_slots.iter().find(|(ke, _)| expr_eq(ke, &e)) {
-                    Expr::Slot(*slot)
-                } else if has_agg {
-                    return Err("ORDER BY with aggregation must reference an output \
-                                column alias or a group key"
-                        .into());
-                } else {
-                    let slot = visible.len() + hidden.len();
-                    hidden.push((format!("__order{}", hidden.len()), e));
-                    Expr::Slot(slot)
-                }
-            };
-            let descending = if self.eat_kw("DESC") {
-                true
-            } else {
-                self.eat_kw("ASC"); // optional, default ascending
-                false
-            };
-            // `NULLS FIRST|LAST` overrides the default (nulls last, both directions).
             let nulls_first = self.parse_nulls_order()?;
             keys.push(crate::ir::SortKey {
                 expr,
@@ -2781,73 +2390,6 @@ impl Parser {
         Ok(out)
     }
 
-    // set_ops := ( SET assign (',' assign)* | REMOVE ref (',' ref)* )+
-    // assign  := var '.' key '=' expr        ref := var '.' key
-    // Interleaved SET/REMOVE clauses accumulate in order (later writes win).
-    fn set_ops(&mut self) -> Result<Vec<crate::ir::SetOp>, String> {
-        let mut ops = Vec::new();
-        loop {
-            if self.eat_kw("SET") {
-                loop {
-                    // `SET n:Label` / `SET n IS Label` mutates the label set;
-                    // `SET n.key = expr` mutates a property.
-                    let (slot, label) = self.slot_label()?;
-                    if let Some(label) = label {
-                        ops.push(crate::ir::SetOp::AddLabel { slot, label });
-                    } else {
-                        self.expect(&Tok::Dot)?;
-                        let key = self.member_name()?;
-                        self.expect(&Tok::Eq)?;
-                        let value = self.expr()?;
-                        ops.push(crate::ir::SetOp::Set { slot, key, value });
-                    }
-                    if !self.eat(&Tok::Comma) {
-                        break;
-                    }
-                }
-            } else if self.eat_kw("REMOVE") {
-                loop {
-                    // `REMOVE n:Label` / `REMOVE n IS Label` vs `REMOVE n.key`.
-                    let (slot, label) = self.slot_label()?;
-                    if let Some(label) = label {
-                        ops.push(crate::ir::SetOp::RemoveLabel { slot, label });
-                    } else {
-                        self.expect(&Tok::Dot)?;
-                        let key = self.member_name()?;
-                        ops.push(crate::ir::SetOp::Remove { slot, key });
-                    }
-                    if !self.eat(&Tok::Comma) {
-                        break;
-                    }
-                }
-            } else if self.peek_kw("DETACH") || self.peek_kw("DELETE") {
-                // DELETE var[, var] / DETACH DELETE var[, var]. Each var names a bound
-                // element (node or edge). DETACH also removes a node's edges.
-                let detach = self.eat_kw("DETACH");
-                if !self.eat_kw("DELETE") {
-                    return Err("expected DELETE after DETACH".into());
-                }
-                loop {
-                    let var = self.var("a variable")?;
-                    let slot = *self
-                        .scope
-                        .get(&var)
-                        .ok_or_else(|| format!("unknown variable `{var}`"))?;
-                    ops.push(crate::ir::SetOp::Delete { slot, detach });
-                    if !self.eat(&Tok::Comma) {
-                        break;
-                    }
-                }
-            } else {
-                break;
-            }
-        }
-        if ops.is_empty() {
-            return Err("expected SET, REMOVE, or DELETE".into());
-        }
-        Ok(ops)
-    }
-
     // Read a bound variable and its slot; if a `:Label` / `IS Label` follows,
     // consume the label and return it (`Some`) — the caller emits a label op.
     // Otherwise the next token is a `.key` the caller reads (`None`).
@@ -2937,28 +2479,7 @@ impl Parser {
         })
     }
 
-    /// A row-driven INSERT (`FOR … INSERT (…)` / `MATCH … INSERT (…)`): parse the
-    /// comma-separated node/edge templates — each property is an EXPRESSION over the
-    /// input row's scope — and wrap `input` in a `Plan::InsertFrom`.
-    fn insert_from(&mut self, input: Plan) -> Result<Plan, String> {
-        let mut nodes: Vec<crate::ir::InsertNodeExpr> = Vec::new();
-        let mut edges: Vec<crate::ir::InsertEdgeExpr> = Vec::new();
-        let mut var_to_idx: HashMap<String, usize> = HashMap::new();
-        loop {
-            self.insert_path_expr(&mut nodes, &mut edges, &mut var_to_idx)?;
-            if !self.eat(&Tok::Comma) {
-                break;
-            }
-        }
-        Ok(Plan::InsertFrom {
-            input: Box::new(input),
-            nodes,
-            edges,
-        })
-    }
-
-    /// One `(a)-[:R]->(b)…` path of a row-driven INSERT (see `insert_from`). Mirrors
-    /// `insert_path` but produces expression-valued templates.
+    /// One `(a)-[:R]->(b)…` path of a lone `INSERT` (see `gql::writes` for one among other statements).
     fn insert_path_expr(
         &mut self,
         nodes: &mut Vec<crate::ir::InsertNodeExpr>,
@@ -2989,12 +2510,16 @@ impl Parser {
             // Literal inline props lift to `Expr::Lit`; captured expression props
             // (`{w: date('…'), n: a.n}`) are already `Expr`. Together they form the
             // edge template, evaluated per row (a constant folds once).
-            let props = rel
+            let props: Vec<(String, Expr)> = rel
                 .props
                 .into_iter()
                 .map(|(k, v)| (k, Expr::Lit(v)))
                 .chain(rel.prop_exprs)
                 .collect();
+            crate::store::validate_label(&etype)?;
+            for (k, _) in &props {
+                crate::store::validate_prop_key(k)?;
+            }
             edges.push(crate::ir::InsertEdgeExpr {
                 from,
                 to,
@@ -3032,6 +2557,9 @@ impl Parser {
         } else {
             Vec::new()
         };
+        for label in &labels {
+            crate::store::validate_label(label)?;
+        }
         self.expect(&Tok::RParen)?;
         if let Some(v) = &var {
             if let Some(&idx) = var_to_idx.get(v) {
@@ -3073,12 +2601,7 @@ impl Parser {
     /// expressions resolve against the CURRENT scope (the FOR/MATCH bindings).
     fn insert_expr_props(&mut self) -> Result<Vec<(String, Expr)>, String> {
         let (lits, exprs) = self.props()?;
-        let mut out: Vec<(String, Expr)> =
-            lits.into_iter().map(|(k, v)| (k, Expr::Lit(v))).collect();
-        for (k, range) in exprs {
-            out.push((k, self.parse_captured_where(range)?));
-        }
-        Ok(out)
+        self.written_props(lits, exprs)
     }
 
     // props := '{' [ key ':' literal ( ',' key ':' literal )* ] '}'
@@ -3111,20 +2634,23 @@ impl Parser {
     /// predicate expression, with `self.scope` already carrying the element's
     /// binding. Restores the cursor afterward so pattern parsing continues where
     /// it left off.
-    /// Does a captured predicate's token span mention a variable that is in the OUTER scope and
-    /// not among `own` (the pattern's own bindings)?
+    /// Does a captured condition mention a name that is not among `own` (the pattern's bindings so far) but is bound
+    /// before this pattern, or by an element after the condition?
     ///
-    /// Used to decide WHERE such a predicate can be applied. One reading only its own variables
-    /// filters the pattern's seed, which prunes before the expansion; one that also reads an
-    /// outer variable spans two slot spaces and can only be evaluated after the join.
+    /// Used to decide WHERE such a condition can be applied. One reading only its own variables filters right there,
+    /// which prunes before the next hop; any other can only be evaluated once every name it reads is bound.
     ///
-    /// Scanning tokens rather than parsing is deliberate: the span cannot be parsed against
-    /// either scope until the decision is made. A property NAME is also an `Ident`, so
-    /// `(b WHERE b.a = 1)` with an outer variable called `a` reports true and takes the
-    /// after-join route — slower, never wrong. The error is one-sided by construction.
+    /// Scanning tokens rather than parsing is deliberate: the span cannot be parsed until the decision is made. A map
+    /// key or a function argument can look like a variable, and then the condition is applied later than it had to be:
+    /// slower, never wrong. The error is one-sided by construction.
     fn captured_reads_outer(&self, range: (usize, usize), own: &HashMap<String, usize>) -> bool {
-        self.toks[range.0..range.1].iter().any(|t| match t {
-            Tok::Ident(n) | Tok::Quoted(n) => !own.contains_key(n) && self.scope.contains_key(n),
+        (range.0..range.1).any(|i| match &self.toks[i] {
+            Tok::Ident(n) | Tok::Quoted(n) => {
+                self.names(i, n)
+                    && !own.contains_key(n)
+                    && (self.scope.contains_key(n)
+                        || self.bound_later(n, self.late_from.unwrap_or(range.1)))
+            }
             _ => false,
         })
     }
@@ -3235,13 +2761,14 @@ impl Parser {
         slot: usize,
         exprs: PropExprs,
         scope: &HashMap<String, usize>,
+        slots: usize,
     ) -> Result<Plan, String> {
         for (key, value) in exprs {
             if self.reads_earlier_variable(value, scope) {
                 self.hold(LateCond::Prop { slot, key, value });
                 continue;
             }
-            let val = self.in_scope_of(scope, |p| p.parse_captured_where(value))?;
+            let val = self.in_scope_of(scope, slots, |p| p.parse_captured_where(value))?;
             plan = plan.filter(prop_eq(slot, key, val));
         }
         Ok(plan)
@@ -3253,26 +2780,124 @@ impl Parser {
         plan: Plan,
         range: (usize, usize),
         scope: &HashMap<String, usize>,
+        slots: usize,
     ) -> Result<Plan, String> {
         if self.reads_earlier_variable(range, scope) {
             self.hold(LateCond::Where(range));
             return Ok(plan);
         }
-        let pred = self.in_scope_of(scope, |p| p.parse_captured_pred(range))?;
+        let pred = self.in_scope_of(scope, slots, |p| p.parse_captured_pred(range))?;
         Ok(plan.filter(pred))
     }
 
-    /// Run `f` with `scope` as the parser's scope, then put the caller's back. Leaving the pattern's scope behind made
-    /// `match_continue` join the wrong slots (items 157 and 3778).
+    /// Run `f` with `scope` and its width `slots` as the parser's, then put the caller's back. Leaving the pattern's
+    /// scope behind made a second `MATCH` join the wrong slots (items 157 and 3778); leaving the caller's width gave a
+    /// subquery inside an inline condition the wrong columns (item 3779).
     fn in_scope_of<T>(
         &mut self,
         scope: &HashMap<String, usize>,
+        slots: usize,
         f: impl FnOnce(&mut Self) -> Result<T, String>,
     ) -> Result<T, String> {
         let saved = std::mem::replace(&mut self.scope, scope.clone());
+        let saved_slots = std::mem::replace(&mut self.slots, slots);
         let out = f(self);
         self.scope = saved;
+        self.slots = saved_slots;
         out
+    }
+
+    /// Lower a condition that is tested at each step of a walk. `mini` holds what a step has: its own nodes and edges.
+    /// Any other name is read once, before the walk, as a parameter (see `Plan::EachRow`): `outer` has the names of the
+    /// walk's own row.
+    fn walk_condition<T>(
+        &mut self,
+        mini: &HashMap<String, usize>,
+        width: usize,
+        outer: &HashMap<String, usize>,
+        f: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let walk = WalkOuter {
+            scope: outer.clone(),
+            table: self.scope.clone(),
+            lets: std::mem::take(&mut self.lets),
+        };
+        let before = self.walk.replace(walk);
+        let out = self.in_scope_of(mini, width, f);
+        if let Some(walk) = std::mem::replace(&mut self.walk, before) {
+            self.lets = walk.lets;
+        }
+        out
+    }
+
+    /// `name` in a walk's condition, where the walk itself does not bind it.
+    fn walk_read(
+        &mut self,
+        name: &str,
+        value: impl FnOnce(Expr) -> Result<Expr, String>,
+    ) -> Result<Expr, String> {
+        let unknown = || format!("unknown variable `{name}`");
+        let walk = self.walk.as_ref().ok_or_else(unknown)?;
+        let local = walk.lets.iter().rev().find(|(n, _)| n == name);
+        let mut is_path = false;
+        let (of, table) = match (local, walk.scope.get(name), walk.table.get(name)) {
+            (Some((_, e)), ..) => (e.clone(), self.table_lists.is_some()),
+            (None, Some(&slot), _) => {
+                is_path = self.table_lists.is_none() && self.path_values.contains(&slot);
+                (self.whole_variable(slot), false)
+            }
+            (None, None, Some(&slot)) => {
+                if self.table_lists.as_ref().is_some_and(|l| l.contains(&slot)) {
+                    return Err(format!(
+                        "E_NOT_IMPLEMENTED: reading the list `{name}` in the condition of a quantified pattern is not \
+                         supported yet"
+                    ));
+                }
+                is_path = self.path_values.contains(&slot);
+                (Expr::Slot(slot), true)
+            }
+            (None, None, None) => return Err(unknown()),
+        };
+        self.reads_made += 1;
+        let param = format!("\0read{}", self.reads_made);
+        let read = (param.clone(), value(of)?);
+        if is_path && matches!(read.1, Expr::Slot(_)) {
+            self.path_reads.insert(param.clone());
+        }
+        if table {
+            self.table_reads.push(read);
+        } else {
+            self.walk_reads.push(read);
+        }
+        Ok(Expr::Param(param))
+    }
+
+    /// The walk that `make` puts on a plan, over the `base` columns of `plan`. It adds `added` columns.
+    fn walk_over(
+        &mut self,
+        plan: Plan,
+        base: usize,
+        added: usize,
+        make: impl FnOnce(Plan) -> Plan,
+    ) -> Result<Plan, String> {
+        let reads = std::mem::take(&mut self.walk_reads);
+        if reads.is_empty() {
+            return Ok(make(plan));
+        }
+        if self.named_path {
+            return Err(
+                "E_NOT_IMPLEMENTED: in a named path, a condition on a quantified part can read only that part and the \
+                 node it starts from"
+                    .into(),
+            );
+        }
+        Ok(bodies::for_each_row(
+            plan,
+            base,
+            make(Plan::Row),
+            added,
+            reads,
+        ))
     }
 
     /// Must this inline condition wait for the join (see `late_conds`)?
@@ -3399,32 +3024,11 @@ impl Parser {
             seed = seed.filter(lower_label_expr(&le, from));
         }
         if let Some(r) = where_range {
-            self.scope = scope.clone();
-            seed = seed.filter(self.parse_captured_pred(r)?);
+            seed = self.apply_inline_where(seed, r, &scope, slots)?;
         }
-        seed = self.apply_prop_exprs(seed, from, prop_exprs, &scope)?;
-        // Item 3700: under a WRITTEN restrictive mode, record this pattern's element slots while it is lowered.
-        let outer_fixed = self.fixed_mode.take();
-        if self.explicit_mode && self.path_mode != PathMode::Walk {
-            self.fixed_mode = Some(FixedMode {
-                mode: self.path_mode,
-                edges: Vec::new(),
-                nodes: vec![from],
-                quantified: false,
-            });
-            if !self.explicit_mode_all {
-                // A path-mode keyword governs the first pattern only (the TS parser's reading).
-                self.explicit_mode = false;
-            }
-        }
-        let chained = self.extend_chain(seed, &mut scope, &mut slots, from);
-        let fixed = std::mem::replace(&mut self.fixed_mode, outer_fixed);
-        let mut plan = chained?;
-        if let Some(f) = fixed {
-            if let Some(pred) = f.distinctness() {
-                plan = plan.filter(pred);
-            }
-        }
+        seed = self.apply_prop_exprs(seed, from, prop_exprs, &scope, slots)?;
+        let plan =
+            self.under_fixed_mode(from, |p| p.extend_chain(seed, &mut scope, &mut slots, from))?;
         Ok((plan, scope, slots))
     }
 
@@ -3449,15 +3053,13 @@ impl Parser {
             seed = seed.filter(lower_label_expr(&le, from));
         }
         if let Some(r) = where_range {
-            self.scope = scope.clone();
-            seed = seed.filter(self.parse_captured_pred(r)?);
+            seed = self.apply_inline_where(seed, r, scope, *slots)?;
         }
-        seed = self.apply_prop_exprs(seed, from, prop_exprs, scope)?;
+        seed = self.apply_prop_exprs(seed, from, prop_exprs, scope, *slots)?;
         let mut plan = self.extend_chain(seed, scope, slots, from)?;
         if self.eat_kw("WHERE") {
-            self.scope = scope.clone();
-            self.slots = *slots;
-            plan = plan.filter(self.bool_pred()?);
+            let pred = self.in_scope_of(scope, *slots, Self::bool_pred)?;
+            plan = plan.filter(pred);
         }
         self.expect(&Tok::RParen)?;
         Ok(plan)
@@ -3503,9 +3105,10 @@ impl Parser {
                 // (`GElem::Hop` carries its own dir/etypes). `parse_subpath_group` reports
                 // the mismatch; on that signal, rewind and re-parse via `parse_nested_group`.
                 let saved_pos = self.pos;
-                let g = match self.parse_subpath_group() {
+                let g = match self.parse_subpath_group(scope, from) {
                     Ok(g) => g,
                     Err(e) if e.contains("mixed hop") => {
+                        self.walk_reads.clear();
                         self.pos = saved_pos;
                         let (p, nf) = self.parse_nested_group(plan, scope, slots, from)?;
                         plan = p;
@@ -3517,16 +3120,15 @@ impl Parser {
                 let k = g.k;
                 // The endpoint `(t)` is OPTIONAL — `((x)-[e]->(y)){2}` (anonymous
                 // landing) is valid when only the group variables are used.
-                let (v2, v2_label, v2_props, v2_where, v2_le) =
+                let (v2, v2_label, v2_props, v2_where, v2_le, v2_exprs) =
                     if matches!(self.peek(), Some(Tok::LParen)) {
-                        self.node_plain()?
+                        self.node()?
                     } else {
-                        (None, None, Vec::new(), None, None)
+                        (None, None, Vec::new(), None, None, Vec::new())
                     };
                 let node_slot = *slots;
-                if let Some(v) = v2 {
-                    scope.insert(v, node_slot);
-                }
+                // `(a)((x)-[:E]->(y)){1,2}(a)` ends where it began: an equality, as after a plain hop.
+                let repeat = v2.and_then(|v| bind_or_repeat(scope, &v, node_slot));
                 *slots += 1;
                 // An endpoint-only NESTED group `( ()-[:R]->{a,b}() ){1} (t)` — a
                 // SINGLE outer repetition — reaches exactly the same endpoints (once
@@ -3542,12 +3144,16 @@ impl Parser {
                     }
                     plan = plan.var_length(from, g.dir, &g.etypes, imin, imax, self.path_mode);
                     from = node_slot;
+                    if let Some((a, b)) = repeat {
+                        plan = plan.filter(same_element(a, b));
+                    }
                     if let Some(pred) = landing_label_filter(v2_label, v2_le, from) {
                         plan = plan.filter(pred);
                     }
                     plan = node_prop_filters(plan, from, v2_props);
+                    plan = self.apply_prop_exprs(plan, from, v2_exprs, scope, *slots)?;
                     if let Some(r) = v2_where {
-                        plan = self.apply_inline_where(plan, r, scope)?;
+                        plan = self.apply_inline_where(plan, r, scope, *slots)?;
                     }
                     continue;
                 }
@@ -3584,250 +3190,249 @@ impl Parser {
                 plan = if group_binds.is_empty() && g.per_rep_pred.is_none() && k == 1 {
                     plan.var_length(from, g.dir, &g.etypes, hop_min, hop_max, self.path_mode)
                 } else {
-                    Plan::RepeatGroup {
-                        input: Box::new(plan),
-                        from,
-                        dir: g.dir,
-                        edge_label: g.etypes,
-                        min: hop_min,
-                        max: hop_max,
-                        mode: self.path_mode,
-                        endpoint_slot: node_slot,
-                        group_binds,
-                        k,
-                        path_need: crate::ir::PathNeed::Full,
-                        per_rep_pred: g.per_rep_pred.map(Box::new),
-                    }
+                    let mode = self.path_mode;
+                    self.walk_over(plan, node_slot, *slots - node_slot, |input| {
+                        Plan::RepeatGroup {
+                            input: Box::new(input),
+                            from,
+                            dir: g.dir,
+                            edge_label: g.etypes,
+                            min: hop_min,
+                            max: hop_max,
+                            mode,
+                            endpoint_slot: node_slot,
+                            group_binds,
+                            k,
+                            path_need: crate::ir::PathNeed::Full,
+                            per_rep_pred: g.per_rep_pred.map(Box::new),
+                        }
+                    })?
                 };
                 from = node_slot;
+                if let Some((a, b)) = repeat {
+                    plan = plan.filter(same_element(a, b));
+                }
                 if let Some(pred) = landing_label_filter(v2_label, v2_le, from) {
                     plan = plan.filter(pred);
                 }
                 plan = node_prop_filters(plan, from, v2_props);
+                plan = self.apply_prop_exprs(plan, from, v2_exprs, scope, *slots)?;
                 if let Some(r) = v2_where {
-                    plan = self.apply_inline_where(plan, r, scope)?;
+                    plan = self.apply_inline_where(plan, r, scope, *slots)?;
                 }
                 continue;
             }
             let rel = self.rel(false)?;
             let quant = self.opt_quantifier()?;
-            let (v2, v2_label, v2_props, v2_where, v2_le, v2_prop_exprs) = self.node()?;
-            // A relationship variable, inline edge properties, or an inline edge
-            // WHERE require binding the edge as a slot (edge at `slots`, node at
-            // `slots+1`) so `e.k` can resolve. So does an explicit TRAIL on a fixed
-            // pattern (item 3700), whose edge slots it compares.
-            let trail_edges = self
-                .fixed_mode
-                .as_ref()
-                .is_some_and(|f| f.mode == PathMode::Trail);
-            let bind = rel.var.is_some()
-                || !rel.props.is_empty()
-                || rel.where_range.is_some()
-                || trail_edges;
-            if quant.is_some() {
-                if let Some(f) = &mut self.fixed_mode {
-                    f.quantified = true;
-                }
+            let node = self.node()?;
+            (plan, from) = self.hop_step(plan, scope, slots, from, rel, quant, node)?;
+        }
+        Ok(plan)
+    }
+
+    /// One hop `-[rel]-> [quantifier] (node)` from the node in slot `from`. Returns the plan and the landing node's slot.
+    #[allow(clippy::too_many_arguments)]
+    fn hop_step(
+        &mut self,
+        mut plan: Plan,
+        scope: &mut HashMap<String, usize>,
+        slots: &mut usize,
+        mut from: usize,
+        rel: Rel,
+        quant: Option<(u32, u32)>,
+        node: ParsedNode,
+    ) -> Result<(Plan, usize), String> {
+        let (v2, v2_label, v2_props, v2_where, v2_le, v2_prop_exprs) = node;
+        // A relationship variable, inline edge properties, or an inline edge
+        // WHERE require binding the edge as a slot (edge at `slots`, node at
+        // `slots+1`) so `e.k` can resolve. So does an explicit TRAIL on a fixed
+        // pattern (item 3700), whose edge slots it compares.
+        // `(slot, slot)` of an edge variable this hop meets again: the two are one edge.
+        let mut repeat_edge: Option<(usize, usize)> = None;
+        let trail_edges = self
+            .fixed_mode
+            .as_ref()
+            .is_some_and(|f| f.mode == PathMode::Trail);
+        let bind = rel.var.is_some()
+            || !rel.props.is_empty()
+            || rel.where_range.is_some()
+            || !rel.prop_ranges.is_empty()
+            || rel.label_expr.is_some()
+            || trail_edges;
+        if quant.is_some() {
+            if let Some(f) = &mut self.fixed_mode {
+                f.quantified = true;
             }
-            if let Some((min, max)) = quant {
-                let node_slot = *slots;
-                // A landing variable ALREADY in scope is a repeated pattern variable
-                // (`(a)…(a)`, or a `WHERE EXISTS { (a)-[…]->+(b) }` correlated on both
-                // ends) — the two positions must be the SAME node, an equality join
-                // added after the hop rather than a rebind.
-                let repeat_eq = match &v2 {
-                    Some(v) => match scope.get(v) {
-                        Some(&existing) => Some(existing),
-                        None => {
-                            scope.insert(v.clone(), node_slot);
-                            None
-                        }
-                    },
-                    None => None,
+        }
+        if let Some((min, max)) = quant {
+            let node_slot = *slots;
+            // A landing variable ALREADY in scope is a repeated pattern variable
+            // (`(a)…(a)`, or a `WHERE EXISTS { (a)-[…]->+(b) }` correlated on both
+            // ends) — the two positions must be the SAME node, an equality join
+            // added after the hop rather than a rebind.
+            let repeat_eq = v2.and_then(|v| bind_or_repeat(scope, &v, node_slot));
+            *slots += 1;
+            if bind {
+                // A per-hop edge filter on a var-length hop → a RepeatGroup (k=1)
+                // whose per_rep_pred tests each edge (the edge at scalar slot 1).
+                // Covers inline edge PROPERTIES (`-[:R {k:v}]->{n,m}`) and an inline
+                // edge WHERE (`-[e:R WHERE …]->{n,m}`).
+                let mut pred: Option<Expr> = None;
+                let and = |p: Option<Expr>, cmp: Expr| {
+                    Some(match p {
+                        None => cmp,
+                        Some(prev) => Expr::And(Box::new(prev), Box::new(cmp)),
+                    })
                 };
-                *slots += 1;
-                if bind {
-                    // A per-hop edge filter on a var-length hop → a RepeatGroup (k=1)
-                    // whose per_rep_pred tests each edge (the edge at scalar slot 1).
-                    // Covers inline edge PROPERTIES (`-[:R {k:v}]->{n,m}`) and an inline
-                    // edge WHERE (`-[e:R WHERE …]->{n,m}`). The edge variable is bound
-                    // only INSIDE the WHERE (at the scalar slot), so a WHERE referencing
-                    // an OUTER variable is not yet supported (it fails to resolve).
-                    let mut pred: Option<Expr> = None;
-                    let and = |p: Option<Expr>, cmp: Expr| {
-                        Some(match p {
-                            None => cmp,
-                            Some(prev) => Expr::And(Box::new(prev), Box::new(cmp)),
-                        })
-                    };
-                    for (k, val) in rel.props {
-                        let cmp = Expr::Compare {
-                            op: CompareOp::Eq,
-                            left: Box::new(Expr::Prop { slot: 1, key: k }),
-                            right: Box::new(Expr::Lit(val)),
-                        };
-                        pred = and(pred, cmp);
+                for (k, val) in rel.props {
+                    pred = and(pred, prop_eq(1, k, Expr::Lit(val)));
+                }
+                if let Some(le) = &rel.label_expr {
+                    pred = and(pred, lower_label_expr(le, 1));
+                }
+                if rel.where_range.is_some() || !rel.prop_ranges.is_empty() {
+                    let mut mini: HashMap<String, usize> = HashMap::new();
+                    if let Some(ev) = &rel.var {
+                        mini.insert(ev.clone(), 1);
+                    }
+                    // The hop SOURCE is visible to a per-hop condition: any outer
+                    // variable bound at `from` (the anchor `a` in `(a)-[e WHERE
+                    // a.k = …]->{…}`) maps to a dedicated mini-slot (3) that
+                    // `rep_pred_ok` fills with the path source. Any other is read
+                    // before the walk (see `walk_condition`).
+                    // The landing node's name is not bound yet: it is another's or none.
+                    let mut outer = scope.clone();
+                    outer.retain(|_, sl| *sl < node_slot);
+                    for (name, &sl) in &outer {
+                        if sl == from {
+                            mini.insert(name.clone(), 3);
+                        }
+                    }
+                    for (k, value) in rel.prop_ranges {
+                        let value = self
+                            .walk_condition(&mini, 4, &outer, |p| p.parse_captured_where(value))?;
+                        pred = and(pred, prop_eq(1, k, value));
                     }
                     if let Some(r) = rel.where_range {
-                        let saved_scope = std::mem::take(&mut self.scope);
-                        let saved_slots = self.slots;
-                        let mut mini: HashMap<String, usize> = HashMap::new();
-                        if let Some(ev) = &rel.var {
-                            mini.insert(ev.clone(), 1);
-                        }
-                        // The hop SOURCE is visible to a per-hop WHERE: any outer
-                        // variable bound at `from` (the anchor `a` in `(a)-[e WHERE
-                        // a.k = …]->{…}`) maps to a dedicated mini-slot (3) that
-                        // `rep_pred_ok` fills with the path source. Other outer
-                        // variables are still out of reach (they are not on the path).
-                        for (name, &sl) in scope.iter() {
-                            if sl == from {
-                                mini.insert(name.clone(), 3);
-                            }
-                        }
-                        self.scope = mini;
-                        self.slots = 4;
-                        let w = self.parse_captured_pred(r)?;
-                        self.scope = saved_scope;
-                        self.slots = saved_slots;
+                        let w =
+                            self.walk_condition(&mini, 4, &outer, |p| p.parse_captured_pred(r))?;
                         pred = and(pred, w);
                     }
-                    // A relationship variable on the var-length hop binds to the LIST of
-                    // the path's edges (the edge trail) — exactly the group-edge-var of the
-                    // equivalent subpath-group spelling `((x)-[r:R]->(m)){n,m}`. A single
-                    // flat hop is a k=1 group, so bind `r` at a new slot as `EdgeAt(0)` and
-                    // register it as a group-edge slot (so `r[i]`/`r[i].w`/`size(r)` resolve).
-                    // Equivalent spellings must produce the same plan — see CLAUDE.md.
-                    let mut group_binds: Vec<(crate::ir::GroupPos, usize)> = Vec::new();
-                    if let Some(ev) = &rel.var {
-                        let edge_slot = *slots;
-                        *slots += 1;
-                        scope.insert(ev.clone(), edge_slot);
-                        self.group_edge_slots.insert(edge_slot);
-                        group_binds.push((crate::ir::GroupPos::EdgeAt(0), edge_slot));
-                    }
-                    plan = Plan::RepeatGroup {
-                        input: Box::new(plan),
+                }
+                // A relationship variable on the var-length hop binds to the LIST of
+                // the path's edges (the edge trail) — exactly the group-edge-var of the
+                // equivalent subpath-group spelling `((x)-[r:R]->(m)){n,m}`. A single
+                // flat hop is a k=1 group, so bind `r` at a new slot as `EdgeAt(0)` and
+                // register it as a group-edge slot (so `r[i]`/`r[i].w`/`size(r)` resolve).
+                // Equivalent spellings must produce the same plan — see CLAUDE.md.
+                let mut group_binds: Vec<(crate::ir::GroupPos, usize)> = Vec::new();
+                if let Some(ev) = &rel.var {
+                    let edge_slot = *slots;
+                    *slots += 1;
+                    repeat_edge = bind_or_repeat(scope, ev, edge_slot);
+                    self.group_edge_slots.insert(edge_slot);
+                    group_binds.push((crate::ir::GroupPos::EdgeAt(0), edge_slot));
+                }
+                let mode = self.path_mode;
+                plan = self.walk_over(plan, node_slot, *slots - node_slot, |input| {
+                    Plan::RepeatGroup {
+                        input: Box::new(input),
                         from,
                         dir: rel.dir,
                         edge_label: rel.etypes,
                         min,
                         max,
-                        mode: self.path_mode,
+                        mode,
                         endpoint_slot: node_slot,
                         group_binds,
                         k: 1,
                         path_need: crate::ir::PathNeed::Full,
                         per_rep_pred: pred.map(Box::new),
-                    };
-                } else {
-                    // The leading path mode (default TRAIL) selects the reuse semantics.
-                    plan = plan.var_length(from, rel.dir, &rel.etypes, min, max, self.path_mode);
-                }
-                from = node_slot;
-                if let Some(existing) = repeat_eq {
-                    plan = plan.filter(Expr::Compare {
-                        op: CompareOp::Eq,
-                        left: Box::new(Expr::Slot(node_slot)),
-                        right: Box::new(Expr::Slot(existing)),
-                    });
-                }
-            } else if bind {
-                let edge_slot = *slots;
-                if let Some(rv) = &rel.var {
-                    scope.insert(rv.clone(), edge_slot);
-                }
-                let node_slot = *slots + 1;
-                if let Some(f) = &mut self.fixed_mode {
-                    f.edges.push(edge_slot);
-                    f.nodes.push(node_slot);
-                }
-                // A landing variable already in scope is a repeated pattern variable
-                // (a self-loop `(u)-[r]->(u)`) — an equality join, not a rebind.
-                let repeat_eq = match &v2 {
-                    Some(v) => match scope.get(v) {
-                        Some(&existing) => Some(existing),
-                        None => {
-                            scope.insert(v.clone(), node_slot);
-                            None
-                        }
-                    },
-                    None => None,
-                };
-                *slots += 2;
-                plan = plan.expand_edge(from, rel.dir, &rel.etypes);
-                // Inline edge props are a match filter on the bound edge.
-                for (k, val) in rel.props {
-                    plan = plan.filter(Expr::Compare {
-                        op: CompareOp::Eq,
-                        left: Box::new(Expr::Prop {
-                            slot: edge_slot,
-                            key: k,
-                        }),
-                        right: Box::new(Expr::Lit(val)),
-                    });
-                }
-                // Inline edge `WHERE` — an arbitrary predicate on the bound edge
-                // (and any variable bound so far), applied with both the edge and
-                // the landing node in scope.
-                if let Some(r) = rel.where_range {
-                    plan = self.apply_inline_where(plan, r, scope)?;
-                }
-                from = node_slot;
-                if let Some(existing) = repeat_eq {
-                    plan = plan.filter(Expr::Compare {
-                        op: CompareOp::Eq,
-                        left: Box::new(Expr::Slot(node_slot)),
-                        right: Box::new(Expr::Slot(existing)),
-                    });
-                }
+                    }
+                })?;
             } else {
-                let node_slot = *slots;
-                if let Some(f) = &mut self.fixed_mode {
-                    f.nodes.push(node_slot);
-                }
-                let repeat_eq = match &v2 {
-                    Some(v) => match scope.get(v) {
-                        Some(&existing) => Some(existing),
-                        None => {
-                            scope.insert(v.clone(), node_slot);
-                            None
-                        }
-                    },
-                    None => None,
-                };
-                *slots += 1;
-                plan = plan.expand(from, rel.dir, &rel.etypes);
-                from = node_slot;
-                if let Some(existing) = repeat_eq {
-                    plan = plan.filter(Expr::Compare {
-                        op: CompareOp::Eq,
-                        left: Box::new(Expr::Slot(node_slot)),
-                        right: Box::new(Expr::Slot(existing)),
-                    });
-                }
+                // The leading path mode (default TRAIL) selects the reuse semantics.
+                plan = plan.var_length(from, rel.dir, &rel.etypes, min, max, self.path_mode);
             }
-            // The landing node's LABEL constrains it (as the TS engine does) — a filter on the
-            // node's label set, since a landing node has no seed `Scan`.
-            if let Some(pred) = landing_label_filter(v2_label, v2_le, from) {
-                plan = plan.filter(pred);
+            from = node_slot;
+            if let Some((here, before)) = repeat_eq {
+                plan = plan.filter(same_element(here, before));
             }
-            // Inline props on the landing node filter it, exactly as a WHERE would.
-            // (`from` is now that node's slot in every branch above.)
-            plan = node_prop_filters(plan, from, v2_props);
-            // A correlated inline-property expression `(b {n: a.n})` — lowered to the
-            // filter `b.n = a.n`, the exact equivalent of `(b WHERE b.n = a.n)`, with
-            // every outer binding in scope.
-            plan = self.apply_prop_exprs(plan, from, v2_prop_exprs, scope)?;
-            // Inline `WHERE` on the landing node — an arbitrary predicate, applied
-            // with the node (and everything bound so far) in scope.
-            if let Some(r) = v2_where {
-                plan = self.apply_inline_where(plan, r, scope)?;
+        } else if bind {
+            let edge_slot = *slots;
+            if let Some(rv) = &rel.var {
+                repeat_edge = bind_or_repeat(scope, rv, edge_slot);
+            }
+            let node_slot = *slots + 1;
+            if let Some(f) = &mut self.fixed_mode {
+                f.edges.push(edge_slot);
+                f.nodes.push(node_slot);
+            }
+            // A landing variable already in scope is a repeated pattern variable
+            // (a self-loop `(u)-[r]->(u)`) — an equality join, not a rebind.
+            let repeat_eq = v2.and_then(|v| bind_or_repeat(scope, &v, node_slot));
+            *slots += 2;
+            plan = plan.expand_edge(from, rel.dir, &rel.etypes);
+            // Inline edge props are a match filter on the bound edge.
+            for (k, val) in rel.props {
+                plan = plan.filter(Expr::Compare {
+                    op: CompareOp::Eq,
+                    left: Box::new(Expr::Prop {
+                        slot: edge_slot,
+                        key: k,
+                    }),
+                    right: Box::new(Expr::Lit(val)),
+                });
+            }
+            // Inline edge `WHERE` — an arbitrary predicate on the bound edge
+            // (and any variable bound so far), applied with both the edge and
+            // the landing node in scope.
+            if let Some(le) = &rel.label_expr {
+                plan = plan.filter(lower_label_expr(le, edge_slot));
+            }
+            plan = self.apply_prop_exprs(plan, edge_slot, rel.prop_ranges, scope, *slots)?;
+            if let Some(r) = rel.where_range {
+                plan = self.apply_inline_where(plan, r, scope, *slots)?;
+            }
+            from = node_slot;
+            if let Some((here, before)) = repeat_eq {
+                plan = plan.filter(same_element(here, before));
+            }
+        } else {
+            let node_slot = *slots;
+            if let Some(f) = &mut self.fixed_mode {
+                f.nodes.push(node_slot);
+            }
+            let repeat_eq = v2.and_then(|v| bind_or_repeat(scope, &v, node_slot));
+            *slots += 1;
+            plan = plan.expand(from, rel.dir, &rel.etypes);
+            from = node_slot;
+            if let Some((here, before)) = repeat_eq {
+                plan = plan.filter(same_element(here, before));
             }
         }
-        Ok(plan)
+        if let Some((here, before)) = repeat_edge {
+            plan = plan.filter(same_element(here, before));
+        }
+        // The landing node's LABEL constrains it (as the TS engine does) — a filter on the
+        // node's label set, since a landing node has no seed `Scan`.
+        if let Some(pred) = landing_label_filter(v2_label, v2_le, from) {
+            plan = plan.filter(pred);
+        }
+        // Inline props on the landing node filter it, exactly as a WHERE would.
+        // (`from` is now that node's slot in every branch above.)
+        plan = node_prop_filters(plan, from, v2_props);
+        // A correlated inline-property expression `(b {n: a.n})` — lowered to the
+        // filter `b.n = a.n`, the exact equivalent of `(b WHERE b.n = a.n)`, with
+        // every outer binding in scope.
+        plan = self.apply_prop_exprs(plan, from, v2_prop_exprs, scope, *slots)?;
+        // Inline `WHERE` on the landing node — an arbitrary predicate, applied
+        // with the node (and everything bound so far) in scope.
+        if let Some(r) = v2_where {
+            plan = self.apply_inline_where(plan, r, scope, *slots)?;
+        }
+        Ok((plan, from))
     }
-
     /// True when the cursor is at a parenthesized subpath group `((…)…`: a `(`
     /// immediately followed by another `(` (a node pattern always opens with a single
     /// `(`, so `((` can only be a group).
@@ -3907,7 +3512,11 @@ impl Parser {
     /// becomes a GROUP variable — a list across repetitions; see `Plan::RepeatGroup`).
     /// Inner-node labels/properties and a bound edge's props stay rejected; a per-rep
     /// `WHERE` is single-hop only (multi-hop needs both edges bound per rep).
-    fn parse_subpath_group(&mut self) -> Result<SubpathGroup, String> {
+    fn parse_subpath_group(
+        &mut self,
+        outer: &HashMap<String, usize>,
+        from: usize,
+    ) -> Result<SubpathGroup, String> {
         self.expect(&Tok::LParen)?; // the group's own opening paren
         let bad_inner =
             |n: &PlainNode| n.1.is_some() || n.4.is_some() || !n.2.is_empty() || n.3.is_some();
@@ -3932,12 +3541,11 @@ impl Parser {
         // They were refused outright until then, while the NESTED parser supported them via
         // `edge_pred_from_rel` and `nested.rs`' `do_hop` already evaluated them — so the only
         // thing missing was this lowering, and the TS engine answered queries native refused.
-        let mut hop_preds: Vec<Expr> = Vec::new();
+        //
+        // Lowered only when the whole repetition is known: the condition may read any of its nodes (item 3779).
+        let mut conditioned: Vec<(usize, Rel)> = Vec::new();
         loop {
             let rel = self.rel(false)?;
-            if let Some(e) = self.edge_pred_at(&rel, 2 * edge_vars.len() + 1)? {
-                hop_preds.push(e);
-            }
             match dir {
                 None => dir = Some(rel.dir),
                 Some(d) if d == rel.dir => {}
@@ -3953,6 +3561,10 @@ impl Parser {
                 }
             }
             edge_vars.push(rel.var.clone());
+            let named = rel.var.is_some();
+            if rel.has_condition() {
+                conditioned.push((2 * edge_vars.len() - 1, rel));
+            }
             // An INNER quantifier — `( ()-[:R]->{a,b}() ){c,d}` (a var-length inside
             // the group). Two supported shapes:
             //  - FIXED `{m,m}` (anonymous edge): each rep is exactly `m` hops, so it is
@@ -3969,20 +3581,20 @@ impl Parser {
                             .into(),
                     );
                 }
-                // Both shapes below return EARLY, past the point where `hop_preds` is folded
+                // Both shapes below return EARLY, past the point where `conditioned` is folded
                 // into the per-rep predicate — and the `{m,m}` one rewrites `edge_vars` so a
                 // single parsed edge var stands for all `m` hops, which makes "which slot does
                 // this predicate address" ambiguous rather than merely unimplemented. Refuse
                 // loudly instead of dropping it silently, which is what returning here would
                 // do (audit item 248).
-                if !hop_preds.is_empty() {
+                if !conditioned.is_empty() {
                     return Err(
                         "E_NOT_IMPLEMENTED: an edge property / per-hop WHERE on a QUANTIFIED \
                          subpath-group body is not supported yet"
                             .into(),
                     );
                 }
-                if node_vars.len() != 1 || rel.var.is_some() {
+                if node_vars.len() != 1 || named {
                     return Err("E_NOT_IMPLEMENTED: a quantified subpath-group body with a bound inner edge \
                                 or a preceding hop is not supported yet"
                         .into());
@@ -4056,26 +3668,28 @@ impl Parser {
         // `2p`, edge at position `p` (0..k) at slot `2p+1`. So a single hop is
         // x=0/e=1/y=2; a two-hop unit is x=0/e1=1/m=2/e2=3/y=4. Independent of the
         // group list bindings.
+        let named = |vars: &[Option<String>], first: usize| {
+            vars.iter()
+                .enumerate()
+                .filter_map(|(p, v)| Some((v.clone()?, 2 * p + first)))
+                .collect::<Vec<_>>()
+        };
+        // The slot after the repetition's own is the node the whole walk starts from (see `rep_pred_ok`).
+        let source = 2 * k as usize + 1;
+        let mini: HashMap<String, usize> = outer
+            .iter()
+            .filter(|(_, &slot)| slot == from)
+            .map(|(name, _)| (name.clone(), source))
+            .chain(named(&node_vars, 0))
+            .chain(named(&edge_vars, 1))
+            .collect();
+        let width = source + 1;
+        let mut hop_preds: Vec<Expr> = Vec::new();
+        for (slot, rel) in &conditioned {
+            hop_preds.extend(self.edge_pred_in(rel, *slot, &mini, width, outer)?);
+        }
         let per_rep_pred = if self.eat_kw("WHERE") {
-            let saved_scope = std::mem::take(&mut self.scope);
-            let saved_slots = self.slots;
-            let mut mini: HashMap<String, usize> = HashMap::new();
-            for (p, nv) in node_vars.iter().enumerate() {
-                if let Some(n) = nv {
-                    mini.insert(n.clone(), 2 * p);
-                }
-            }
-            for (p, ev) in edge_vars.iter().enumerate() {
-                if let Some(n) = ev {
-                    mini.insert(n.clone(), 2 * p + 1);
-                }
-            }
-            self.scope = mini;
-            self.slots = 2 * k as usize + 1;
-            let pred = self.bool_pred()?;
-            self.scope = saved_scope;
-            self.slots = saved_slots;
-            Some(pred)
+            Some(self.walk_condition(&mini, width, outer, Self::bool_pred)?)
         } else {
             None
         };
@@ -4115,19 +3729,31 @@ impl Parser {
     /// Build a nested inner hop's PER-HOP edge predicate from its inline props
     /// (`{k:v}` → `e.k = v`) and inline `WHERE` — both over the edge at mini-scope
     /// slot 0 (the shape `edge_pred_ok` evaluates). `None` when the hop is unfiltered.
-    fn edge_pred_from_rel(&mut self, rel: &Rel) -> Result<Option<Expr>, String> {
-        self.edge_pred_at(rel, 0)
+    fn edge_pred_from_rel(
+        &mut self,
+        rel: &Rel,
+        outer: &HashMap<String, usize>,
+    ) -> Result<Option<Expr>, String> {
+        let own = rel.var.iter().map(|ev| (ev.clone(), 0)).collect();
+        self.edge_pred_in(rel, 0, &own, 1, outer)
     }
 
-    /// As [`Self::edge_pred_from_rel`], but over the edge at mini-scope slot `slot`.
+    /// As [`Self::edge_pred_from_rel`], over the edge at mini-scope slot `slot`, where the condition may read every
+    /// name in `scope`.
     ///
     /// A nested inner hop evaluates its predicate alone, so slot 0 is the edge. A SUBPATH
     /// GROUP evaluates all of a repetition's conjuncts together in `rep_pred_ok`'s mini-batch,
     /// where node position `p` is at `2p` and edge position `p` at `2p + 1` — so hop `p`'s
     /// predicate is just a per-repetition conjunct at `2p + 1`, and the group needs no new
-    /// evaluation machinery at all (audit item 248). Parameterising the slot is why: it builds
-    /// the predicate already addressed correctly rather than rewriting slots afterwards.
-    fn edge_pred_at(&mut self, rel: &Rel, slot: usize) -> Result<Option<Expr>, String> {
+    /// evaluation machinery at all (audit item 248).
+    fn edge_pred_in(
+        &mut self,
+        rel: &Rel,
+        slot: usize,
+        scope: &HashMap<String, usize>,
+        slots: usize,
+        outer: &HashMap<String, usize>,
+    ) -> Result<Option<Expr>, String> {
         let and = |p: Option<Expr>, c: Expr| {
             Some(match p {
                 None => c,
@@ -4148,18 +3774,16 @@ impl Parser {
                 },
             );
         }
+        if let Some(le) = &rel.label_expr {
+            pred = and(pred, lower_label_expr(le, slot));
+        }
+        for (k, value) in &rel.prop_ranges {
+            let value =
+                self.walk_condition(scope, slots, outer, |p| p.parse_captured_where(*value))?;
+            pred = and(pred, prop_eq(slot, k.clone(), value));
+        }
         if let Some(r) = rel.where_range {
-            let saved = std::mem::take(&mut self.scope);
-            let saved_slots = self.slots;
-            let mut mini: HashMap<String, usize> = HashMap::new();
-            if let Some(ev) = &rel.var {
-                mini.insert(ev.clone(), slot);
-            }
-            self.scope = mini;
-            self.slots = slot + 1;
-            let w = self.parse_captured_pred(r)?;
-            self.scope = saved;
-            self.slots = saved_slots;
+            let w = self.walk_condition(scope, slots, outer, |p| p.parse_captured_pred(r))?;
             pred = and(pred, w);
         }
         Ok(pred)
@@ -4173,6 +3797,8 @@ impl Parser {
         from: usize,
     ) -> Result<(Plan, usize), String> {
         use crate::ir::{GElem, GUnit};
+        // What a condition of the group may read beside the group's own variables.
+        let outer = scope.clone();
         // A parsed body element before slot assignment (variable NAMES, not slots).
         enum Seg {
             Hop {
@@ -4219,7 +3845,7 @@ impl Parser {
                 if bad_inner(&n) {
                     return Err(noinner.into());
                 }
-                let epred = self.edge_pred_from_rel(&rel)?;
+                let epred = self.edge_pred_from_rel(&rel, &outer)?;
                 inner.push(Seg::Hop {
                     edge: rel.var,
                     target: n.0,
@@ -4262,7 +3888,7 @@ impl Parser {
             let mut segs: Vec<Seg> = Vec::new();
             loop {
                 let rel = self.rel(false)?;
-                let epred = self.edge_pred_from_rel(&rel)?;
+                let epred = self.edge_pred_from_rel(&rel, &outer)?;
                 if let Some((imin, imax)) = self.opt_quantifier()? {
                     // A quantified hop `-[e]->{lo,hi}` — a Sub with a bare single-hop inner.
                     let n = self.node_plain()?;
@@ -4327,9 +3953,7 @@ impl Parser {
         };
         let node_slot = *slots;
         *slots += 1;
-        if let Some(v) = tvar {
-            scope.insert(v, node_slot);
-        }
+        let repeat = tvar.and_then(|v| bind_or_repeat(scope, &v, node_slot));
 
         // Assign a slot to each NAMED group variable (endpoint-first already done). A
         // variable's list-nesting depth = its enclosing quantifiers: 1 for an
@@ -4408,15 +4032,10 @@ impl Parser {
                     let sub_target = assign(self, target, false, 1);
                     // The INNER unit's per-rep `WHERE`, over ITS repetition's mini-scope:
                     // node position `p` at slot `2p`, edge position `p` at `2p + 1` — the
-                    // shape `rep_ok`/`rep_pred_ok` build, one nesting level down. Parsed with
-                    // the scope temporarily REPLACED by that mini-scope, the way the per-hop
-                    // and outer per-rep predicates both do, so a reference to anything else
-                    // is an unbound-variable error rather than a silent null.
+                    // shape `rep_ok`/`rep_pred_ok` build, one nesting level down.
                     let inner_per_rep = match where_range {
                         None => None,
                         Some(r) => {
-                            let saved_scope = std::mem::take(&mut self.scope);
-                            let saved_slots = self.slots;
                             let mut mini: HashMap<String, usize> = HashMap::new();
                             if let Some(n) = start.as_ref() {
                                 mini.insert(n.clone(), 0);
@@ -4432,11 +4051,10 @@ impl Parser {
                                     mini.insert(n.clone(), 2 * p + 2);
                                 }
                             }
-                            self.scope = mini;
-                            self.slots = 2 * inner.len() + 1;
-                            let pred = self.parse_captured_pred(*r)?;
-                            self.scope = saved_scope;
-                            self.slots = saved_slots;
+                            let width = 2 * inner.len() + 1;
+                            let pred = self.walk_condition(&mini, width, &outer, |p| {
+                                p.parse_captured_pred(*r)
+                            })?;
                             Some(Box::new(pred))
                         }
                     };
@@ -4472,8 +4090,12 @@ impl Parser {
                 let d = self.group_var_depth[&s];
                 self.group_var_depth.insert(s, d.saturating_sub(1));
             }
-            self.scope = scope.clone();
-            let pred = self.parse_captured_pred(r)?;
+            let mini = scope
+                .iter()
+                .filter(|(_, s)| bind_slots.contains(s))
+                .map(|(name, &s)| (name.clone(), s))
+                .collect();
+            let pred = self.walk_condition(&mini, *slots, &outer, |p| p.parse_captured_pred(r))?;
             for (s, d) in saved {
                 self.group_var_depth.insert(s, d);
             }
@@ -4482,25 +4104,30 @@ impl Parser {
             None
         };
 
-        let mut plan = Plan::NestedGroup {
-            input: Box::new(plan),
-            from,
-            unit,
-            min: omin,
-            max: omax,
-            mode: self.path_mode,
-            endpoint_slot: node_slot,
-            bind_slots,
-            path_need: crate::ir::PathNeed::Full,
-            per_rep_pred: per_rep_pred.map(Box::new),
-        };
+        let mode = self.path_mode;
+        let mut plan = self.walk_over(plan, node_slot, *slots - node_slot, |input| {
+            Plan::NestedGroup {
+                input: Box::new(input),
+                from,
+                unit,
+                min: omin,
+                max: omax,
+                mode,
+                endpoint_slot: node_slot,
+                bind_slots,
+                path_need: crate::ir::PathNeed::Full,
+                per_rep_pred: per_rep_pred.map(Box::new),
+            }
+        })?;
+        if let Some((a, b)) = repeat {
+            plan = plan.filter(same_element(a, b));
+        }
         if let Some(pred) = landing_label_filter(t_label, t_le, node_slot) {
             plan = plan.filter(pred);
         }
         plan = node_prop_filters(plan, node_slot, t_props);
         if let Some(r) = t_where {
-            self.scope = scope.clone();
-            plan = plan.filter(self.parse_captured_pred(r)?);
+            plan = self.apply_inline_where(plan, r, scope, *slots)?;
         }
         Ok((plan, node_slot))
     }
@@ -4541,14 +4168,21 @@ impl Parser {
         }
     }
 
-    /// `OPTIONAL MATCH (a)-[:R]->(x)` — a LEFT-OUTER single hop from a bound `a`. If
-    /// `a` has no matching neighbour, the row is kept with `x` NULL. Single-hop,
-    /// node-only, no bound edge; an inner `WHERE` is rejected (it filters the optional
-    /// match, which is not yet modelled) rather than mis-applied as a top-level filter.
+    /// `OPTIONAL MATCH`, `OPTIONAL` consumed. One hop from a bound node, or one node on its own, is a step of the plan;
+    /// any other pattern is matched as a body per outer row.
     fn optional_match(&mut self, plan: Plan) -> Result<Plan, String> {
         if !self.eat_kw("MATCH") {
             return Err(self.optional_not_match_err());
         }
+        let plan = self.settle_path(plan);
+        match self.attempt(Self::optional_step) {
+            Ok(step) => Ok(step.over(plan)),
+            Err(_) => self.optional_match_general(plan),
+        }
+    }
+
+    /// The `OPTIONAL MATCH`es that are one step of the plan. Refuses every other.
+    fn optional_step(&mut self) -> Result<OptionalStep, String> {
         // Parse the leading node MANUALLY so its inline props may be EXPRESSIONS
         // (`{name: name}` correlates on a bound variable) — `node()` only takes
         // literal props. A FRESH variable with a label and NO following relationship is
@@ -4580,65 +4214,48 @@ impl Parser {
                 self.expect(&Tok::RBrace)?;
             }
         }
-        let inline_where = self.eat_kw("WHERE");
         self.expect(&Tok::RParen)?;
-        let has_rel = starts_rel(self.peek());
+        let general = || "not one step".to_string();
         let bound = var.as_ref().and_then(|v| self.scope.get(v)).copied();
-
-        // Fresh-variable single node (no rel) → a left-outer correlated scan.
-        if bound.is_none() && !has_rel {
-            if inline_where {
-                return Err(
-                    "E_NOT_IMPLEMENTED: inline WHERE inside OPTIONAL MATCH is not supported yet"
-                        .into(),
-                );
+        if !starts_rel(self.peek()) {
+            if bound.is_some()
+                || matches!(self.peek(), Some(Tok::Comma | Tok::LParen))
+                || self.peek_kw("WHERE")
+            {
+                return Err(general());
             }
             let node_slot = self.slots;
             if let Some(v) = var {
                 self.scope.insert(v, node_slot);
             }
             self.slots += 1;
-            return Ok(Plan::OptionalScan {
-                input: Box::new(plan),
+            return Ok(OptionalStep::Scan {
                 label,
                 filters,
                 node_slot,
             });
         }
 
-        // Otherwise the bound-variable left-outer HOP form.
-        let Some(v) = var else {
-            return Err("OPTIONAL MATCH must start from a bound variable".into());
+        let Some(from) = bound else {
+            return Err(general());
         };
-        if inline_where {
-            return Err(
-                "E_NOT_IMPLEMENTED: inline WHERE inside OPTIONAL MATCH is not supported yet".into(),
-            );
+        if label.is_some() || !filters.is_empty() {
+            return Err(general());
         }
-        if label.is_some() {
-            return Err(format!(
-                "bound variable `{v}` cannot be re-labeled in OPTIONAL MATCH"
-            ));
-        }
-        if !filters.is_empty() {
-            return Err(
-                "inline properties on the OPTIONAL MATCH start node are not supported; \
-                        use WHERE"
-                    .into(),
-            );
-        }
-        let Some(&from) = self.scope.get(&v) else {
-            return Err(format!(
-                "OPTIONAL MATCH must start from a bound variable; `{v}` is not in scope"
-            ));
-        };
         let rel = self.rel(false)?;
-        if !rel.props.is_empty() || rel.where_range.is_some() {
-            return Err(
-                "edge properties / an inline edge WHERE on OPTIONAL MATCH are not supported".into(),
-            );
-        }
+        let conditioned =
+            !rel.props.is_empty() || !rel.prop_ranges.is_empty() || rel.where_range.is_some();
         let (v2, lbl2, v2_props, v2_where, v2_le) = self.node_plain()?;
+        let rebinds = |v: &Option<String>| v.as_ref().is_some_and(|v| self.scope.contains_key(v));
+        if conditioned
+            || rel.label_expr.is_some()
+            || rebinds(&v2)
+            || rebinds(&rel.var)
+            || starts_rel(self.peek())
+            || matches!(self.peek(), Some(Tok::Comma | Tok::LParen))
+        {
+            return Err(general());
+        }
         // A bound edge variable binds the edge at `slots` and the landing node at
         // `slots+1` (matching a plain bound-edge hop); otherwise just the node.
         let bind_edge = rel.var.is_some();
@@ -4700,120 +4317,13 @@ impl Parser {
         if self.eat_kw("WHERE") {
             landing_pred = and(landing_pred, self.bool_pred()?);
         }
-        Ok(Plan::OptionalExpand {
-            input: Box::new(plan),
+        Ok(OptionalStep::Hop {
             from,
             dir: rel.dir,
             edge_label: rel.etypes,
-            // GQL OPTIONAL MATCH lands NULL for a node with no match.
-            keep_source: false,
             bind_edge,
             landing_pred: landing_pred.map(Box::new),
         })
-    }
-
-    /// A continuing `MATCH` after `WITH`: it must start from a variable already
-    /// carried into scope and extends the working table from that node (rather
-    /// than scanning afresh). A fresh/disconnected subsequent pattern — one whose
-    /// first node is unbound — is not supported in this subset.
-    fn match_continue(&mut self, plan: Plan) -> Result<Plan, String> {
-        let (var, label, props, start_where, label_expr, prop_exprs) = self.node()?;
-        // A continuing MATCH whose first node is a FRESH (unbound) variable is a new
-        // INDEPENDENT pattern, cross-joined with the working table (`MATCH (p:P) MATCH
-        // (q:Q) …`) — parsed in its own slot space, then joined on any shared variable.
-        let bound_start = var.as_ref().and_then(|v| self.scope.get(v)).copied();
-        if bound_start.is_none() {
-            let mut sub_scope: HashMap<String, usize> = HashMap::new();
-            if let Some(v) = &var {
-                sub_scope.insert(v.clone(), 0);
-            }
-            let mut sub_slots = 1usize;
-            let mut seed = node_prop_filters(Plan::Scan { label }, 0, props);
-            if let Some(le) = label_expr {
-                seed = seed.filter(lower_label_expr(&le, 0));
-            }
-            // An inline condition that also reads an OUTER variable spans two slot spaces — the
-            // pattern's own (0-based, what `seed` is in) and the working table's — so it cannot
-            // filter inside the pattern. It is held (`late_conds`) until after the join, where
-            // `self.scope` has the outer names at their own slots and this pattern's shifted past
-            // them. Any element of the pattern may carry one (items 158 and 3778).
-            //
-            // A condition on the pattern's own variables stays INSIDE: there it prunes before the
-            // expansion, which is where it is worth most.
-            let outer_late = self.late_conds.replace(Vec::new());
-            seed = self.apply_prop_exprs(seed, 0, prop_exprs, &sub_scope)?;
-            if let Some(r) = start_where {
-                seed = self.apply_inline_where(seed, r, &sub_scope)?;
-            }
-            let p2 = self.extend_chain(seed, &mut sub_scope, &mut sub_slots, 0)?;
-            let late = std::mem::replace(&mut self.late_conds, outer_late).unwrap_or_default();
-            let width = self.slots;
-            let on: Vec<(usize, usize)> = sub_scope
-                .iter()
-                .filter_map(|(v, &r)| self.scope.get(v).map(|&l| (l, r)))
-                .collect();
-            let mut plan = Plan::join(plan, p2, on);
-            for (v, &r) in &sub_scope {
-                self.scope.entry(v.clone()).or_insert(width + r);
-            }
-            self.slots = width + sub_slots;
-
-            // Both slot spaces are in one scope now. Applied BEFORE any trailing clause `WHERE`,
-            // which is the order they were written in.
-            for cond in late {
-                let pred = match cond {
-                    LateCond::Prop { slot, key, value } => {
-                        prop_eq(width + slot, key, self.parse_captured_where(value)?)
-                    }
-                    LateCond::Where(range) => self.parse_captured_pred(range)?,
-                };
-                plan = plan.filter(pred);
-            }
-
-            if self.eat_kw("WHERE") {
-                plan = plan.filter(self.bool_pred()?);
-            }
-            return Ok(plan);
-        }
-        let Some(v) = var else {
-            return Err("a MATCH after WITH must start from a bound variable".into());
-        };
-        if label.is_some() {
-            return Err(format!(
-                "bound variable `{v}` cannot be re-labeled in a continuing MATCH"
-            ));
-        }
-        if !props.is_empty() || !prop_exprs.is_empty() {
-            return Err(format!(
-                "bound variable `{v}` cannot be re-constrained with inline properties in a \
-                 continuing MATCH; use WHERE"
-            ));
-        }
-        let Some(&from) = self.scope.get(&v) else {
-            return Err(format!(
-                "continuing MATCH must start from a carried variable; `{v}` is not in scope"
-            ));
-        };
-        // An inline `WHERE` on the (already-bound) start variable is a plain predicate on
-        // the working table — the exact equivalent of a trailing WHERE (ISO element-pattern
-        // predicate). Resolve it against the current scope (which holds `v`) BEFORE the
-        // scope is moved out for `extend_chain`.
-        let mut plan = plan;
-        if let Some(range) = start_where {
-            let pred = self.parse_captured_pred(range)?;
-            plan = plan.filter(pred);
-        }
-        // Move scope/slots out so `extend_chain` can borrow them while it also
-        // borrows `self` (the parser cursor); restore them afterwards.
-        let mut scope = std::mem::take(&mut self.scope);
-        let mut slots = self.slots;
-        let mut plan = self.extend_chain(plan, &mut scope, &mut slots, from)?;
-        self.scope = scope;
-        self.slots = slots;
-        if self.eat_kw("WHERE") {
-            plan = plan.filter(self.bool_pred()?);
-        }
-        Ok(plan)
     }
 
     /// A `WITH` boundary: project/aggregate the working table (exactly as `RETURN`
@@ -4857,7 +4367,9 @@ impl Parser {
         for (n, e) in new_binds {
             items.push(RetItem::Key(n, e));
         }
-        let (plan, out_names) = apply_items(plan, &items);
+        let items = carried(items);
+        self.move_kinds(&items);
+        let (plan, out_names) = apply_items(plan, &items)?;
         let mut scope = HashMap::new();
         for (i, name) in out_names.iter().enumerate() {
             scope.insert(name.clone(), i);
@@ -4907,67 +4419,62 @@ impl Parser {
 
     fn with_clause(&mut self, plan: Plan) -> Result<Plan, String> {
         let distinct = self.eat_kw("DISTINCT");
-        let items = self.return_items()?;
-        // Carry group-variable list typing across the WITH boundary: `WITH e AS hops`
-        // (where `e` is an edge group list) must keep `hops` an EDGE list, so a later
-        // `hops[i].amt` still resolves the edge property. A bare `Slot` item re-projects
-        // to output column `i` (item order, no aggregate), so map the old
-        // node-/edge-list slots onto their new columns.
-        if !items.iter().any(RetItem::has_agg) {
-            let (mut new_node, mut new_edge) = (HashSet::new(), HashSet::new());
-            for (i, it) in items.iter().enumerate() {
-                if let RetItem::Key(_, Expr::Slot(s)) = it {
-                    if self.group_node_slots.contains(s) {
-                        new_node.insert(i);
-                    }
-                    if self.group_edge_slots.contains(s) {
-                        new_edge.insert(i);
-                    }
-                }
-            }
-            self.group_node_slots = new_node;
-            self.group_edge_slots = new_edge;
-        } else {
-            self.group_node_slots.clear();
-            self.group_edge_slots.clear();
-        }
-        let (mut plan, out_names) = apply_items(plan, &items);
-        if distinct {
-            plan = plan.distinct();
-        }
-        let mut scope = HashMap::new();
-        for (i, name) in out_names.iter().enumerate() {
-            scope.insert(name.clone(), i);
-        }
-        self.scope = scope;
-        self.slots = out_names.len();
-        let keys = if self.eat_kw("ORDER") {
+        let items = carried(self.return_items()?);
+        let (before, at) = (self.bindings(), self.pos);
+        self.enter_outputs(distinct, &items);
+        // The scope is the projected columns now, so a key is any expression over them (`WITH n ORDER BY n.age`). One
+        // that reads what the projection drops is sorted before it does.
+        let sorts = if self.eat_kw("ORDER") {
             if !self.eat_kw("BY") {
                 return Err("expected BY after ORDER".into());
             }
-            // The scope is the projected columns now, so a key is any expression over them (`WITH n ORDER BY n.age`).
-            self.standalone_sort_keys()?
-        } else {
-            Vec::new()
-        };
-        // `OFFSET` is the ISO spelling of `SKIP` — a synonym here (the TS engine accepts both).
-        let skip = if self.eat_kw("SKIP") || self.eat_kw("OFFSET") {
-            Some(self.usize_lit()?)
-        } else {
+            self.standalone_sort_keys().ok()
+        } else if self.peek_kw("GROUP") {
             None
-        };
-        let limit = if self.eat_kw("LIMIT") {
-            Some(self.usize_lit()?)
         } else {
-            None
+            Some(Vec::new())
         };
-        if !keys.is_empty() || skip.is_some() || limit.is_some() {
-            plan = plan.order_page(keys, skip, limit);
-        }
+        let mut plan = if let Some(keys) = sorts {
+            let mut plan = apply_items(plan, &items)?.0;
+            if distinct {
+                plan = plan.distinct();
+            }
+            let (skip, limit) = self.skip_limit()?;
+            if !keys.is_empty() || skip.is_some() || limit.is_some() {
+                plan = plan.order_page(keys, skip, limit);
+            }
+            plan
+        } else {
+            self.restore(before);
+            self.pos = at;
+            let plan = self.project_and_page(plan, distinct, &items, false)?;
+            self.enter_outputs(distinct, &items);
+            plan
+        };
         if self.eat_kw("WHERE") {
             plan = plan.filter(self.bool_pred()?);
         }
         Ok(plan)
+    }
+
+    /// Bind what a `WITH` list returns, and nothing else.
+    fn enter_outputs(&mut self, distinct: bool, items: &[RetItem]) {
+        // `WITH e AS hops`, where `e` is a list of edges or a path, must keep `hops` one, so a later `hops[i].amt` or
+        // `nodes(hops)` still reads it.
+        self.move_kinds(items);
+        // The row's own walk survives a plain projection, and stays readable under its name; past any other it is the
+        // value the projection made of it.
+        let keeps =
+            |it: &RetItem| matches!(it, RetItem::Key(n, Expr::Path) if self.path_vars.contains(n));
+        if distinct || items.iter().any(RetItem::has_agg) || !items.iter().any(keeps) {
+            self.path_vars.clear();
+        }
+        self.scope = items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.name(), i))
+            .collect();
+        self.slots = items.len();
     }
 
     /// An inline correlated subquery `CALL (scope) { MATCH … [WHERE] RETURN … }`.
@@ -4976,18 +4483,15 @@ impl Parser {
     /// (a lateral join). The named-procedure form (`CALL name(cfg) YIELD …`) is
     /// deferred to the algorithms phase — its catalog is those procedures.
     fn call_inline(&mut self, plan: Plan, optional: bool) -> Result<Plan, String> {
-        let outer_width = self.slots;
+        let plan = self.settle_path(plan);
         // The ISO `<variable scope clause>` — the `(scope)` — is OPTIONAL: a bare
         // `CALL { … }` is the uncorrelated inline call (empty scope), exactly like
-        // `CALL () { … }`. Anything that is neither `(` nor `{` (a bare name) is the
-        // deferred named-procedure call.
+        // `CALL () { … }`. A bare name is the named-procedure call.
         if !self.eat(&Tok::LParen) {
             if self.peek() == Some(&Tok::LBrace) {
-                return self.call_inline_uncorrelated(plan, outer_width, optional);
+                return self.call_uncorrelated(plan, optional);
             }
-            return Err("only the inline `CALL [(scope)] { … }` form is supported; \
-                        named-procedure CALL is deferred to the algorithms phase"
-                .into());
+            return self.call_procedure(Some(plan), optional);
         }
         let mut scope_vars: Vec<String> = Vec::new();
         if self.peek() != Some(&Tok::RParen) {
@@ -5000,331 +4504,18 @@ impl Parser {
         }
         self.expect(&Tok::RParen)?;
         if scope_vars.is_empty() {
-            return self.call_inline_uncorrelated(plan, outer_width, optional);
+            return self.call_uncorrelated(plan, optional);
         }
-        for v in &scope_vars {
-            if !self.scope.contains_key(v) {
-                return Err(format!("CALL scope variable `{v}` is not bound"));
-            }
-        }
-
-        self.expect(&Tok::LBrace)?;
-        // Parse the first arm, then any `UNION`/`EXCEPT`/`INTERSECT` tail (each a full
-        // MATCH…RETURN arm). call_arm leaves `self.scope` restored to the outer scope,
-        // so each following arm re-imports the scope variables cleanly.
-        let (body, items) = self.call_arm(&scope_vars, outer_width)?;
-        let mut parts_raw: Vec<(crate::ir::CombineOp, bool, Plan, Vec<RetItem>)> = Vec::new();
-        loop {
-            let op = if self.eat_kw("UNION") {
-                crate::ir::CombineOp::Union
-            } else if self.eat_kw("EXCEPT") {
-                crate::ir::CombineOp::Except
-            } else if self.eat_kw("INTERSECT") {
-                crate::ir::CombineOp::Intersect
-            } else {
-                break;
-            };
-            let all = self.eat_kw("ALL");
-            let (b, it) = self.call_arm(&scope_vars, outer_width)?;
-            parts_raw.push((op, all, b, it));
-        }
-        self.expect(&Tok::RBrace)?;
-
-        // A single scalar-aggregate RETURN (no set-op tail) is a correlated aggregate
-        // subquery: for each outer row, reduce the body's sub-matches. `COUNT` counts them
-        // (0 if none — the outer row survives); `SUM`/`AVG`/`MIN`/`MAX` reduce the argument
-        // (NULL over an empty match — SQL aggregate-of-nothing). Appended via a projection
-        // that passes the outer columns through and adds the aggregate.
-        if parts_raw.is_empty() && items.len() == 1 {
-            if let RetItem::Agg(agg) = &items[0] {
-                use crate::ir::AggFn;
-                let subquery = if agg.distinct {
-                    None
-                } else {
-                    match agg.func {
-                        AggFn::Count => Some(Expr::CountSubquery {
-                            body: Box::new(body.clone()),
-                            outer_width,
-                        }),
-                        AggFn::Sum | AggFn::Avg | AggFn::Min | AggFn::Max => {
-                            // The aggregate must have an argument (`sum(*)` is not a thing).
-                            agg.arg.clone().map(|arg| Expr::AggSubquery {
-                                body: Box::new(body.clone()),
-                                scalar: Box::new(arg),
-                                func: agg.func,
-                                outer_width,
-                            })
-                        }
-                        _ => None,
-                    }
-                };
-                if let Some(sub) = subquery {
-                    let name = agg.name.clone();
-                    let mut by_slot: Vec<Option<String>> = vec![None; outer_width];
-                    for (n, &s) in self.scope.iter() {
-                        if s < outer_width {
-                            by_slot[s] = Some(n.clone());
-                        }
-                    }
-                    let mut proj: Vec<(String, Expr)> = by_slot
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, nm)| (nm.unwrap_or_else(|| format!("col{i}")), Expr::Slot(i)))
-                        .collect();
-                    proj.push((name.clone(), sub));
-                    self.scope.insert(name, outer_width);
-                    self.slots = outer_width + 1;
-                    return Ok(plan.project(proj));
-                }
-            }
-        }
-        let yields = call_items_to_yields(items)?;
-        let parts: Vec<crate::ir::CallPart> = parts_raw
-            .into_iter()
-            .map(|(op, all, b, it)| {
-                Ok(crate::ir::CallPart {
-                    op,
-                    all,
-                    body: b,
-                    yields: call_items_to_yields(it)?,
-                })
-            })
-            .collect::<Result<_, String>>()?;
-
-        // Bind the (first arm's) yields as the outer scope's new trailing columns; the
-        // subquery's internal variables do not survive.
-        for (i, (name, _)) in yields.iter().enumerate() {
-            self.scope.insert(name.clone(), outer_width + i);
-        }
-        self.slots = outer_width + yields.len();
-        Ok(Plan::CallInline {
-            input: Box::new(plan),
-            body: Box::new(body),
-            yields,
-            outer_width,
-            optional,
-            parts,
-        })
-    }
-
-    /// Parse ONE arm of an inline correlated CALL body: `MATCH <pattern> [WHERE …]
-    /// RETURN <items>`. The pattern may start from a declared scope variable (an Expand
-    /// rooted at it) or from a FRESH `(x:Label)` node (a Scan cross-joined with the
-    /// prov-seed — every seed row × every matching node). The body is provenance-tagged:
-    /// slot `outer_width` is RESERVED for the per-outer-row id (the layout the exec
-    /// seeds), so body variables append from `outer_width + 1`. Returns the arm's body
-    /// plan (before projection) and its raw RETURN items; `self.scope` is left restored
-    /// to the outer scope.
-    fn call_arm(
-        &mut self,
-        scope_vars: &[String],
-        outer_width: usize,
-    ) -> Result<(Plan, Vec<RetItem>), String> {
-        if !self.eat_kw("MATCH") {
-            return Err("a CALL subquery must begin with MATCH".into());
-        }
-        // Import the scope variables at their OUTER slots; the prov id sits at
-        // `outer_width`, so fresh body variables start at `outer_width + 1`.
-        let mut sub_scope: HashMap<String, usize> = scope_vars
-            .iter()
-            .map(|s| (s.clone(), self.scope[s]))
-            .collect();
-        let mut sub_slots = outer_width + 1;
-        let (var, label, props, start_where, le) = self.node_plain()?;
-        // A start node naming a declared scope variable roots an Expand from it (and may
-        // not be re-labeled or re-constrained); anything else is a fresh correlated Scan.
-        let scope_root = match &var {
-            Some(v) if scope_vars.contains(v) => {
-                if label.is_some() || le.is_some() {
-                    return Err(format!(
-                        "scope variable `{v}` cannot be re-labeled inside a CALL subquery"
-                    ));
-                }
-                if !props.is_empty() {
-                    return Err(format!(
-                        "scope variable `{v}` cannot be re-constrained with inline properties \
-                         inside a CALL subquery; use WHERE"
-                    ));
-                }
-                true
-            }
-            _ => false,
-        };
-        let (mut body, from) = if scope_root {
-            (Plan::Row, self.scope[var.as_ref().unwrap()])
-        } else {
-            // Fresh scan: the new node lands at `outer_width + 1`; when pull_body reaches
-            // this leaf the prov-seed carries exactly `outer_width + 1` columns, so the
-            // Scan cross-joins each seed row with every matching node.
-            let node_slot = sub_slots; // outer_width + 1
-            if let Some(v) = &var {
-                sub_scope.insert(v.clone(), node_slot);
-            }
-            sub_slots += 1;
-            let mut b = node_prop_filters(Plan::Scan { label }, node_slot, props);
-            // A compound label expression (`:T&U`, `:A|B`, `:!X`) seeds the scan on one
-            // positive label and residual-filters the rest — the same lowering a plain
-            // MATCH node uses (equivalent spellings).
-            if let Some(le) = le {
-                b = b.filter(lower_label_expr(&le, node_slot));
-            }
-            (b, node_slot)
-        };
-        // An inline `WHERE` on the start node (ISO element-pattern predicate) constrains THAT
-        // ELEMENT, so it must filter the start node BEFORE the chain hops away from it.
-        //
-        // It used to be applied after `extend_chain`, which put the `Filter` ABOVE the
-        // `Expand` — and there a start node whose hop matched nothing never had the predicate
-        // evaluated at all. A predicate that FAULTS on such a node therefore faulted in the TS
-        // engine and answered here: `CALL (n) { MATCH (n WHERE (n.n % n.x) <> […])-[:E]->(m) …`
-        // raised `E_INVALID_VALUE` in TS and returned rows in native. Every OTHER spelling of
-        // the same pattern — the same `MATCH` outside a `CALL`, with or without a leading
-        // label — already filtered below the hop and already agreed; only the body's
-        // scope-rooted start node did not.
-        //
-        // The predicate resolves against the SUBQUERY scope, which already holds the start
-        // variable here (a scope root at its outer slot, a fresh scan at `outer_width + 1`),
-        // so the scope is installed for the parse and restored before the chain is built —
-        // `extend_chain` takes `sub_scope` explicitly and must not see the swap.
-        if let Some(r) = start_where {
-            let outer = std::mem::replace(&mut self.scope, sub_scope.clone());
-            let saved_slots = self.slots;
-            self.slots = sub_slots;
-            let pred = self.parse_captured_pred(r);
-            self.scope = outer;
-            self.slots = saved_slots;
-            body = body.filter(pred?);
-        }
-        body = self.extend_chain(body, &mut sub_scope, &mut sub_slots, from)?;
-
-        let outer_scope = std::mem::replace(&mut self.scope, sub_scope);
-        self.slots = sub_slots;
-        if self.eat_kw("WHERE") {
-            body = body.filter(self.bool_pred()?);
-        }
-        if !self.eat_kw("RETURN") {
-            self.scope = outer_scope;
-            return Err("a CALL subquery needs a RETURN".into());
-        }
-        let items = self.return_items()?;
-        self.scope = outer_scope;
-        // The SAME canonicalization `correlated_subquery_body` gets (item 521), for the same
-        // reason: a `CALL (x) { … }` arm is a correlated body nested inside a `Plan::CallInline`
-        // (or, for a lone scalar aggregate, inside an `Expr`), and `opt` reaches neither. The
-        // body is provenance-tagged — slot `outer_width` holds the per-outer-row id — so the
-        // `Plan::Row` leaf stands for `outer_width + 1` columns. Measured at 200,000 vertices:
-        // `CALL (x) { MATCH (x)-[:KNOWS]->(b:Half) WHERE b.age > 50 RETURN b }` cost 171.4 ms
-        // against 8.1 for the same arm with the label dropped (item 522).
-        let body = canon_body_labels(body, outer_width + 1);
-        Ok((body, items))
-    }
-
-    /// `CALL () { <subquery> }` — an UNCORRELATED (empty-scope) inline subquery. The
-    /// body is an INDEPENDENT query (a fresh MATCH … RETURN, aggregates allowed) run
-    /// once; its rows CROSS-JOIN the outer working table, appending the yielded
-    /// columns. The `()` scope imports nothing, so an outer variable is UNKNOWN in the body, as in the
-    /// TS engine, and the body may bind the same name itself. (It used to read as NULL there, even where the body did
-    /// bind it: `MATCH (a) CALL { MATCH (a:P) RETURN a.k AS k }` answered NULL for every row, item 3778.) The `CALL (` and
-    /// `)` are already consumed; the outer scope is intact in `self`.
-    fn call_inline_uncorrelated(
-        &mut self,
-        plan: Plan,
-        outer_width: usize,
-        optional: bool,
-    ) -> Result<Plan, String> {
-        self.expect(&Tok::LBrace)?;
-        // Parse the body in a FRESH slot space with no outer name in scope. A parse error discards the
-        // whole parser, so the saved state need not be restored on the error paths.
-        let outer_scope = std::mem::take(&mut self.scope);
-        let outer_lets = std::mem::take(&mut self.lets);
-        let outer_paths = std::mem::take(&mut self.path_vars);
-        self.slots = 0;
-        // The `<simple linear query statement>` (the MATCH part) is OPTIONAL in ISO GQL —
-        // `<ambient linear query statement> ::= [ … ] <primitive result statement>` — so a
-        // body may be a bare `RETURN`. Without a MATCH the body is a single unit row.
-        let body = if self.eat_kw("MATCH") {
-            self.match_body()?
-        } else {
-            Plan::Row
-        };
-        if !self.eat_kw("RETURN") {
-            return Err("a CALL subquery needs a RETURN".into());
-        }
-        let items = self.return_items()?;
-        let (mut body_out, out_names) = apply_items(body, &items);
-
-        // A `UNION`/`EXCEPT`/`INTERSECT` tail: each arm is an INDEPENDENT global query
-        // (fresh slot space, same outer-var isolation), combined with the ordinary
-        // top-level set operator. The whole combined body is a single GLOBAL result set
-        // that then cross-joins the outer table — no per-outer-row grouping needed
-        // (nothing correlates).
-        loop {
-            let op = if self.eat_kw("UNION") {
-                crate::ir::CombineOp::Union
-            } else if self.eat_kw("EXCEPT") {
-                crate::ir::CombineOp::Except
-            } else if self.eat_kw("INTERSECT") {
-                crate::ir::CombineOp::Intersect
-            } else {
-                break;
-            };
-            let all = self.eat_kw("ALL");
-            // A fresh arm scope (the outer-var isolation lets stay in place).
-            self.scope = HashMap::new();
-            self.slots = 0;
-            self.path_vars = HashSet::new();
-            self.group_node_slots = HashSet::new();
-            self.group_edge_slots = HashSet::new();
-            self.group_var_depth = HashMap::new();
-            let arm_body = if self.eat_kw("MATCH") {
-                self.match_body()?
-            } else {
-                Plan::Row
-            };
-            if !self.eat_kw("RETURN") {
-                return Err("a CALL subquery needs a RETURN".into());
-            }
-            let arm_items = self.return_items()?;
-            let (arm_out, _) = apply_items(arm_body, &arm_items);
-            body_out = Plan::Union {
-                left: Box::new(body_out),
-                right: Box::new(arm_out),
-                all,
-                op,
-            };
-        }
-        self.expect(&Tok::RBrace)?;
-
-        // Restore the outer scope; the yields append as its new trailing columns
-        // (cross-join layout: right slot `j` lands at `outer_width + j`).
-        self.lets = outer_lets;
-        self.path_vars = outer_paths;
-        self.scope = outer_scope;
-        for (i, name) in out_names.iter().enumerate() {
-            self.scope.insert(name.clone(), outer_width + i);
-        }
-        self.slots = outer_width + out_names.len();
-        // `OPTIONAL CALL { … }`: a LEFT-OUTER cross-join — when the (global) body yields no
-        // rows, each outer row still appears once with NULL-filled yields. `NullPadIfEmpty`
-        // turns an empty body into a single null row before the cross-join; a non-empty body
-        // is the ordinary cross-join. (A plain `CALL { … }` inner-joins, dropping outer rows
-        // when the body is empty.)
-        let right = if optional {
-            Plan::NullPadIfEmpty {
-                input: Box::new(body_out),
-                width: out_names.len(),
-            }
-        } else {
-            body_out
-        };
-        Ok(Plan::join(plan, right, Vec::new()))
+        self.nest(|p| p.call_correlated(plan, &scope_vars, optional))
     }
 
     /// A top-level named-procedure call `CALL name(config) [YIELD col [AS a], …]`.
     /// The procedure (a built-in graph algorithm) produces `[node, <result>]`; a
     /// YIELD selects/renames those columns (default = both). The result flows on to
     /// any following clause (RETURN/WITH/…), or the CALL is a complete statement.
-    fn call_procedure(&mut self) -> Result<Plan, String> {
+    /// After other statements (`input`) its rows are cross-joined with theirs, and `OPTIONAL` keeps theirs when it has none.
+    fn call_procedure(&mut self, input: Option<Plan>, optional: bool) -> Result<Plan, String> {
+        let before = (std::mem::take(&mut self.scope), self.slots);
         let name = self.name("a procedure name")?;
         let result_col = crate::algo::procedure_result_col(&name)
             .ok_or_else(|| format!("unknown procedure `{name}`"))?;
@@ -5364,6 +4555,10 @@ impl Parser {
                 (result_col.to_string(), Expr::Slot(1)),
             ]
         };
+        if let Some((_, Value::Str(key))) = config.iter().find(|(k, _)| k == "writeProperty") {
+            let key = key.to_string();
+            return Ok(self.writing_procedure(input, before, name, config, key, items, optional));
+        }
         // Rebind scope to the (aliased) yielded columns for any following clause.
         self.scope = items
             .iter()
@@ -5372,11 +4567,66 @@ impl Parser {
             .collect();
         self.slots = items.len();
         let plan = Plan::CallProcedure { name, config }.project(items);
-        if self.pos == self.toks.len() {
-            Ok(plan)
-        } else {
-            self.query_tail(plan)
+        let Some(input) = input else {
+            return Ok(plan);
+        };
+        let (width, outer) = (self.slots, before.1);
+        let columns = std::mem::replace(&mut self.scope, before.0);
+        for (name, slot) in columns {
+            self.scope.insert(name, outer + slot);
         }
+        self.slots = outer + width;
+        let right = if optional {
+            Plan::NullPadIfEmpty {
+                input: Box::new(plan),
+                width,
+            }
+        } else {
+            plan
+        };
+        Ok(Plan::join(input, right, Vec::new()))
+    }
+
+    /// A named procedure told to store its result on the nodes, which makes the statement one that writes. It used to
+    /// ignore that (item 3779).
+    #[allow(clippy::too_many_arguments)]
+    fn writing_procedure(
+        &mut self,
+        input: Option<Plan>,
+        (scope, slots): (HashMap<String, usize>, usize),
+        name: String,
+        config: Vec<(String, Value)>,
+        key: String,
+        items: Vec<(String, Expr)>,
+        optional: bool,
+    ) -> Plan {
+        let alone = input.is_none();
+        // `Plan::Row` has one column.
+        let base = if alone { 1 } else { slots };
+        self.scope = scope;
+        self.slots = base + items.len();
+        let mut columns = Vec::new();
+        let mut returned = Vec::new();
+        for (i, (alias, from)) in items.into_iter().enumerate() {
+            self.scope.insert(alias.clone(), base + i);
+            returned.push((alias, Expr::Slot(base + i)));
+            columns.push(matches!(from, Expr::Slot(1)));
+        }
+        let mut stages = vec![
+            crate::ir::Stage::Read(input.unwrap_or(Plan::Row)),
+            crate::ir::Stage::Procedure {
+                base,
+                name,
+                config,
+                key,
+                columns,
+                optional,
+            },
+        ];
+        if alone && matches!(self.peek(), None | Some(Tok::RBrace)) {
+            stages.push(crate::ir::Stage::Read(Plan::Row.project(returned)));
+        }
+        Plan::Staged(stages)
     }
 
     /// An optional `{n}` / `{n,m}` / `{n,}` quantifier after a relationship. An
@@ -5431,15 +4681,34 @@ impl Parser {
         Ok((v, l, p, w, le))
     }
 
+    /// The variable of a node or an edge, if it has one.
+    fn element_var(&mut self) -> Result<Option<String>, String> {
+        if !self.at_var() || self.peek_kw("WHERE") || self.peek_kw("IS") {
+            return Ok(None);
+        }
+        let name = self.var("a variable")?;
+        let slot = self.scope.get(&name);
+        if self.path_vars.contains(&name) || slot.is_some_and(|s| self.path_values.contains(s)) {
+            return Err(format!("variable `{name}` is already defined, as a path"));
+        }
+        if slot.is_none() {
+            if let Some(walk) = &self.walk {
+                if walk.scope.contains_key(&name) || walk.table.contains_key(&name) {
+                    return Err(format!(
+                        "E_NOT_IMPLEMENTED: a subquery in the condition of a quantified pattern cannot match from \
+                         `{name}`, which is outside that pattern's own step"
+                    ));
+                }
+            }
+        }
+        Ok(Some(name))
+    }
+
     // node := '(' [var] [':' Label] ')'
     fn node(&mut self) -> Result<ParsedNode, String> {
         self.expect(&Tok::LParen)?;
         // An identifier here is the node variable; the label (if any) follows ':'.
-        let var = if self.at_var() {
-            Some(self.var("a variable")?)
-        } else {
-            None
-        };
+        let var = self.element_var()?;
         // The label: `:LabelExpr` or the `IS LabelExpr` introducer. A bare positive
         // label is the seed `Scan` label; a compound expression (`:A&B`, `:A|B`,
         // `:!A`, `:%`) yields a residual per-slot filter (`label_expr`).
@@ -5490,13 +4759,13 @@ impl Parser {
 
     fn label_factor(&mut self) -> Result<LabelExpr, String> {
         if self.eat(&Tok::Bang) {
-            return Ok(LabelExpr::Not(Box::new(self.label_factor()?)));
+            return Ok(LabelExpr::Not(Box::new(self.nest(Self::label_factor)?)));
         }
         if self.eat(&Tok::Percent) {
             return Ok(LabelExpr::Any);
         }
         if self.eat(&Tok::LParen) {
-            let e = self.parse_label_expr()?;
+            let e = self.nest(Self::parse_label_expr)?;
             self.expect(&Tok::RParen)?;
             return Ok(e);
         }
@@ -5549,15 +4818,13 @@ impl Parser {
                 var: None,
                 props: Vec::new(),
                 prop_exprs: Vec::new(),
+                prop_ranges: Vec::new(),
+                label_expr: None,
                 where_range: None,
             });
         }
         self.expect(&Tok::LBracket)?;
-        let var = if self.at_var() {
-            Some(self.var("a variable")?)
-        } else {
-            None
-        };
+        let var = self.element_var()?;
         // `:Type` is OPTIONAL — `-[r]->` / `-[]->` is an UNTYPED hop (any edge type),
         // matching the TS engine's bracketed untyped relationship. (The TS engine's BARE `-->` has
         // different semantics — it matches nothing — so it is deliberately NOT
@@ -5567,27 +4834,17 @@ impl Parser {
         // A leading `!` NEGATES the type set (`:!T` / `:!(A|B|C)`) — the hop matches
         // any edge whose type is NOT one of the named ones. Encoded as a "!" sentinel
         // first element, which `want_etypes` resolves to the complement id set.
-        let mut etypes = Vec::new();
-        if self.eat(&Tok::Colon) {
-            if self.eat(&Tok::Bang) {
-                etypes.push("!".to_string());
-                if self.eat(&Tok::LParen) {
-                    etypes.push(self.name("a label name")?);
-                    while self.eat(&Tok::Pipe) {
-                        etypes.push(self.name("a label name")?);
-                    }
-                    self.expect(&Tok::RParen)?;
-                } else {
-                    etypes.push(self.name("a label name")?);
-                }
-            } else {
-                etypes.push(self.name("a label name")?);
-                while self.eat(&Tok::Pipe) {
-                    etypes.push(self.name("a label name")?);
-                }
+        let (mut etypes, mut label_expr) = (Vec::new(), None);
+        if self.eat(&Tok::Colon) || self.eat_kw("IS") {
+            let le = self.parse_label_expr()?;
+            match le.edge_types() {
+                Some(types) => etypes = types,
+                None if insert_ctx => return Err("an INSERT edge takes one label".into()),
+                None => label_expr = Some(le),
             }
         }
         let mut prop_exprs = Vec::new();
+        let mut prop_ranges = Vec::new();
         let props = if matches!(self.peek(), Some(Tok::LBrace)) {
             let (lits, exprs) = self.props()?;
             if !exprs.is_empty() {
@@ -5599,11 +4856,8 @@ impl Parser {
                         prop_exprs.push((k, self.parse_captured_where(range)?));
                     }
                 } else {
-                    // A MATCH edge property is a FILTER, not a creation — an expression
-                    // there uses an inline edge `WHERE` (the correlated-edge lowering).
-                    return Err(
-                        "an inline edge property expression is not supported; use an inline WHERE on the edge".into(),
-                    );
+                    // A MATCH edge property is a FILTER, not a creation: it waits for the edge's slot.
+                    prop_ranges = exprs;
                 }
             }
             lits
@@ -5685,6 +4939,8 @@ impl Parser {
             var,
             props,
             prop_exprs,
+            prop_ranges,
+            label_expr,
             where_range,
         })
     }
@@ -5701,12 +4957,19 @@ impl Parser {
                 let mut vars: Vec<(usize, String)> =
                     self.scope.iter().map(|(k, &s)| (s, k.clone())).collect();
                 vars.sort_by_key(|&(s, _)| s);
-                if vars.is_empty() {
+                if vars.is_empty() && self.path_vars.is_empty() {
                     return Err("RETURN * requires at least one bound variable".into());
                 }
                 for (slot, name) in vars {
-                    items.push(RetItem::Key(name, Expr::Slot(slot)));
+                    items.push(RetItem::Key(name, self.whole_variable(slot)));
                 }
+                let mut paths: Vec<&String> = self.path_vars.iter().collect();
+                paths.sort();
+                items.extend(
+                    paths
+                        .into_iter()
+                        .map(|name| RetItem::Key(name.clone(), Expr::Path)),
+                );
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -5721,10 +4984,7 @@ impl Parser {
                 // which we re-parse with aggregate hoisting into a `RetItem::AggExpr`.
                 if is_operator_continuation(self.peek()) {
                     self.pos = save;
-                    self.having_base = AGG_SLOT_BASE;
-                    self.having_aggs = Some(Vec::new());
-                    let expr = self.expr()?;
-                    let aggs = self.having_aggs.take().expect("hoisting");
+                    let (expr, aggs) = self.with_aggregates(0, Self::expr)?;
                     let name = if self.eat_kw("AS") {
                         self.name("an alias name")?
                     } else {
@@ -5761,11 +5021,7 @@ impl Parser {
                 // path above already uses. Enabling it here is inert when the item contains no
                 // aggregate — `having_aggs` comes back empty and the item is a plain `Key`,
                 // byte-for-byte what it was.
-                self.having_base = AGG_SLOT_BASE;
-                self.having_aggs = Some(Vec::new());
-
-                let e = self.expr()?;
-                let aggs = self.having_aggs.take().unwrap_or_default();
+                let (e, aggs) = self.with_aggregates(0, Self::expr)?;
                 let name = if self.eat_kw("AS") {
                     self.name("an alias name")?
                 } else {
@@ -5825,6 +5081,7 @@ impl Parser {
     // aggregate_call := aggName '(' ( '*' | [DISTINCT] expr ) ')'
     // returns (arg, distinct); arg is None only for `count(*)`.
     fn aggregate_call(&mut self) -> Result<(Option<Expr>, bool, Option<f64>), String> {
+        let func = self.peek_agg();
         self.pos += 1; // the aggregate name (already validated by peek_agg)
         self.expect(&Tok::LParen)?;
         if self.eat(&Tok::Star) {
@@ -5840,6 +5097,8 @@ impl Parser {
                 Expr::Lit(Value::Num(f)) => Some(f),
                 _ => return Err("percentile fraction must be a numeric constant".into()),
             }
+        } else if matches!(func, Some(AggFn::PercentileCont | AggFn::PercentileDisc)) {
+            return Err("E_INVALID_VALUE: a percentile needs a numeric literal fraction".into());
         } else {
             None
         };
@@ -5975,14 +5234,7 @@ impl Parser {
             // `'<label>' IN labels(x)` (the label set is never null, so `IS NOT
             // LABELED` is a plain negation).
             if self.eat_kw("LABELED") {
-                let label = self.name("a label name")?;
-                let pred = Expr::In {
-                    needle: Box::new(Expr::Lit(Value::Str(label.into()))),
-                    haystack: Box::new(Expr::Call {
-                        name: "labels".into(),
-                        args: vec![left],
-                    }),
-                };
+                let pred = lower_label_of(&self.parse_label_expr()?, &left);
                 return Ok(if negated {
                     Expr::Not(Box::new(pred))
                 } else {
@@ -6410,6 +5662,9 @@ impl Parser {
                         }
                     }
                     self.expect(&Tok::RParen)?;
+                    if args.len() < 2 {
+                        return Err("ALL_DIFFERENT/SAME require at least two arguments".into());
+                    }
                     return Ok(Expr::GraphPred {
                         op,
                         args,
@@ -6503,22 +5758,51 @@ impl Parser {
     /// A variable in expression position, its name already consumed: with what may follow it, a label test (`x:Person`),
     /// a property (`x.k`) or a subscript (`x[0]`).
     fn variable_ref(&mut self, s: String) -> Result<Expr, String> {
-        // A path variable resolves to the current row's path (lineage),
-        // not a slot — there is exactly one path per row.
-        if self.path_vars.contains(&s) {
-            return self.field_chain(Expr::Path);
-        }
         // A `LET`-bound local name inlines its bound expression (innermost
         // binding wins), before any graph-variable resolution. One that only renames a
         // variable reads like that variable; any other may be a record or a list (`LET q = {…}, r = q.a`).
         let local = self.lets.iter().rev().find(|(n, _)| n == &s);
+        // A path variable resolves to the current row's path (lineage),
+        // not a slot — there is exactly one path per row.
+        if local.is_none() && self.path_vars.contains(&s) {
+            if self.walk.is_some() {
+                return Err(format!(
+                    "the path `{s}` is not complete where a condition inside it is tested"
+                ));
+            }
+            return self.field_chain(Expr::Path);
+        }
         let slot = match local.map(|(_, e)| e.clone()) {
             Some(Expr::Slot(slot)) => slot,
             Some(e) => return self.field_chain(e),
-            None => *self
-                .scope
-                .get(&s)
-                .ok_or_else(|| format!("unknown variable `{s}`"))?,
+            None => match self.scope.get(&s) {
+                Some(&slot) => slot,
+                None => {
+                    if self.walk.is_some() && self.eat(&Tok::Colon) {
+                        let label = self.parse_label_expr()?;
+                        return self.walk_read(&s, |of| match of {
+                            Expr::Slot(slot) => Ok(lower_label_expr(&label, slot)),
+                            _ => Err(format!("`{s}` has no labels")),
+                        });
+                    }
+                    let key = if self.walk.is_some() && self.eat(&Tok::Dot) {
+                        Some(self.member_name()?)
+                    } else {
+                        None
+                    };
+                    let read = self.walk_read(&s, |of| {
+                        Ok(match (key, of) {
+                            (None, of) => of,
+                            (Some(key), Expr::Slot(slot)) => Expr::Prop { slot, key },
+                            (Some(key), of) => Expr::Field {
+                                base: Box::new(of),
+                                key,
+                            },
+                        })
+                    })?;
+                    return self.field_chain(read);
+                }
+            },
         };
         // `x:LabelExpr` — a boolean label predicate in expression position
         // (`WHERE x:Person`, `WHERE x:Person|Software`, `x:A&B`, `x:!A`).
@@ -6540,6 +5824,18 @@ impl Parser {
             // nothing follows).
             self.field_chain(Expr::Slot(slot))
         }
+    }
+
+    /// What a variable in `slot` is by itself.
+    fn whole_variable(&self, slot: usize) -> Expr {
+        let kind = if self.group_node_slots.contains(&slot) {
+            crate::ir::ElemKind::Node
+        } else if self.group_edge_slots.contains(&slot) {
+            crate::ir::ElemKind::Edge
+        } else {
+            crate::ir::ElemKind::Plain
+        };
+        group_elements(kind, Expr::Slot(slot))
     }
 
     /// Consume trailing `.field` accessors on a non-variable base (a record/paren
@@ -6627,7 +5923,10 @@ impl Parser {
                 break;
             }
         }
-        Ok(base)
+        Ok(match group {
+            Some((depth, kind, applied)) if applied < depth => group_elements(kind, base),
+            _ => base,
+        })
     }
 
     // case := CASE [subject] (WHEN expr THEN expr)+ [ELSE expr] END
@@ -6733,14 +6032,16 @@ impl Parser {
     fn property_exists_expr(&mut self) -> Result<Expr, String> {
         self.expect(&Tok::LParen)?;
         let var = self.var("a variable")?;
-        let slot = *self
-            .scope
-            .get(&var)
-            .ok_or_else(|| format!("unknown variable `{var}`"))?;
         self.expect(&Tok::Comma)?;
         let key = self.member_name()?;
         self.expect(&Tok::RParen)?;
-        Ok(Expr::PropertyExists { slot, key })
+        match self.scope.get(&var) {
+            Some(&slot) => Ok(Expr::PropertyExists { slot, key }),
+            None => self.walk_read(&var, |of| match of {
+                Expr::Slot(slot) => Ok(Expr::PropertyExists { slot, key }),
+                _ => Err("property_exists takes a variable".into()),
+            }),
+        }
     }
 
     // exists := EXISTS '{' node ( rel [quant] node )* [WHERE pred] '}'
@@ -6751,14 +6052,12 @@ impl Parser {
         // An UNCORRELATED body (references no outer variable) is a self-contained
         // existence check — `EXISTS { MATCH (x:N) MATCH (y:M) }` — run once.
         if self.subquery_is_uncorrelated() {
-            let (body, _, _) = self.parse_uncorrelated_subquery_body()?;
-            self.expect(&Tok::RBrace)?;
+            let body = self.fresh_body(|_, body| Ok(body))?;
             return Ok(Expr::UncorrelatedExists {
                 body: Box::new(optimized_body(body)),
             });
         }
-        let (body, outer_width, _, _) = self.correlated_subquery_body("EXISTS")?;
-        self.expect(&Tok::RBrace)?;
+        let (body, outer_width) = self.correlated_body(|_, body, _| Ok(body))?;
         Ok(Expr::Exists {
             body: Box::new(body),
             outer_width,
@@ -6780,58 +6079,16 @@ impl Parser {
                         return true;
                     }
                 }
-                Tok::Ident(s) | Tok::Quoted(s) if self.scope.contains_key(s) => return false,
+                Tok::Ident(s) | Tok::Quoted(s)
+                    if self.scope.contains_key(s) || self.lets.iter().any(|(n, _)| n == s) =>
+                {
+                    return false
+                }
                 _ => {}
             }
             i += 1;
         }
         true
-    }
-
-    /// Parse the body of an UNCORRELATED subquery — `{ [MATCH <pattern> [WHERE]]* }`,
-    /// one or more MATCH clauses cross-joined (a shared variable becomes a join key),
-    /// or an empty body (`Plan::Row`, for a `RETURN`-only VALUE). The opening `{` is
-    /// consumed; the trailing `RETURN`/`}` are left to the caller. Parsed in a FRESH
-    /// scope; the outer scope is RESTORED before returning, and the body's own scope
-    /// and width are returned so a VALUE caller can parse a scalar RETURN against them.
-    fn parse_uncorrelated_subquery_body(
-        &mut self,
-    ) -> Result<(Plan, HashMap<String, usize>, usize), String> {
-        self.expect(&Tok::LBrace)?;
-        // A parse error aborts the whole parse, so the outer scope need only be
-        // restored on the success path.
-        let outer_scope = self.scope.clone();
-        let outer_slots = self.slots;
-        let mut scope: HashMap<String, usize> = HashMap::new();
-        let mut slots = 0usize;
-        let mut plan = Plan::Row; // a RETURN-only body projects over one unit row
-        if self.peek_kw("MATCH") || matches!(self.peek(), Some(Tok::LParen)) {
-            self.eat_kw("MATCH");
-            self.scope = HashMap::new();
-            self.slots = 0;
-            plan = self.match_body()?;
-            scope = std::mem::take(&mut self.scope);
-            slots = self.slots;
-            while self.eat_kw("MATCH") {
-                self.scope = HashMap::new();
-                self.slots = 0;
-                let p2 = self.match_body()?;
-                let s2 = std::mem::take(&mut self.scope);
-                let k2 = self.slots;
-                let on: Vec<(usize, usize)> = s2
-                    .iter()
-                    .filter_map(|(v, &r)| scope.get(v).map(|&l| (l, r)))
-                    .collect();
-                plan = Plan::join(plan, p2, on);
-                for (v, &r) in &s2 {
-                    scope.entry(v.clone()).or_insert(slots + r);
-                }
-                slots += k2;
-            }
-        }
-        self.scope = outer_scope;
-        self.slots = outer_slots;
-        Ok((plan, scope, slots))
     }
 
     // count_subquery := COUNT '{' node ( rel [quant] node )* [WHERE pred] '}' — the
@@ -6942,14 +6199,12 @@ impl Parser {
 
     fn count_subquery_expr(&mut self) -> Result<Expr, String> {
         if self.subquery_is_uncorrelated() {
-            let (body, _, _) = self.parse_uncorrelated_subquery_body()?;
-            self.expect(&Tok::RBrace)?;
+            let body = self.fresh_body(|_, body| Ok(body))?;
             return Ok(Expr::UncorrelatedCount {
                 body: Box::new(optimized_body(counted(body))),
             });
         }
-        let (body, outer_width, _, _) = self.correlated_subquery_body("COUNT")?;
-        self.expect(&Tok::RBrace)?;
+        let (body, outer_width) = self.correlated_body(|_, body, _| Ok(body))?;
         Ok(Expr::CountSubquery {
             body: Box::new(body),
             outer_width,
@@ -6964,221 +6219,15 @@ impl Parser {
         // An UNCORRELATED body is a self-contained query — build the whole thing
         // (pattern + RETURN projection/aggregate) and run it once.
         if self.subquery_is_uncorrelated() {
-            let (body, body_scope, body_slots) = self.parse_uncorrelated_subquery_body()?;
-            if !self.eat_kw("RETURN") {
-                return Err("a VALUE subquery must end with RETURN <expr>".into());
-            }
-            let saved_scope = std::mem::replace(&mut self.scope, body_scope);
-            let saved_slots = std::mem::replace(&mut self.slots, body_slots);
-            let items = self.return_items()?;
-            let (full, _) = apply_items(body, &items);
-            self.scope = saved_scope;
-            self.slots = saved_slots;
-            self.expect(&Tok::RBrace)?;
+            let body = self.fresh_body(|p, body| {
+                let items = p.value_return()?;
+                Ok(apply_items(body, &items)?.0)
+            })?;
             return Ok(Expr::UncorrelatedScalar {
-                body: Box::new(optimized_body(full)),
+                body: Box::new(optimized_body(body)),
             });
         }
-        let (body, outer_width, sub_scope, sub_slots) = self.correlated_subquery_body("VALUE")?;
-        if !self.eat_kw("RETURN") {
-            return Err("a VALUE subquery must end with RETURN <expr>".into());
-        }
-        // `RETURN count(*)` → CountSubquery (no scope needed).
-        if self.peek_kw("COUNT")
-            && matches!(self.toks.get(self.pos + 1), Some(Tok::LParen))
-            && matches!(self.toks.get(self.pos + 2), Some(Tok::Star))
-        {
-            self.eat_kw("COUNT");
-            self.expect(&Tok::LParen)?;
-            self.expect(&Tok::Star)?;
-            self.expect(&Tok::RParen)?;
-            self.expect(&Tok::RBrace)?;
-            return Ok(Expr::CountSubquery {
-                body: Box::new(body),
-                outer_width,
-            });
-        }
-        // A scalar RETURN expression, parsed against the body's sub-scope.
-        let saved_scope = std::mem::replace(&mut self.scope, sub_scope);
-        let saved_slots = std::mem::replace(&mut self.slots, sub_slots);
-        // The enclosing RETURN item parses with aggregate HOISTING on — item 436 turned it on
-        // for every item, not only the ones starting with an aggregate. A subquery's own
-        // aggregate belongs to the SUBQUERY, so the accumulator is set aside for the body and
-        // restored afterwards. Without this, `VALUE { … RETURN max(x.age) }` hoisted that `max`
-        // into the OUTER aggregate list: the outer projection became an aggregation over a slot
-        // the outer batch does not have, and the engine PANICKED with an index out of bounds
-        // rather than answering or erroring (item 498).
-        let saved_aggs = self.having_aggs.take();
-        let saved_base = self.having_base;
-        let result = self.value_subquery_tail(body, outer_width);
-        self.having_aggs = saved_aggs;
-        self.having_base = saved_base;
-        self.scope = saved_scope;
-        self.slots = saved_slots;
-        let expr = result?;
-        self.expect(&Tok::RBrace)?;
-        Ok(expr)
-    }
-
-    /// The RETURN of a correlated `VALUE { … }`, parsed in the body's sub-scope: an AGGREGATE
-    /// reduces the body's matches to one value (`AggSubquery`, the IR variant the `CALL`
-    /// lowering already uses and whose empty-group answers match pure-TS — `sum` 0, `avg` /
-    /// `min` / `max` NULL); anything else is a per-row scalar (`ScalarSubquery`).
-    fn value_subquery_tail(&mut self, body: Plan, outer_width: usize) -> Result<Expr, String> {
-        if let Some(func) = self.peek_agg() {
-            use crate::ir::AggFn;
-            let (arg, distinct, frac) = self.aggregate_call()?;
-            // Only a BARE aggregate is the whole RETURN; `max(x.age) + 1` continues with an
-            // operator and is an ordinary scalar expression over the group, which this form
-            // cannot express — it falls through to the error below rather than silently
-            // dropping the tail.
-            if self.peek() == Some(&Tok::RBrace) {
-                if distinct || frac.is_some() {
-                    return Err(
-                        "DISTINCT / fractional aggregates are not supported in a VALUE subquery"
-                            .into(),
-                    );
-                }
-                return match (func, arg) {
-                    (AggFn::Sum | AggFn::Avg | AggFn::Min | AggFn::Max, Some(arg)) => {
-                        Ok(Expr::AggSubquery {
-                            body: Box::new(body),
-                            scalar: Box::new(arg),
-                            func,
-                            outer_width,
-                        })
-                    }
-                    _ => Err(format!(
-                        "RETURN {func:?}(…) is not supported in a VALUE subquery; \
-                         use SUM / AVG / MIN / MAX with an argument, or COUNT(*)"
-                    )),
-                };
-            }
-            return Err(
-                "a VALUE subquery's RETURN must be a bare aggregate or an aggregate-free \
-                 expression"
-                    .into(),
-            );
-        }
-        let scalar = self.expr()?;
-        Ok(Expr::ScalarSubquery {
-            body: Box::new(body),
-            scalar: Box::new(scalar),
-            outer_width,
-        })
-    }
-
-    /// Parse the `{ <pattern> [WHERE pred] }` body shared by `EXISTS { … }` and
-    /// `COUNT { … }`: a pattern correlated on an outer-bound start variable, rooted at
-    /// `Plan::Row`, with slot `outer_width` reserved for the evaluator's provenance
-    /// column. Returns `(body, outer_width)`. `kw` names the construct for errors.
-    #[allow(clippy::type_complexity)]
-    fn correlated_subquery_body(
-        &mut self,
-        kw: &str,
-    ) -> Result<(Plan, usize, HashMap<String, usize>, usize), String> {
-        self.expect(&Tok::LBrace)?;
-        // The pattern may be written with an explicit leading `MATCH` — `EXISTS {
-        // MATCH (a)-[:R]->(b) }` — the full-statement form; accept it as sugar.
-        self.eat_kw("MATCH");
-        let outer_width = self.slots;
-        let (var, label, props, start_where, le) = self.node_plain()?;
-        if start_where.is_some() {
-            return Err(format!(
-                "inline WHERE on a {kw} start node is not supported; use a trailing WHERE"
-            ));
-        }
-        // FORWARD only when the start node NAMES a bound variable; an anonymous start
-        // (`(:Person)-[:R]->(s)`) or a local-named one falls to the REVERSE branch, where
-        // the correlated (bound) variable is the landing endpoint.
-        let forward_from = var
-            .as_ref()
-            .and_then(|v| self.scope.get(v).copied())
-            .map(|from| (var.clone().unwrap(), from));
-
-        let mut sub_scope = self.scope.clone();
-        let mut sub_slots = outer_width + 1;
-        let body = if let Some((v, from)) = forward_from {
-            // FORWARD: the first node is the bound correlated variable; it may not be
-            // re-labeled or re-constrained. Extend the chain from it.
-            if label.is_some() || le.is_some() {
-                return Err(format!(
-                    "bound variable `{v}` cannot be re-labeled inside {kw}"
-                ));
-            }
-            if !props.is_empty() {
-                return Err(format!(
-                    "bound variable `{v}` cannot be re-constrained with inline properties \
-                     inside {kw}; use WHERE"
-                ));
-            }
-            self.extend_chain(Plan::Row, &mut sub_scope, &mut sub_slots, from)?
-        } else {
-            // REVERSE (single hop): the start node is a LOCAL node — named (`(m)-[:R]->(n)`)
-            // or ANONYMOUS (`(:Person)-[:CREATED]->(s)`) — and the correlated (bound)
-            // variable is the LANDING. Traverse from the bound endpoint backward to the
-            // local node; the local node's label/props become a landing filter.
-            let rel = self.rel(false)?;
-            if self.opt_quantifier()?.is_some() {
-                return Err(format!(
-                    "a variable-length {kw} correlated on the landing node is not supported"
-                ));
-            }
-            if rel.var.is_some() || !rel.props.is_empty() || rel.where_range.is_some() {
-                return Err(format!(
-                    "a bound edge / edge properties on a landing-correlated {kw} is not supported"
-                ));
-            }
-            let (vb, vb_label, vb_props, vb_where, vb_le) = self.node_plain()?;
-            let Some(vb) = vb else {
-                return Err(format!("{kw} must correlate on a bound variable"));
-            };
-            let Some(&from) = self.scope.get(&vb) else {
-                return Err(format!(
-                    "{kw} must start from or land on a bound (correlated) variable; neither \
-                     the start node nor `{vb}` is in scope"
-                ));
-            };
-            if vb_label.is_some() || vb_le.is_some() || !vb_props.is_empty() || vb_where.is_some() {
-                return Err(format!(
-                    "the correlated variable `{vb}` cannot be re-constrained inside {kw}"
-                ));
-            }
-            // Reverse the hop direction and expand from the bound endpoint; the local
-            // node lands at the same slot the forward path would use.
-            let rev_dir = match rel.dir {
-                Dir::Out => Dir::In,
-                Dir::In => Dir::Out,
-                Dir::Both => Dir::Both,
-            };
-            let local_slot = outer_width + 1;
-            if let Some(v) = &var {
-                sub_scope.insert(v.clone(), local_slot);
-            }
-            let mut body = Plan::Row.expand(from, rev_dir, &rel.etypes);
-            if let Some(pred) = landing_label_filter(label, le, local_slot) {
-                body = body.filter(pred);
-            }
-            body = node_prop_filters(body, local_slot, props);
-            body
-        };
-        let body = if self.eat_kw("WHERE") {
-            let saved_scope = std::mem::replace(&mut self.scope, sub_scope.clone());
-            let saved_slots = std::mem::replace(&mut self.slots, sub_slots);
-            let pred = self.bool_pred()?;
-            self.scope = saved_scope;
-            self.slots = saved_slots;
-            body.filter(pred)
-        } else {
-            body
-        };
-        // The body is nested inside an `Expr`, where `opt` never reaches it (item 501), so the
-        // one canonicalization its filters cannot do without runs here. See
-        // `canon_body_labels`.
-        let body = canon_body_labels(body, outer_width + 1);
-        // The caller consumes any trailing `RETURN …` (for VALUE) and the closing
-        // `}`; it also owns the sub-scope so it can parse a scalar RETURN expression.
-        Ok((body, outer_width, sub_scope, sub_slots))
+        self.value_subquery()
     }
 
     // call := name '(' [ expr (',' expr)* ] ')'  — a scalar function.
@@ -7202,21 +6251,24 @@ impl Parser {
         }
         self.expect(&Tok::RParen)?;
         let lname = name.to_ascii_lowercase();
+        if matches!(lname.as_str(), "size" | "cardinality") {
+            if let Some(list) = args.first().and_then(group_slot).cloned() {
+                args = vec![list];
+            }
+        }
         // Path accessors read the lineage sidecar, not a value — route them to
         // `Expr::PathAccess`. Their sole argument must be a path variable.
-        if let Some(part) = path_part(&lname) {
-            if !matches!(args.as_slice(), [Expr::Path]) {
-                return Err(format!("{lname}() takes a path variable"));
-            }
-            return Ok(Expr::PathAccess { part });
-        }
         // `cardinality` is POLYMORPHIC (list/string via the normal path below), but ISO
         // also defines it over a PATH — the count of nodes + edges. Route only the
-        // path-variable form to the accessor; a list/string arg falls through.
-        if lname == "cardinality" && matches!(args.as_slice(), [Expr::Path]) {
-            return Ok(Expr::PathAccess {
-                part: PathPart::Cardinality,
-            });
+        // path form to the accessor; a list/string arg falls through.
+        let part = path_part(&lname).or((lname == "cardinality").then_some(PathPart::Cardinality));
+        if let Some(part) = part {
+            match args.as_slice() {
+                [Expr::Path] => return Ok(Expr::PathAccess { part }),
+                [value] if self.is_path_value(value) => return Ok(path_value_part(part, value)),
+                _ if part == PathPart::Cardinality => {}
+                _ => return Err(format!("{lname}() takes a path variable")),
+            }
         }
         let arity_ok = match lname.as_str() {
             // 0 args (numeric constants)
@@ -7316,61 +6368,6 @@ impl Parser {
 /// hard 32-hop cap here did — it returned a subset of the real result set).
 const MAX_VARLEN: u32 = u32::MAX;
 
-/// Build the projection (or aggregation) a `RETURN`/`WITH` item list describes,
-/// attached above `plan`, and return it with the ordered output column names. An
-/// aggregate anywhere makes it an `Aggregate` whose non-aggregate items are the
-/// implicit GROUP BY keys; otherwise a plain `Project`. Shared by `RETURN` and
-/// `WITH` so the two build identical shapes.
-/// Structural equality of two expressions (the IR `Expr` is not `PartialEq`), via
-/// their debug rendering. Used to match a HAVING/SELECT expression against a group
-/// key — exact enough for keys, which are simple property/slot expressions.
-fn expr_eq(a: &Expr, b: &Expr) -> bool {
-    format!("{a:?}") == format!("{b:?}")
-}
-
-/// Rewrite a HAVING predicate so any sub-expression equal to a group key becomes a
-/// `Slot` into the post-aggregation schema (that key's column index) — a group-key
-/// reference reads the grouped column, not the pre-aggregation property. Aggregates
-/// were already replaced with slots at parse time (see `hoist_having_agg`).
-fn rewrite_group_keys(e: Expr, keys: &[(String, Expr)]) -> Expr {
-    if let Some(i) = keys.iter().position(|(_, ke)| expr_eq(ke, &e)) {
-        return Expr::Slot(i);
-    }
-    let go = |b: Box<Expr>| Box::new(rewrite_group_keys(*b, keys));
-    match e {
-        Expr::Not(x) => Expr::Not(go(x)),
-        Expr::And(a, b) => Expr::And(go(a), go(b)),
-        Expr::Or(a, b) => Expr::Or(go(a), go(b)),
-        Expr::Xor(a, b) => Expr::Xor(go(a), go(b)),
-        Expr::Compare { op, left, right } => Expr::Compare {
-            op,
-            left: go(left),
-            right: go(right),
-        },
-        Expr::Arith { op, left, right } => Expr::Arith {
-            op,
-            left: go(left),
-            right: go(right),
-        },
-        Expr::IsNull { expr, negated } => Expr::IsNull {
-            expr: go(expr),
-            negated,
-        },
-        Expr::In { needle, haystack } => Expr::In {
-            needle: go(needle),
-            haystack: go(haystack),
-        },
-        Expr::Call { name, args } => Expr::Call {
-            name,
-            args: args
-                .into_iter()
-                .map(|a| rewrite_group_keys(a, keys))
-                .collect(),
-        },
-        other => other,
-    }
-}
-
 /// Is the token an infix operator that would continue an expression after a parsed
 /// aggregate (`count(*) <op> …`)? Used to tell a bare aggregate item from one
 /// embedded in a larger projection expression.
@@ -7388,7 +6385,9 @@ fn is_operator_continuation(t: Option<&Tok>) -> bool {
             | Tok::Lt
             | Tok::Le
             | Tok::Gt
-            | Tok::Ge,
+            | Tok::Ge
+            | Tok::Dot
+            | Tok::LBracket,
         ) => true,
         // Keyword operators (`OR`/`AND`/`XOR`/`IN`/`IS`).
         Some(Tok::Ident(s)) => {
@@ -7399,134 +6398,6 @@ fn is_operator_continuation(t: Option<&Tok>) -> bool {
         }
         _ => false,
     }
-}
-
-/// Rewrite an aggregate-expression's `AGG_SLOT_BASE`-offset slots to their real
-/// post-aggregation columns: the i-th hoisted aggregate of an item lands at
-/// `base + i` in the `[keys…, aggs…]` schema.
-fn rewrite_agg_slots(e: Expr, base: usize) -> Expr {
-    let go = |b: Box<Expr>| Box::new(rewrite_agg_slots(*b, base));
-    match e {
-        Expr::Slot(s) if s >= AGG_SLOT_BASE => Expr::Slot(base + (s - AGG_SLOT_BASE)),
-        Expr::Not(x) => Expr::Not(go(x)),
-        Expr::And(a, b) => Expr::And(go(a), go(b)),
-        Expr::Or(a, b) => Expr::Or(go(a), go(b)),
-        Expr::Xor(a, b) => Expr::Xor(go(a), go(b)),
-        Expr::Compare { op, left, right } => Expr::Compare {
-            op,
-            left: go(left),
-            right: go(right),
-        },
-        Expr::Arith { op, left, right } => Expr::Arith {
-            op,
-            left: go(left),
-            right: go(right),
-        },
-        Expr::IsNull { expr, negated } => Expr::IsNull {
-            expr: go(expr),
-            negated,
-        },
-        Expr::In { needle, haystack } => Expr::In {
-            needle: go(needle),
-            haystack: go(haystack),
-        },
-        Expr::Call { name, args } => Expr::Call {
-            name,
-            args: args
-                .into_iter()
-                .map(|a| rewrite_agg_slots(a, base))
-                .collect(),
-        },
-        other => other,
-    }
-}
-
-/// Convert an inline-CALL arm's RETURN items into `(name, Expr)` yields, rejecting any
-/// aggregate (a set-op / plain CALL body may not aggregate — only the single-arm
-/// `COUNT(*)` special case, handled by the caller before this).
-fn call_items_to_yields(items: Vec<RetItem>) -> Result<Vec<(String, Expr)>, String> {
-    items
-        .into_iter()
-        .map(|it| match it {
-            RetItem::Key(name, e) => Ok((name, e)),
-            RetItem::Agg(_) | RetItem::AggExpr { .. } => {
-                Err("an aggregating RETURN inside CALL { … } is not supported".to_string())
-            }
-        })
-        .collect()
-}
-
-fn apply_items(plan: Plan, items: &[RetItem]) -> (Plan, Vec<String>) {
-    let has_agg = items.iter().any(RetItem::has_agg);
-    let has_agg_expr = items.iter().any(|it| matches!(it, RetItem::AggExpr { .. }));
-    let out_names: Vec<String> = items.iter().map(RetItem::name).collect();
-    let plan = if !has_agg {
-        let proj = items
-            .iter()
-            .map(|it| match it {
-                RetItem::Key(name, e) => (name.clone(), e.clone()),
-                _ => unreachable!("no aggregates on this branch"),
-            })
-            .collect();
-        plan.project(proj)
-    } else if !has_agg_expr {
-        // Simple aggregate: keys then aggregates, output = the aggregate columns.
-        let keys = items
-            .iter()
-            .filter_map(|it| match it {
-                RetItem::Key(name, e) => Some((name.clone(), e.clone())),
-                _ => None,
-            })
-            .collect();
-        let aggs = items
-            .iter()
-            .filter_map(|it| match it {
-                RetItem::Agg(a) => Some(a.clone()),
-                _ => None,
-            })
-            .collect();
-        plan.aggregate(keys, aggs)
-    } else {
-        // An aggregate embedded in a projection expression: aggregate over the group
-        // keys and ALL hoisted aggregates, then PROJECT each item over the
-        // `[keys…, aggs…]` schema (a bare agg → its column; an agg-expression → its
-        // slot-rewritten expression; a key → its key column).
-        let keys: Vec<(String, Expr)> = items
-            .iter()
-            .filter_map(|it| match it {
-                RetItem::Key(name, e) => Some((name.clone(), e.clone())),
-                _ => None,
-            })
-            .collect();
-        let k = keys.len();
-        let mut aggs: Vec<crate::ir::Agg> = Vec::new();
-        let mut proj: Vec<(String, Expr)> = Vec::with_capacity(items.len());
-        let mut key_i = 0usize;
-        for it in items {
-            match it {
-                RetItem::Key(name, _) => {
-                    proj.push((name.clone(), Expr::Slot(key_i)));
-                    key_i += 1;
-                }
-                RetItem::Agg(a) => {
-                    let pos = k + aggs.len();
-                    aggs.push(a.clone());
-                    proj.push((a.name.clone(), Expr::Slot(pos)));
-                }
-                RetItem::AggExpr {
-                    name,
-                    expr,
-                    aggs: ia,
-                } => {
-                    let base = k + aggs.len();
-                    aggs.extend(ia.iter().cloned());
-                    proj.push((name.clone(), rewrite_agg_slots(expr.clone(), base)));
-                }
-            }
-        }
-        plan.aggregate(keys, aggs).project(proj)
-    };
-    (plan, out_names)
 }
 
 /// A default output-column name for an un-aliased item, resolving a bare variable
@@ -7639,6 +6510,7 @@ mod tests;
 /// Item 3700: a fixed-length pattern lowered under a WRITTEN restrictive path mode (owner ruling 2026-12-09), and the
 /// slots its distinctness predicate compares. A plain `MATCH` counts walks on a fixed-length pattern; `TRAIL`
 /// forbids a repeated edge, `ACYCLIC` a repeated node, `SIMPLE` a repeated node except a closing `start == end`.
+#[derive(Clone)]
 struct FixedMode {
     mode: PathMode,
     edges: Vec<usize>,

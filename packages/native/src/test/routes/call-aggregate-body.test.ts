@@ -104,12 +104,9 @@ suite('a CALL with an aggregate body is a projection subquery (item 563)', () =>
     // A PASS-THROUGH body yields many rows per outer row — `inlineCorrelatedCall`'s shape, not
     // this one. Three edges, so three rows.
     agree(call('RETURN x.n AS a', 'count(*) AS t'), '[{"t":3}]');
-    // TWO aggregate items: native REJECTS this inside a CALL body while TS answers it (item 562's
-    // fifth subquery-body divergence), so the rewrite declines and TS keeps the general path.
-    const two = call('RETURN count(*) AS c, max(x.n) AS m', 'n.n AS k, c, m');
-
-    expect(() => nativeGraph.query(two)).toThrow();
-    expect(JSON.stringify(tsQuery(tsGraph, two))).toBe(
+    // Two aggregate items.
+    agree(
+      call('RETURN count(*) AS c, max(x.n) AS m', 'n.n AS k, c, m'),
       '[{"k":1,"c":2,"m":5},{"k":2,"c":1,"m":5},{"k":5,"c":0,"m":null},{"k":null,"c":0,"m":null}]',
     );
   });
@@ -168,12 +165,9 @@ suite('count(*) normalizes to a degree, count(<arg>) must NOT (item 564)', () =>
     expect(JSON.stringify(tsQuery(tsGraph, arg))).toBe(
       '[{"k":1,"c":1},{"k":2,"c":0},{"k":null,"c":0}]',
     );
-    // A SIXTH DIVERGENCE, found here and PRE-EXISTING (identical on the pre-563 build): native
-    // answers 2 — it counts the ROWS where TS counts the non-null values. The same `count(x.n)`
-    // written WITHOUT the CALL agrees at 1 in both engines, so the divergence belongs to the
-    // CALL-body position rather than to `count`. Pinned, not hidden.
+    // Native counted the rows here, 2 for `a`, until item 3779.
     expect(JSON.stringify(nativeGraph.query(arg))).toBe(
-      '[{"k":1,"c":2},{"k":2,"c":0},{"k":null,"c":0}]',
+      '[{"k":1,"c":1},{"k":2,"c":0},{"k":null,"c":0}]',
     );
     expect(JSON.stringify(tsQuery(tsGraph, 'MATCH (n:P)-[:T]->(x) RETURN count(x.n) AS c'))).toBe(
       '[{"c":1}]',
@@ -192,7 +186,8 @@ suite('count(*) normalizes to a degree, count(<arg>) must NOT (item 564)', () =>
     expect(JSON.stringify(tsQuery(tsGraph, q))).toBe(
       '[{"k":1,"c":1},{"k":2,"c":0},{"k":null,"c":0}]',
     );
-    // Native rejects a DISTINCT aggregate in a CALL body outright — item 557's family.
-    expect(() => nativeGraph.query(q)).toThrow();
+    expect(JSON.stringify(nativeGraph.query(q))).toBe(
+      '[{"k":1,"c":1},{"k":2,"c":0},{"k":null,"c":0}]',
+    );
   });
 });

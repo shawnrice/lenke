@@ -439,7 +439,7 @@ build:
 
 ```
 cd packages/native
-bun run fuzz                      # all seven, random seeds — the regression sweep
+bun run fuzz                      # all eight, random seeds — the regression sweep
 bun run fuzz gremlin --seed 2977  # one fuzzer, deterministic replay
 bun run fuzz codec differential --seed 7   # a subset, one shared seed
 bun run fuzz --list               # names + what each needs

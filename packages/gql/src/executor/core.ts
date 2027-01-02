@@ -24,7 +24,13 @@ import type {
   TypeTest,
 } from '../ast.js';
 import { labelsMatch, matchesLabel } from '../graph-queries.js';
-import { readsAcrossPattern } from '../pattern-conditions.js';
+import {
+  endReadsWalk,
+  groupNames,
+  patternConditions,
+  readsAcrossPattern,
+  readsBeforeWalk,
+} from '../pattern-conditions.js';
 import { soleLabelIndex } from './seek/labels-index.js';
 
 /**
@@ -835,6 +841,7 @@ const existsReachable = (
     types === null ||
     startVar === undefined ||
     !binding.has(startVar) ||
+    path.start.label !== undefined || // a label on the bound start is a condition of its own
     hasPredicate(path.start.pred)
   ) {
     return undefined;
@@ -925,6 +932,7 @@ const oneHopExistsShape = (
     startVar === undefined ||
     path.pathVar !== undefined ||
     path.selector !== 'walk' ||
+    path.start.label !== undefined || // a label on the bound start is a condition of its own
     hasPredicate(path.start.pred)
   ) {
     return undefined;
@@ -957,7 +965,12 @@ const compileExists = (expr: Extract<Expr, { kind: 'exists' }>): CompiledExpr =>
     }
 
     if (shape !== undefined) {
-      const startV = env.binding.get(shape.startVar) as Vertex | undefined;
+      const startV = env.binding.get(shape.startVar) as Vertex | null | undefined;
+
+      // An `OPTIONAL MATCH` may have left the start null.
+      if (startV === null) {
+        return false;
+      }
 
       if (startV !== undefined) {
         return oneHopExists(env, shape, startV, sub, far as CNode);
@@ -3161,8 +3174,14 @@ export type CPath = {
    */
   binds: ReadonlySet<string>;
   reads: ReadonlySet<string>;
+  /** The names that have to be bound before this pattern is matched, for its conditions to read (see `pickPattern`). */
+  needs: ReadonlySet<string>;
+  /** The names of the lists that its repeated parts give. */
+  groups: ReadonlySet<string>;
   /** A condition here reads an element matched BEFORE its own, so the walk must keep the written direction (item 3778). */
   inOrder: boolean;
+  /** Under a selector, the far end has a condition on what lies between the ends (see `endReadsWalk`). */
+  endReadsWalk: boolean;
   /**
    * A fault-swallowing SEED filter: skip a start vertex this predicate cleanly rejects,
    * so the walk never expands it. `var` is the start variable the predicate was lifted
@@ -4361,6 +4380,8 @@ const compileSubpathUnit = (seg: Segment): CUnit => {
   };
 };
 
+const NO_NAMES: ReadonlySet<string> = new Set();
+
 /**
  * The variables a pattern binds, and the OUTER ones its expressions read.
  *
@@ -4372,12 +4393,31 @@ const compileSubpathUnit = (seg: Segment): CUnit => {
  * kind cannot slip past it. A second traversal would be a second thing to keep
  * in step with the grammar.
  */
-const patternVarSets = (pattern: PathPattern): { binds: Set<string>; reads: Set<string> } => {
+const patternVarSets = (
+  pattern: PathPattern,
+): { binds: Set<string>; reads: Set<string>; needs: ReadonlySet<string> } => {
   const binds = new Set<string>();
 
   patternBoundVars(pattern, binds);
 
-  return { binds, reads: freePredicateVars({ kind: 'exists', patterns: [pattern] }) };
+  const reads = freePredicateVars({ kind: 'exists', patterns: [pattern] });
+  const conditions = patternConditions(pattern);
+
+  if (conditions.length === 0) {
+    return { binds, reads, needs: NO_NAMES };
+  }
+
+  const needs = new Set(readsBeforeWalk(pattern));
+
+  for (const e of conditions) {
+    for (const name of freePredicateVars(e)) {
+      if (!binds.has(name)) {
+        needs.add(name);
+      }
+    }
+  }
+
+  return { binds, reads, needs };
 };
 
 /** The clause-level union of its patterns' sets, plus its own `WHERE`'s free variables. */
@@ -4416,12 +4456,15 @@ export const matchVarSets = (
 
 export const compilePath = (pattern: PathPattern): CPath => {
   const selector = pattern.selector ?? 'walk';
-  const { binds, reads } = patternVarSets(pattern);
+  const { binds, reads, needs } = patternVarSets(pattern);
 
   return {
     binds,
     reads,
+    needs,
     inOrder: readsAcrossPattern(pattern),
+    endReadsWalk: endReadsWalk(pattern),
+    groups: groupNames(pattern),
     start: compileNode(pattern.start),
     segments: pattern.segments.map((seg) => {
       const crel = compileRel(seg.rel);
@@ -5632,11 +5675,8 @@ export type CLinear = {
    * settles — 14.7% of an 82 ns `RETURN 1 AS v`. Same move as `Plan.readsPath`/`mayFault` on the
    * Gremlin side (items 1504, 1507).
    *
-   * TOP-LEVEL CLAUSES ONLY, which is the right rule HERE and the opposite of `mayFault`'s. A
-   * nested write — a subquery or a `CALL` body that inserts — is a `CLinear` of its own, and
-   * `runLinear` is what runs it, so it wraps its own transaction when it executes. Propagating
-   * inward would be wrong twice over: it would claim a read-only outer query writes, and
-   * `graph.transaction` nests.
+   * A write inside a `CALL` body counts (item 3779). The body is run by `runLinearClauses`, not by `runLinear`, so it has
+   * no transaction of its own, and a statement that failed in a later row kept what the earlier rows had written.
    */
   writes: boolean;
   /**

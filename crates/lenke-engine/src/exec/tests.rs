@@ -9646,6 +9646,7 @@ fn shortest_path_need(p: &Plan) -> Option<crate::ir::PathNeed> {
         | Plan::OrderPage { input, .. }
         | Plan::VarLength { input, .. }
         | Plan::Expand { input, .. }
+        | Plan::MapSlot { input, .. }
         | Plan::RepeatGroup { input, .. } => shortest_path_need(input),
         _ => None,
     }
@@ -11502,20 +11503,101 @@ fn the_inner_and_outer_per_rep_wheres_both_apply() {
     );
 }
 
-/// An inner `WHERE` referencing a variable the inner rep does not bind is an ERROR, not a
-/// silent null that prunes everything. The mini-scope REPLACES the outer scope while parsing,
-/// which is what makes it loud — the same discipline the per-hop and outer per-rep predicates
-/// already follow.
+/// A condition inside a repeated part may read names from outside it (item 3779): the start of the walk, what an earlier
+/// pattern bound, a `LET` value. Each is the spelling beside it, where the same test stands outside the repetition.
 #[test]
-fn an_inner_where_referencing_an_outer_variable_is_rejected() {
+fn a_repetition_reads_names_from_outside_it() {
     let store = inner_where_chain();
-    let _ = &store; // the rejection is at PARSE time, before any store is consulted
-    let err = crate::gql::parse(
-        "MATCH (a:N)(((x)-[e:R]->(y) WHERE a.n <> 1){1,2}){1,2} (t) RETURN t.n AS n",
-    )
-    .expect_err("an inner WHERE cannot see the outer anchor");
-    assert!(err.contains("unknown variable"), "{err}");
-    assert!(err.contains('a'), "{err}");
+    let c = |q: &str| num1(q, &store);
+    for (inside, outside) in [
+        (
+            "MATCH (a:N)(((x)-[:R]->(y) WHERE a.n <> 1){1,2}){1,2}(t)",
+            "MATCH (a:N WHERE a.n <> 1)(((x)-[:R]->(y)){1,2}){1,2}(t)",
+        ),
+        (
+            "MATCH (a:N)((x)-[:R]->(y) WHERE a.n <> 1){1,2}(t)",
+            "MATCH (a:N WHERE a.n <> 1)((x)-[:R]->(y)){1,2}(t)",
+        ),
+        (
+            "MATCH (a:N)((x)-[:R]->()-[:R]->(y) WHERE a.n <> 1){1,2}(t)",
+            "MATCH (a:N WHERE a.n <> 1)((x)-[:R]->()-[:R]->(y)){1,2}(t)",
+        ),
+        (
+            "MATCH (a:N)-[e:R WHERE a.n <> 1]->{1,2}(t)",
+            "MATCH (a:N WHERE a.n <> 1)-[:R]->{1,2}(t)",
+        ),
+        (
+            "MATCH (q:N), (a:N)-[e:R WHERE q.n <> 1]->{1,2}(t)",
+            "MATCH (q:N WHERE q.n <> 1), (a:N)-[:R]->{1,2}(t)",
+        ),
+        (
+            "MATCH (q:N)-[:R]->(a)((x)-[:R]->(y) WHERE q.n <> 1){1,2}(t)",
+            "MATCH (q:N WHERE q.n <> 1)-[:R]->(a)-[:R]->{1,2}(t)",
+        ),
+        (
+            "LET k = 2 MATCH (a:N)-[e:R WHERE e.w > k]->{1,2}(t)",
+            "MATCH (a:N)-[e:R WHERE e.w > 2]->{1,2}(t)",
+        ),
+        (
+            "MATCH ANY SHORTEST (a:N)-[e:R WHERE a.n <> 1]->{1,2}(t)",
+            "MATCH ANY SHORTEST (a:N WHERE a.n <> 1)-[:R]->{1,2}(t)",
+        ),
+    ] {
+        let want = c(&format!("{outside} RETURN count(*) AS c"));
+        assert!(want > 0.0, "{outside}");
+        assert_eq!(
+            c(&format!("{inside} RETURN count(*) AS c")),
+            want,
+            "{inside}"
+        );
+    }
+}
+
+/// A route that runs a part of the plan by itself records the walk where that part reads a path (item 3779).
+#[test]
+fn a_path_condition_before_further_matching_counts() {
+    let store = inner_where_chain();
+    let c = |q: &str| num1(q, &store);
+    for next in [
+        ", (c)",
+        " MATCH (c)",
+        ", (b)-[:R]->{1,2}(c)",
+        ", (b)((x)-[:R]->(y)){1,2}(c)",
+    ] {
+        for agg in ["count(*)", "sum(c.n)"] {
+            let want = c(&format!("MATCH (a)-[:R]->(b){next} RETURN {agg} AS c"));
+            assert!(want > 0.0, "{next}");
+            let q =
+                format!("MATCH p = (a)-[:R]->(b){next} WHERE path_length(p) = 1 RETURN {agg} AS c");
+            assert_eq!(c(&q), want, "{q}");
+        }
+    }
+}
+
+/// A name that nothing binds is still an error there, and so is the path that the condition is a part of.
+#[test]
+fn a_repetition_cannot_read_what_is_not_bound() {
+    for (q, want) in [
+        (
+            "MATCH (a)((x)-[:R]->(y) WHERE zz.n <> 1){1,2}(t) RETURN t",
+            "unknown variable `zz`",
+        ),
+        (
+            "MATCH (a)((x)-[:R]->(y) WHERE t.n <> 1){1,2}(t) RETURN t",
+            "unknown variable `t`",
+        ),
+        (
+            "MATCH (a)-[e:R WHERE t.n <> 1]->{1,2}(t) RETURN t",
+            "unknown variable `t`",
+        ),
+        (
+            "MATCH p = (a)((x)-[:R]->(y) WHERE path_length(p) > 1){1,2}(t) RETURN t",
+            "is not complete",
+        ),
+    ] {
+        let err = crate::gql::parse(q).expect_err(q);
+        assert!(err.contains(want), "{q}: {err}");
+    }
 }
 
 // --- A per-hop edge predicate on a subpath group (item 248) ---

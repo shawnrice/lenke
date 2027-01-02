@@ -369,7 +369,7 @@ pub(super) fn try_frontier_group_fold(
     let frontier = match frontier_ids(input, store) {
         Some(f) => f,
         None => {
-            let b = pull(input, store, false).ok()?;
+            let b = pull_alone(input, store).ok()?;
             let Col::Nodes(f) = b.slot(width - 1) else {
                 return None;
             };

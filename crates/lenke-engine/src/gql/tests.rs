@@ -1199,14 +1199,9 @@ fn call_inline_yield_correlates_on_outer() {
 }
 
 #[test]
-fn call_named_form_is_deferred() {
-    // The named-procedure form has no catalog yet (the algorithms it calls are
-    // a later phase); it is a clear error, not a silent no-op.
+fn call_of_an_unknown_procedure_is_refused() {
     let err = super::parse("MATCH (p:Person) CALL foo() RETURN p.name AS name").unwrap_err();
-    assert!(
-        err.contains("named-procedure CALL is deferred"),
-        "got: {err}"
-    );
+    assert!(err.contains("unknown procedure `foo`"), "got: {err}");
 }
 
 #[test]
@@ -7592,23 +7587,21 @@ fn value_subquery_returning_an_aggregate() {
         Err(e) => assert!(!e.is_empty()),
     }
 
-    // What it REFUSES, loudly, where it used to panic or silently drop a tail.
-    for (q, want) in [
-        (
-            "MATCH (u:P) RETURN VALUE { MATCH (u)-[:T]->(x) RETURN max(DISTINCT x.age) } AS m",
-            "DISTINCT",
-        ),
-        (
-            "MATCH (u:P) RETURN VALUE { MATCH (u)-[:T]->(x) RETURN max(x.age) + 1 } AS m",
-            "bare aggregate",
-        ),
-        (
-            "MATCH (u:P) RETURN VALUE { MATCH (u)-[:T]->(x) RETURN collect(x.age) } AS m",
-            "not supported",
-        ),
+    // What it refused until item 3779.
+    let of = |body: &str| -> Vec<String> {
+        let q = format!("MATCH (u:P) RETURN u.age AS a, VALUE {{ {body} }} AS m ORDER BY a");
+        run(&super::parse(&q).unwrap(), &store)
+            .rows
+            .iter()
+            .map(|r| format!("{:?}", r[1]))
+            .collect()
+    };
+    for (item, want) in [
+        ("max(DISTINCT x.age)", ["Num(9.0)", "Null", "Null"]),
+        ("max(x.age) + 1", ["Num(10.0)", "Null", "Null"]),
+        ("size(collect(x.age))", ["Num(2.0)", "Num(0.0)", "Num(0.0)"]),
     ] {
-        let err = super::parse(q).map(|_| String::new()).unwrap_or_else(|e| e);
-        assert!(err.contains(want), "want {want:?} in {err:?} for {q}");
+        assert_eq!(of(&format!("MATCH (u)-[:T]->(x) RETURN {item}")), want);
     }
 }
 

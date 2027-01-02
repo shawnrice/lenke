@@ -47,6 +47,20 @@ fn bound_plan_matches_direct_substitution() {
     );
 }
 
+/// Conditions inside repeated parts, also where they read the row around them (item 3779).
+#[test]
+fn a_parameter_inside_a_repetition_is_bound() {
+    for query in [
+        "MATCH (a)((x)-[e:R]->(y) WHERE x.n = $a){1,2}(z) RETURN z.n AS x",
+        "MATCH (a)(((x)-[e:R]->(y) WHERE x.n = $a){1,2}){1,2}(z) RETURN z.n AS x",
+        "MATCH (a)(((x)-[e:R {w: $a}]->(y)){1,2}){1,2}(z) RETURN z.n AS x",
+        "MATCH (q)-[:R]->(a)((x)-[e:R]->(y) WHERE x.n = $a + q.n){1,2}(z) RETURN z.n AS x",
+        "LET t = $a MATCH (a)-[e:R WHERE e.w = t]->{1,2}(z) RETURN z.n AS x",
+    ] {
+        prepared_equals_direct(query, &[("a".into(), n(30.0))]);
+    }
+}
+
 #[test]
 fn one_prepared_plan_reused_with_different_params() {
     let store = people();

@@ -116,7 +116,8 @@ const existsHopOf = (
     (rel.direction !== 'out' && rel.direction !== 'in') ||
     node.label !== undefined ||
     !plainNode(node) ||
-    node.variable === undefined
+    node.variable === undefined ||
+    node.variable === startVar // `(a)-[:T]->(a)` asks for a self-loop
   ) {
     return undefined;
   }

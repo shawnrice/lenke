@@ -45,6 +45,11 @@ const FUZZERS: Record<string, Fuzzer> = {
     needs: ['rust', 'ts'],
     blurb: 'random GQL — the pure-TS engine vs the Rust engine',
   },
+  statements: {
+    file: 'src/test/fuzz/statement-fuzz.test.ts',
+    needs: ['rust', 'ts'],
+    blurb: 'random sequences of GQL statements — rows and the graph afterwards, in both engines',
+  },
   write: {
     file: 'src/test/fuzz/write-fuzz.test.ts',
     needs: ['rust', 'ts'],

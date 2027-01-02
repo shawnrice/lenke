@@ -15,6 +15,7 @@ import type {
   ReturnItem,
   Segment,
 } from '../ast.js';
+import { readsBeforeWalk } from '../pattern-conditions.js';
 import { procedureSpec } from './clauses.js';
 import { collectSegmentVars, correlatedSubqueries, patternVars } from './core.js';
 import { freePredicateVars, patternBoundVars, subqueryOuterReads } from './expr-analysis.js';
@@ -187,6 +188,17 @@ const checkPatternScope = (
     check(p.start);
 
     for (const seg of p.segments) {
+      if (seg.rel.quantifier !== undefined) {
+        // Its conditions are tested during the walk, which another pattern's names are bound before.
+        const elsewhere = patternVars(patterns.filter((other) => other !== p));
+
+        for (const name of readsBeforeWalk(p)) {
+          if (elsewhere.includes(name)) {
+            visible.add(name);
+          }
+        }
+      }
+
       if (seg.hopFrom !== undefined || seg.nested !== undefined) {
         // A repeated sub-path: its own variables see each other.
         const inner: string[] = [];
@@ -336,6 +348,55 @@ const checkProjection = (proj: Projection, scope: ReadonlySet<string>): void => 
   }
 };
 
+/** One name for a path and for an element of the same `MATCH`. It used to end in a TypeError. */
+const checkPathNames = (patterns: readonly PathPattern[]): void => {
+  if (patterns.every((p) => p.pathVar === undefined)) {
+    return;
+  }
+
+  const elements: string[] = [];
+
+  for (const { start, segments } of patterns) {
+    if (start.variable !== undefined) {
+      elements.push(start.variable);
+    }
+
+    segments.forEach((seg) => collectSegmentVars(seg, elements));
+  }
+
+  for (const { pathVar } of patterns) {
+    if (pathVar !== undefined && elements.includes(pathVar)) {
+      throw new LenkeError(`variable \`${pathVar}\` is already defined, as a path`, {
+        code: ErrorCode.Syntax,
+      });
+    }
+  }
+};
+
+/**
+ * In an `INSERT`, a variable that is bound already is a reference to that element, so it can have no label or property
+ * there. It used to be accepted, and what it asked for was not done (item 3779).
+ */
+const checkInsertedOnce = (pats: readonly PathPattern[], scope: ReadonlySet<string>): void => {
+  const bound = new Set(scope);
+
+  for (const { start, segments } of pats) {
+    for (const { variable, label, properties } of [start, ...segments.map((s) => s.node)]) {
+      if (variable === undefined) {
+        continue;
+      }
+
+      if (bound.has(variable) && (label !== undefined || properties !== undefined)) {
+        throw new LenkeError(`variable \`${variable}\` is already defined`, {
+          code: ErrorCode.Syntax,
+        });
+      }
+
+      bound.add(variable);
+    }
+  }
+};
+
 // A write / call clause: validates its expressions and updates `scope` in place. Returns
 // 'stop' when the rest of the linear part must NOT be scope-enforced — a subquery / bare
 // CALL introduces output columns this pass cannot enumerate, so a later reference to one
@@ -383,6 +444,10 @@ const checkWriteClauseScope = (clause: Clause, scope: Set<string>): 'stop' | 'co
     case 'insert':
     case 'merge': {
       const pats = clause.kind === 'insert' ? clause.patterns : [clause.pattern];
+
+      if (clause.kind === 'insert') {
+        checkInsertedOnce(pats, scope);
+      }
 
       for (const v of patternVars(pats)) {
         scope.add(v);
@@ -448,6 +513,7 @@ export const checkLinearScope = (
         // The one behavioural difference is unobservable: if `checkExprScope` THROWS, the old
         // code left `scope` without the pattern's variables and this leaves them in. A throw here
         // aborts the whole compile, so nothing reads `scope` afterwards.
+        checkPathNames(clause.patterns);
         const fresh = patternVars(clause.patterns).filter((v) => !scope.has(v));
 
         for (const v of fresh) {

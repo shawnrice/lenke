@@ -14,7 +14,7 @@
 //! evaluation is a loud unbound-parameter error (the `eval` safety net), never a
 //! wrong result.
 
-use crate::ir::{Expr, Plan};
+use crate::ir::{Expr, GElem, GUnit, Plan};
 use crate::value::Value;
 
 /// Replace every `Expr::Param($name)` in `plan` with its bound value. Errors on
@@ -127,12 +127,19 @@ fn bind_plan(plan: &mut Plan, params: &[(String, Value)]) -> Result<(), String> 
                 bind_expr(p, params)?;
             }
         }
-        Plan::RepeatGroup {
+        Plan::NestedGroup {
             input,
+            unit,
             per_rep_pred,
             ..
+        } => {
+            bind_plan(input, params)?;
+            bind_unit(unit, params)?;
+            if let Some(p) = per_rep_pred {
+                bind_expr(p, params)?;
+            }
         }
-        | Plan::NestedGroup {
+        Plan::RepeatGroup {
             input,
             per_rep_pred,
             ..
@@ -183,10 +190,20 @@ fn bind_plan(plan: &mut Plan, params: &[(String, Value)]) -> Result<(), String> 
                 bind_expr(e, params)?;
             }
         }
+        Plan::EachRow {
+            input, body, reads, ..
+        } => {
+            bind_plan(input, params)?;
+            bind_plan(body, params)?;
+            for (_, e) in reads {
+                bind_expr(e, params)?;
+            }
+        }
         Plan::CallInline {
             input,
             body,
             yields,
+            parts,
             ..
         } => {
             bind_plan(input, params)?;
@@ -194,8 +211,15 @@ fn bind_plan(plan: &mut Plan, params: &[(String, Value)]) -> Result<(), String> 
             for (_, e) in yields {
                 bind_expr(e, params)?;
             }
+            for part in parts {
+                bind_plan(&mut part.body, params)?;
+                for (_, e) in &mut part.yields {
+                    bind_expr(e, params)?;
+                }
+            }
         }
         Plan::InsertReturn { tail, .. } => bind_plan(tail, params)?,
+        Plan::Staged(stages) => bind_stages(stages, params)?,
         // Write ops: SET `value` expressions and the _MERGE on-create/on-update
         // assignments can carry a parameter (an upsert loop with $-values).
         Plan::Update { input, ops } => {
@@ -349,6 +373,77 @@ fn bind_plan(plan: &mut Plan, params: &[(String, Value)]) -> Result<(), String> 
     Ok(())
 }
 
+fn bind_stages(stages: &mut [crate::ir::Stage], params: &[(String, Value)]) -> Result<(), String> {
+    use crate::ir::{InsertItem, MergeEnd, MergeFound, SetOp, Stage};
+    let bind_props = |props: &mut Vec<(String, Expr)>| -> Result<(), String> {
+        props.iter_mut().try_for_each(|(_, e)| bind_expr(e, params))
+    };
+    let bind_ops = |ops: &mut Vec<SetOp>| -> Result<(), String> {
+        ops.iter_mut().try_for_each(|op| match op {
+            SetOp::Set { value, .. } => bind_expr(value, params),
+            _ => Ok(()),
+        })
+    };
+    let bind_end = |end: &mut MergeEnd| -> Result<(), String> {
+        match end {
+            MergeEnd::Bound(_) => Ok(()),
+            MergeEnd::Keyed { props, .. } => bind_props(props),
+        }
+    };
+    for stage in stages {
+        match stage {
+            Stage::Read(plan) => bind_plan(plan, params)?,
+            Stage::Update(ops) => bind_ops(ops)?,
+            Stage::Insert { items, .. } => {
+                for item in items {
+                    let (InsertItem::Node { props, .. } | InsertItem::Edge { props, .. }) = item;
+                    bind_props(props)?;
+                }
+            }
+            Stage::Merge { merge, .. } => {
+                bind_end(&mut merge.start)?;
+                if let Some((edge, end)) = &mut merge.edge {
+                    bind_props(&mut edge.props)?;
+                    bind_end(end)?;
+                }
+                bind_ops(&mut merge.on_create)?;
+                if let MergeFound::Set { ops, filter } = &mut merge.on_update {
+                    bind_ops(ops)?;
+                    if let Some(f) = filter {
+                        bind_expr(f, params)?;
+                    }
+                }
+            }
+            Stage::Call { body, .. } => bind_stages(body, params)?,
+            // The parser takes literals and parameters it has values for.
+            Stage::Procedure { .. } => {}
+            Stage::Combine { left, right, .. } => {
+                bind_stages(left, params)?;
+                bind_stages(right, params)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The conditions inside a nested group. They were left out until item 3779, and a parameter there read as null.
+fn bind_unit(unit: &mut GUnit, params: &[(String, Value)]) -> Result<(), String> {
+    if let Some(p) = &mut unit.per_rep {
+        bind_expr(p, params)?;
+    }
+    for elem in &mut unit.elems {
+        match elem {
+            GElem::Hop { edge_pred, .. } => {
+                if let Some(p) = edge_pred {
+                    bind_expr(p, params)?;
+                }
+            }
+            GElem::Sub { unit, .. } => bind_unit(unit, params)?,
+        }
+    }
+    Ok(())
+}
+
 fn bind_expr(e: &mut Expr, params: &[(String, Value)]) -> Result<(), String> {
     match e {
         Expr::Param(name) => {
@@ -362,13 +457,12 @@ fn bind_expr(e: &mut Expr, params: &[(String, Value)]) -> Result<(), String> {
             // `params_from_obj` can hand two entries under one name. `g.query(text, obj)` cannot
             // produce one, but `lnk_query` takes the params as a raw JSON string, so an ABI caller
             // can. Pinned by `a_repeated_parameter_name_is_last_wins`.
-            let v = params
-                .iter()
-                .rev()
-                .find(|(k, _)| k == name)
-                .map(|(_, v)| v)
-                .ok_or_else(|| format!("unbound parameter `${name}`"))?;
-            *e = Expr::Lit(v.clone());
+            match params.iter().rev().find(|(k, _)| k == name) {
+                Some((_, v)) => *e = Expr::Lit(v.clone()),
+                // One that `Plan::EachRow` binds, row by row.
+                None if name.starts_with('\0') => {}
+                None => return Err(format!("unbound parameter `${name}`")),
+            }
         }
         // Leaves — nothing to bind. `GremlinPath` is Gremlin-only and its `bys` are
         // render modulators, not expressions, so no GQL `$param` can appear there.

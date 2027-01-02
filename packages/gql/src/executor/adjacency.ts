@@ -36,7 +36,8 @@ export const relTypeNames = (label: LabelExpr | undefined): string[] | null | un
     const l = relTypeNames(label.left);
     const r = relTypeNames(label.right);
 
-    return l && r ? [...l, ...r] : null;
+    // Each type once: `:E|E` would otherwise read the same edges twice.
+    return l && r ? [...new Set([...l, ...r])] : null;
   }
 
   // A REL WILDCARD IS "ANY TYPE", UNCONDITIONALLY — and that is the opposite of the NODE

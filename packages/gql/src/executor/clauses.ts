@@ -7,7 +7,7 @@ import type { AlgorithmConfig, AlgorithmName, Edge, Graph, Vertex } from '@lenke
 import { ErrorCode, LenkeError } from '@lenke/errors';
 import { filter, flatMap, map, skip, slice, toArray } from '@lenke/fp';
 
-import type { Query, SetOp, TxControl } from '../ast.js';
+import type { Clause, Query, SetOp, TxControl } from '../ast.js';
 import { hasIncidentEdges } from '../graph-queries.js';
 import { zeroGroupKeyRows } from './aggregate/zero-group-keys.js';
 // Back-edges into the executor trunk (compiled types + helpers), used lazily.
@@ -36,7 +36,7 @@ import type { RowsFn } from './match/hop-projection.js';
 import { matchPattern } from './matching.js';
 import { boundedTopKeyed } from './ordered-rows.js';
 import { applyProjection, projectedRows } from './projection.js';
-import { mapToArray, resolveCount, valueKey } from './rows.js';
+import { resolveCount, valueKey } from './rows.js';
 import { asTruth } from './scalars.js';
 import { compareSort, isEdge, isElement, isVertex } from './values.js';
 import { withColumnParam } from './with-column-param.js';
@@ -217,29 +217,15 @@ export const inferMergeKey = (
 
 /** Apply `_ON_CREATE` / `_ON_UPDATE` SET items to the merged `vertex`. */
 // Apply `_ON_CREATE` / `_ON_UPDATE` SET items to the node or edge each item's
-// variable resolves to in `binding` (mirrors `runSet`).
+// variable resolves to in `binding`, all at once, as `runSet` does.
 export const applyMergeSets = (
   graph: Graph,
   items: readonly CSetItem[],
   binding: Binding,
   params: Params,
 ): void => {
-  for (const item of items) {
-    const el = binding.get(item.variable);
-
-    if (!isElement(el)) {
-      continue;
-    }
-
-    if ('label' in item) {
-      if (isEdge(el)) {
-        graph.addLabelToEdge(item.label, el);
-      } else {
-        graph.addLabelToVertex(item.label, el);
-      }
-    } else {
-      el.setProperty(item.key, item.value({ binding, params, graph }));
-    }
+  for (const a of readAssignments(graph, items, [binding], params)) {
+    assign(graph, a);
   }
 };
 
@@ -430,46 +416,80 @@ export const runMerge = (
   return out;
 };
 
+/** What one `SET` item does to one element, its value already read. */
+type Assignment = { el: Vertex | Edge; item: CSetItem; value: unknown };
+
+/**
+ * Read the values of `items` for every row. ISO assigns all of a `SET` at once, so nothing is written yet. Item by item,
+ * as the native engine does: when two items write the same property of one element, the later item stands.
+ */
+const readAssignments = (
+  graph: Graph,
+  items: readonly CSetItem[],
+  rows: readonly Binding[],
+  params: Params,
+): Assignment[] => {
+  const out: Assignment[] = [];
+
+  for (const item of items) {
+    for (const binding of rows) {
+      const el = binding.get(item.variable);
+
+      if (isElement(el)) {
+        const value = 'label' in item ? undefined : item.value({ binding, params, graph });
+        out.push({ el, item, value });
+      }
+    }
+  }
+
+  return out;
+};
+
 // Both labels and properties go through the element's index-maintaining
 // mutators (`addLabelTo*` / `setProperty`) so the graph's label and property
 // value indexes stay consistent — a later MATCH seeds from `vertexPropertyIndex`,
 // so a direct `el.properties =` write would leave that index stale (and skip
 // mutation events).
-export const runSet = (graph: Graph, clause: CSet, binding: Binding, params: Params): void => {
-  for (const item of clause.items) {
-    const el = binding.get(item.variable);
+const assign = (graph: Graph, { el, item, value }: Assignment): void => {
+  if (!('label' in item)) {
+    // A SET that collides under a unique constraint is rejected via the core
+    // property-write chokepoint (`assertUniqueOnSet`), which defers the check to
+    // commit inside a transaction. Deferring (rather than an eager check here)
+    // lets a transient collision that is reverted before commit succeed, matching
+    // the native engine's transaction semantics. Constraints are vertex-only.
+    el.setProperty(item.key, value);
+  } else if (isEdge(el)) {
+    graph.addLabelToEdge(item.label, el);
+  } else {
+    graph.addLabelToVertex(item.label, el);
+  }
+};
 
-    if (!isElement(el)) {
-      continue;
-    }
-
-    if ('label' in item) {
-      if (isEdge(el)) {
-        graph.addLabelToEdge(item.label, el);
-      } else {
-        graph.addLabelToVertex(item.label, el);
-      }
-    } else if (item.key === 'id' && el.id === el.properties.id) {
-      // An element keyed by a string `id` has that id as its identity (external id
-      // === the `id` property), fixed at creation — re-keying it would break
-      // `element_id` / round-trip stability, so reject the SET. A numeric/absent
-      // `id` is an ordinary (possibly unique-constrained) property and stays
-      // SET-able. Mirrors native `vertex_id_is_identity` / `edge_id_is_identity`.
+/**
+ * `SET` over all rows: every value is read, then every one is written. It used to go item by item, so `SET a.x = b.x,
+ * b.x = a.x` did not swap, and one row could read what another had just written (item 3779).
+ */
+export const runSet = (
+  graph: Graph,
+  clause: CSet,
+  rows: readonly Binding[],
+  params: Params,
+): void => {
+  for (const a of readAssignments(graph, clause.items, rows, params)) {
+    // An element keyed by a string `id` has that id as its identity (external id
+    // === the `id` property), fixed at creation — re-keying it would break
+    // `element_id` / round-trip stability, so reject the SET. A numeric/absent
+    // `id` is an ordinary (possibly unique-constrained) property and stays
+    // SET-able. Mirrors native `vertex_id_is_identity` / `edge_id_is_identity`.
+    if (!('label' in a.item) && a.item.key === 'id' && a.el.id === a.el.properties.id) {
       throw new LenkeError(
         "cannot SET `id`: a string `id` is the element's identity and is fixed at " +
           'creation — insert a new element with the new id instead',
         { code: ErrorCode.InvalidGraphOp },
       );
-    } else {
-      const value = item.value({ binding, params, graph });
-
-      // A SET that collides under a unique constraint is rejected via the core
-      // property-write chokepoint (`assertUniqueOnSet`), which defers the check to
-      // commit inside a transaction. Deferring (rather than an eager check here)
-      // lets a transient collision that is reverted before commit succeed, matching
-      // the native engine's transaction semantics. Constraints are vertex-only.
-      el.setProperty(item.key, value);
     }
+
+    assign(graph, a);
   }
 };
 
@@ -549,13 +569,43 @@ const patternRank = (p: CPath, b: Binding): number => {
   return p.start.label !== undefined || p.start.pred.props.length > 0 ? 1 : 2;
 };
 
-/** Position within `remaining` of the next pattern to extend into. */
-const pickPattern = (patterns: readonly CPath[], remaining: readonly number[], b: Binding) => {
+/** Does a condition of `p` read a name that is not bound yet, and that another of the remaining patterns binds? */
+const waits = (
+  p: CPath,
+  patterns: readonly CPath[],
+  remaining: readonly number[],
+  b: Binding,
+): boolean => {
+  for (const name of p.needs) {
+    if (!b.has(name) && remaining.some((i) => patterns[i] !== p && patterns[i].binds.has(name))) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+/**
+ * Position within `remaining` of the next pattern to extend into. One that reads another's variable waits for it: in
+ * `MATCH (a), (b {n: a.n})` the second ranks better, and run first it read `a` as null and matched nothing (item
+ * 3779). `liftCrossConditions` leaves no two patterns that wait for each other.
+ */
+export const pickPattern = (
+  patterns: readonly CPath[],
+  remaining: readonly number[],
+  b: Binding,
+) => {
   let best = 0;
   let bestRank = 3;
 
   for (let i = 0; i < remaining.length; i++) {
-    const rank = patternRank(patterns[remaining[i]], b);
+    const pattern = patterns[remaining[i]];
+
+    if (pattern.needs.size > 0 && waits(pattern, patterns, remaining, b)) {
+      continue;
+    }
+
+    const rank = patternRank(pattern, b);
 
     if (rank < bestRank) {
       bestRank = rank;
@@ -732,6 +782,40 @@ const mergeBinding = (outer: Binding, inner: Binding): Binding => {
   return merged;
 };
 
+const sameGroup = (a: unknown, b: unknown): boolean =>
+  a === b ||
+  (Array.isArray(a) &&
+    Array.isArray(b) &&
+    a.length === b.length &&
+    a.every((v, i) => sameGroup(v, b[i])));
+
+/**
+ * `matchPattern`, where the list of a repeated part may have a name that is bound already. Then the two have to be the
+ * same, as for any other name. The new list used to replace the old one, so that which rows came out depended on the
+ * order of the patterns (item 3779).
+ */
+const matchJoined = (
+  graph: Graph,
+  pattern: CPath,
+  binding: Binding,
+  params: Params,
+): Iterable<Binding> => {
+  const rows = matchPattern(graph, pattern, binding, params);
+
+  if (pattern.groups.size === 0) {
+    return rows;
+  }
+
+  const again = [...pattern.groups].filter((name) => binding.has(name));
+
+  return again.length === 0
+    ? rows
+    : filter(
+        (b: Binding) => again.every((name) => sameGroup(binding.get(name), b.get(name))),
+        rows,
+      );
+};
+
 const visitRemaining = function* (
   graph: Graph,
   patterns: readonly CPath[],
@@ -772,7 +856,7 @@ const visitRemaining = function* (
     let complete = false;
     let first = true;
 
-    for (const b of matchPattern(graph, pat, binding, params)) {
+    for (const b of matchJoined(graph, pat, binding, params)) {
       // `t` already carries `binding`; `b` carries `binding` plus `pat`'s own
       // variables. Merging in this order reproduces the recursion's key order
       // exactly — outer keys, then `pat`'s, then the tail's — which `RETURN *`
@@ -809,7 +893,7 @@ const visitRemaining = function* (
     return;
   }
 
-  for (const b of matchPattern(graph, pat, binding, params)) {
+  for (const b of matchJoined(graph, pat, binding, params)) {
     yield* visitRemaining(graph, patterns, rest, b, params);
   }
 };
@@ -844,7 +928,7 @@ export const matchClauseBindings = (
   // real money on a million-row traversal.
   const stream: Iterable<Binding> =
     clause.patterns.length === 1
-      ? matchPattern(graph, clause.patterns[0], binding, params)
+      ? matchJoined(graph, clause.patterns[0], binding, params)
       : visitRemaining(
           graph,
           clause.patterns,
@@ -1324,10 +1408,11 @@ const READ_ONLY_CLAUSE_KINDS: ReadonlySet<string> = new Set([
 /** Is every clause in this body read-only, recursing into nested inline CALLs? */
 const bodyIsReadOnly = (linear: CLinear): boolean =>
   linear.clauses.every((c) =>
-    c.kind === 'callInline'
-      ? bodyIsReadOnly(c.body) && c.bodyMore.every((m) => bodyIsReadOnly(m.part))
-      : READ_ONLY_CLAUSE_KINDS.has(c.kind),
+    c.kind === 'callInline' ? callIsReadOnly(c) : READ_ONLY_CLAUSE_KINDS.has(c.kind),
   );
+
+const callIsReadOnly = (clause: CCallInline): boolean =>
+  bodyIsReadOnly(clause.body) && clause.bodyMore.every((m) => bodyIsReadOnly(m.part));
 
 export const runCallInline = (
   graph: Graph,
@@ -1356,10 +1441,7 @@ export const runCallInline = (
    * when the outer query produced NO rows, which changes both the cost and when a body fault
    * surfaces.
    */
-  const invariant =
-    clause.scope.length === 0 &&
-    bodyIsReadOnly(clause.body) &&
-    clause.bodyMore.every((m) => bodyIsReadOnly(m.part));
+  const invariant = clause.scope.length === 0 && callIsReadOnly(clause);
   let hoisted: Row[] | undefined;
   /**
    * THE HOISTED ROWS' ENTRIES, MATERIALIZED ONCE — item 1818. The hoist above stops the BODY
@@ -1545,9 +1627,13 @@ export const runFor = (
 
 export const WRITE_CLAUSES = new Set(['insert', 'merge', 'set', 'remove', 'delete']);
 
+/** Does this clause write, or a `CALL` body in it, at any depth (item 3779)? */
+const clauseWrites = (clause: Clause): boolean =>
+  WRITE_CLAUSES.has(clause.kind) || (clause.kind === 'callInline' && queryHasWrite(clause.body));
+
 /** Does a query mutate the graph (contain any INSERT/MERGE/SET/REMOVE/DELETE)? */
 export const queryHasWrite = (query: Query): boolean =>
-  query.parts.some((part) => part.clauses.some((clause) => WRITE_CLAUSES.has(clause.kind)));
+  query.parts.some((part) => part.clauses.some(clauseWrites));
 
 /**
  * Execute an ISO GQL transaction-control command (`START TRANSACTION`/`COMMIT`/
@@ -2432,7 +2518,11 @@ export const runLinearClauses = (
         bindings = runCall(graph, clause, bindings, params);
         break;
       case 'callInline':
-        bindings = runCallInline(graph, clause, bindings, params);
+        // A body that writes runs for every row after the last one is read, and before anything that follows.
+        bindings = callIsReadOnly(clause)
+          ? runCallInline(graph, clause, bindings, params)
+          : toArray(runCallInline(graph, clause, toArray(bindings), params));
+
         break;
       case 'with': {
         const projected = applyProjection(clause.projection, bindings, params, graph);
@@ -2565,19 +2655,16 @@ export const runLinearClauses = (
         }, bindings);
         break;
       case 'insert':
-        // Mutations must run eagerly and exactly once — force evaluation.
-        bindings = mapToArray(bindings, (b: Binding) => runInsert(graph, clause, b, params));
+        // Mutations must run eagerly and exactly once — force evaluation. All the rows are read before the first
+        // insert: `MATCH (n) INSERT (:New)` went on matching what it had just made, and never ended (item 3779).
+        bindings = toArray(bindings).map((b) => runInsert(graph, clause, b, params));
         break;
       case 'merge':
-        bindings = mapToArray(bindings, (b: Binding) => runMerge(graph, clause, b, params));
+        bindings = toArray(bindings).map((b) => runMerge(graph, clause, b, params));
         break;
       case 'set': {
         const arr = toArray(bindings);
-
-        for (const b of arr) {
-          runSet(graph, clause, b, params);
-        }
-
+        runSet(graph, clause, arr, params);
         bindings = arr;
         break;
       }

@@ -311,7 +311,7 @@ fn try_fused_maplit_json(plan: &Plan, store: &Store) -> Option<String> {
     if needs_lineage(plan) {
         return None;
     }
-    let batch = pull(input, store, false).ok()?;
+    let batch = pull_alone(input, store).ok()?;
     let cols = eval_all(entries.iter().map(|(_, e)| e), store, &batch).ok()?;
     // Gremlin project(): drop a bare-property entry that is absent for the row (byte-
     // identical to the `MapLit` evaluator arm, which uses the same `prop_present_mask`).
@@ -372,7 +372,7 @@ fn try_fused_fold_json(plan: &Plan, store: &Store) -> Option<String> {
     let Some(Expr::Slot(s)) = &agg.arg else {
         return None;
     };
-    let batch = pull(input, store, false).ok()?;
+    let batch = pull_alone(input, store).ok()?;
     let cols = resolve_node_cols(store, &[]);
     let mut out = String::from("[[");
     // An empty frontier narrowed below this slot (`outE('X').limit(0).fold()` — limit(0)
@@ -472,7 +472,7 @@ fn try_fused_map_json(plan: &Plan, store: &Store) -> Option<String> {
         other if output_names(other).is_none() => (other, NodeMapKind::Nested, 0, Vec::new()),
         _ => return None,
     };
-    let batch = pull(input, store, false).ok()?;
+    let batch = pull_alone(input, store).ok()?;
     // The projection-LESS arm admits any plan without output names, which includes one whose result
     // is NOT an element frontier — `groupCount()` (`GroupToMap`), a scalar aggregate. Declining after
     // the pull threw the whole result away and `try_run` computed it AGAIN: every such Gremlin query
